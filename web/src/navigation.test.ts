@@ -1,0 +1,48 @@
+import { expect, test } from 'vitest';
+import { buildNavigation, findPage } from './navigation';
+import type { Area } from './registry';
+
+const sample: Area[] = [
+  {
+    id: 'utilities',
+    name: 'Utilities',
+    tools: [
+      { id: 'json', name: 'JSON', built: true },
+      { id: 'jwt', name: 'JWT decoder', built: false },
+    ],
+  },
+  { id: 'ops', name: 'Ops', tools: [{ id: 'aws-pipelines', name: 'AWS pipelines', built: false }] },
+];
+
+test('the navigation links only to tools marked built', () => {
+  const nav = buildNavigation(sample);
+
+  expect(nav).toEqual([
+    { id: 'utilities', name: 'Utilities', tools: [{ id: 'json', name: 'JSON', href: '/utilities/json' }] },
+    { id: 'ops', name: 'Ops', tools: [] },
+  ]);
+});
+
+test('marking a tool built is the only change needed to put it in the navigation', () => {
+  const withJwtBuilt = sample.map((area) => ({
+    ...area,
+    tools: area.tools.map((tool) => (tool.id === 'jwt' ? { ...tool, built: true } : tool)),
+  }));
+
+  const utilities = buildNavigation(withJwtBuilt)[0];
+
+  expect(utilities.tools.map((tool) => tool.href)).toEqual(['/utilities/json', '/utilities/jwt']);
+});
+
+test('a page address finds its area and, for a built tool, the tool', () => {
+  expect(findPage(sample, '/utilities/json')).toEqual({ areaId: 'utilities', toolId: 'json' });
+  expect(findPage(sample, '/ops')).toEqual({ areaId: 'ops' });
+  expect(findPage(sample, '/ops/')).toEqual({ areaId: 'ops' });
+});
+
+test('an unbuilt tool, an unknown tool or an unknown area is not a page', () => {
+  expect(findPage(sample, '/utilities/jwt')).toEqual({ areaId: 'utilities', notFound: true });
+  expect(findPage(sample, '/utilities/nope')).toEqual({ areaId: 'utilities', notFound: true });
+  expect(findPage(sample, '/nowhere')).toEqual({ notFound: true });
+  expect(findPage(sample, '/')).toEqual({});
+});
