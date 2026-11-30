@@ -430,7 +430,10 @@ FodyWeavers.xsd
 # Wren: local settings and per-machine launch profiles. Never commit (Mike's rule).
 appsettings.Local.json
 launchSettings.json
+# Per-developer MSBuild overrides.
+Directory.Build.local.props
 # Secrets: these patterns catch a copy dropped in by mistake.
+secrets.json
 *.pem
 *.secret
 *.key
@@ -446,6 +449,15 @@ web/coverage/
 
 # Session notes and plans (Mike's rule: never committed).
 docs/sessions/
+
+# Design briefs and requirements written for Design: working files, kept local.
+docs/design/
+
+# Regenerable diagram renders (/diagram skill).
+diagrams/
+
+# Walk pages, screenshot scripts and shots (/walk skill): never committed.
+.walk/
 
 # The Claude app's local dev-server config (this machine's ports and commands).
 .claude/launch.json
