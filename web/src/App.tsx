@@ -1,11 +1,17 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { areas, type Area } from './registry';
+import { areas, type Area, type AreaId } from './registry';
 import { buildNavigation, findPage, type NavArea } from './navigation';
 import { GlanceLinks } from './GlanceLinks';
+import { OpsPage } from './OpsPage';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one shows its name. */
 const toolPages: Record<string, () => ReactNode> = {
   'settings/glance-links': () => <GlanceLinks />,
+};
+
+/** An area's own page at /<area id>, in place of the list of its tools. Ops shows only what its locked API returns. */
+const areaPages: Partial<Record<AreaId, () => ReactNode>> = {
+  ops: () => <OpsPage />,
 };
 
 /**
@@ -43,7 +49,7 @@ export function App({ registry = areas }: { registry?: Area[] }) {
         ) : tool && area ? (
           toolPages[`${area.id}/${tool.id}`]?.() ?? <h2>{tool.name}</h2>
         ) : area ? (
-          <AreaHome area={area} />
+          areaPages[area.id]?.() ?? <AreaHome area={area} />
         ) : (
           <p className="muted">Pick a tool.</p>
         )}

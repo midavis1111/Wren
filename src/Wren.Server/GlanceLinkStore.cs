@@ -84,6 +84,23 @@ public sealed class GlanceLinkStore
         }
     }
 
+    /// <summary>
+    /// True when <paramref name="key"/> belongs to a link that is on. Fingerprints are compared in
+    /// constant time, and every link is checked whether or not an earlier one matched, so how long
+    /// this takes says nothing about how close a guess was or which link it hit.
+    /// </summary>
+    public bool Unlocks(string key)
+    {
+        var fingerprint = Encoding.ASCII.GetBytes(FingerprintOf(key));
+        lock (_gate)
+        {
+            var match = false;
+            foreach (var link in _links)
+                match |= CryptographicOperations.FixedTimeEquals(fingerprint, Encoding.ASCII.GetBytes(link.Fingerprint)) & link.On;
+            return match;
+        }
+    }
+
     /// <summary>The lowercase hex SHA-256 of a key's UTF-8 text, the only form a key is ever stored in.</summary>
     public static string FingerprintOf(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
 

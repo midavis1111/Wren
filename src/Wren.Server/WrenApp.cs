@@ -40,6 +40,7 @@ public static class WrenApp
 
         app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
         app.MapGlanceLinks();
+        app.MapOps();
         // Unknown API paths are 404s; only non-API paths fall back to the front end.
         app.Map("/api/{**rest}", () => Results.NotFound());
         app.MapFallbackToFile("index.html");
