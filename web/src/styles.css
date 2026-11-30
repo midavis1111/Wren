@@ -104,3 +104,102 @@ body {
 .shell-main {
   padding: 1.5rem;
 }
+
+/* Glance links: provisional until Design's §12-5 handoff. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.glance-links {
+  max-width: 48rem;
+}
+
+.glance-links button,
+.glance-links input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  padding: 0.4rem 0.75rem;
+}
+
+.glance-links button {
+  cursor: pointer;
+  background: var(--surface);
+}
+
+.glance-create,
+.glance-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.glance-create {
+  margin: 1rem 0;
+}
+
+.glance-error {
+  color: #f08b8b;
+}
+
+.glance-shown-once {
+  border: 1px solid var(--area-color);
+  border-radius: 6px;
+  padding: 1rem;
+  margin: 1rem 0;
+  background: var(--surface);
+}
+
+.glance-shown-once h3 {
+  margin-top: 0;
+}
+
+.glance-shown-once input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.75rem;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.glance-list {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.glance-list th,
+.glance-list td {
+  text-align: left;
+  padding: 0.5rem 0.75rem 0.5rem 0;
+  border-bottom: 1px solid var(--surface);
+}
+
+.glance-list tr[data-on='false'] {
+  color: var(--muted);
+}
+
+.glance-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 60%);
+}
+
+.glance-confirm {
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 1.25rem;
+  max-width: 28rem;
+}
+
+.glance-confirm h3 {
+  margin-top: 0;
+}

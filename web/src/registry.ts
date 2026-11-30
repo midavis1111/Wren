@@ -66,6 +66,6 @@ export const areas: Area[] = [
   {
     id: 'settings',
     name: 'Settings',
-    tools: [{ id: 'glance-links', name: 'Glance links', built: false }],
+    tools: [{ id: 'glance-links', name: 'Glance links', built: true }],
   },
 ];

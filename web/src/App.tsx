@@ -1,6 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { areas, type Area } from './registry';
 import { buildNavigation, findPage, type NavArea } from './navigation';
+import { GlanceLinks } from './GlanceLinks';
+
+/** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one shows its name. */
+const toolPages: Record<string, () => ReactNode> = {
+  'settings/glance-links': () => <GlanceLinks />,
+};
 
 /**
  * The Wren shell: navigation built from the registry and the page the address points at.
@@ -34,8 +40,8 @@ export function App({ registry = areas }: { registry?: Area[] }) {
       <main className="shell-main">
         {page.notFound ? (
           <h2>Not found</h2>
-        ) : tool ? (
-          <h2>{tool.name}</h2>
+        ) : tool && area ? (
+          toolPages[`${area.id}/${tool.id}`]?.() ?? <h2>{tool.name}</h2>
         ) : area ? (
           <AreaHome area={area} />
         ) : (
