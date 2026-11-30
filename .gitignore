@@ -1,0 +1,23 @@
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# Never committed
+launchSettings.json
+appsettings.Local.json
+*.pem
+*.pfx
+
+# Front end
+node_modules/
+web/playwright-report/
+web/test-results/
+
+# Built front end, produced by `npm run build` in web/
+src/Wren.Server/wwwroot/
+
+# Local prototypes and session notes
+prototypes/
+docs/sessions/
