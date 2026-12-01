@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Wren.Server/Wren.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Wren.Server.Tests/Wren.Server.Tests.csproj" />
+  </Folder>
+</Solution>
