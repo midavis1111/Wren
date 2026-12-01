@@ -192,6 +192,20 @@ test('on the strip, every Glance links control is at least 48px each way', async
   }
 });
 
+test('on the strip, every rail tile is at least 48px each way', async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 720 });
+  await page.goto('/utilities/json');
+  const tiles = page.getByRole('navigation', { name: 'Areas' }).locator('.area-item');
+  await expect(tiles).toHaveCount(5);
+
+  for (const tile of await tiles.all()) {
+    const box = (await tile.boundingBox())!;
+    const name = await tile.innerText();
+    expect(box.height, `${name} height`).toBeGreaterThanOrEqual(48);
+    expect(box.width, `${name} width`).toBeGreaterThanOrEqual(48);
+  }
+});
+
 test('on the normal layout, the Device name field keeps its 44px height', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto('/settings/glance-links');

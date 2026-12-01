@@ -243,6 +243,31 @@ test('when the server stops answering, the normal layout shows a banner with the
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+for (const [layout, height] of [
+  ['normal', 1000],
+  ['strip', 720],
+] as const) {
+  test(`on the ${layout} layout, the stale state clears on its own at the next check once the server answers again`, async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    setWindowHeight(height);
+    let up = false;
+    stubServer({ health: () => (up ? Response.json({ status: 'ok' }) : Promise.reject(new TypeError('Failed to fetch'))) });
+    openAt('/settings/glance-links');
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByRole('alert')).toBeTruthy();
+
+    up = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+}
+
 test('when the server stops answering, the strip dims the board and shows the time large', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   setWindowHeight(720);
