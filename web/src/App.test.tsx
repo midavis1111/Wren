@@ -1,20 +1,17 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { App } from './App';
+import { areas as realAreas, type Area } from './registry';
 import { LAST_TOOL_KEY } from './lastTool';
 import { formatClock } from './time';
 
 type Answer = (url: string, init?: RequestInit) => Response | Promise<Response>;
 
-/** Stubs fetch: health answers ok unless `health` says otherwise; Ops unlocks only the given key. */
-function stubServer({ health = () => Response.json({ status: 'ok' }), opsKey }: { health?: Answer; opsKey?: string } = {}) {
+/** Stubs fetch: health answers ok unless `health` says otherwise. */
+function stubServer({ health = () => Response.json({ status: 'ok' }) }: { health?: Answer } = {}) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/health') return health(url, init);
-    if (url === '/api/ops') {
-      const key = new Headers(init?.headers).get('X-Glance-Key');
-      return key && key === opsKey ? Response.json({ title: 'Ops', message: 'Unlocked.' }) : new Response(null, { status: 401 });
-    }
-    if (url.startsWith('/api/settings/glance-links')) return Response.json([]);
+    if (url === '/api/ops') return Response.json({ title: 'Ops', message: 'Pipelines will show here.' });
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -23,6 +20,18 @@ function stubServer({ health = () => Response.json({ status: 'ok' }), opsKey }: 
 
 function setWindowHeight(height: number) {
   Object.defineProperty(window, 'innerHeight', { value: height, configurable: true });
+}
+
+/** The real registry with one more tool built (added if the area doesn't list it), for tests that need a second built tool. */
+function withBuilt(areaId: Area['id'], toolId: string, name: string): Area[] {
+  return realAreas.map((area) => {
+    if (area.id !== areaId) return area;
+    const listed = area.tools.some((tool) => tool.id === toolId);
+    const tools = listed
+      ? area.tools.map((tool) => (tool.id === toolId ? { ...tool, built: true } : tool))
+      : [...area.tools, { id: toolId, name, built: true }];
+    return { ...area, tools };
+  });
 }
 
 function openAt(path: string) {
@@ -53,7 +62,6 @@ test('the normal layout has the areas on a top bar and the area tool list on the
   expect(within(tools).getByRole('link', { name: 'JSON' }).getAttribute('href')).toBe('/utilities/json');
   expect(within(tools).queryByRole('link', { name: 'JWT decoder' })).toBeNull();
   expect(screen.getByRole('button', { name: /Jump to a tool/ })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe('/settings/glance-links');
   expect(screen.getByRole('heading', { level: 1, name: 'JSON' })).toBeTruthy();
 });
 
@@ -82,7 +90,6 @@ test('below about 760px tall the strip layout shows a rail with the areas and no
   const rail = screen.getByRole('navigation', { name: 'Areas' });
   expect(rail.closest('[data-layout]')?.getAttribute('data-layout')).toBe('strip');
   expect(within(rail).getByRole('link', { name: 'Utilities' })).toBeTruthy();
-  expect(within(rail).getByRole('link', { name: 'Settings' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: /Jump to a tool/ })).toBeNull();
   expect(screen.queryByRole('navigation', { name: 'Utilities tools' })).toBeNull();
 });
@@ -109,9 +116,9 @@ test('Ctrl K opens Jump to a tool on the normal layout, which finds built tools 
   fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
 
   const dialog = screen.getByRole('dialog', { name: 'Jump to a tool' });
-  fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'glance' } });
+  fireEvent.change(within(dialog).getByRole('combobox'), { target: { value: 'json' } });
   const options = within(dialog).getAllByRole('option');
-  expect(options.map((option) => option.textContent)).toEqual(['Glance linksSettings']);
+  expect(options.map((option) => option.textContent)).toEqual(['JSONUtilities']);
   expect(within(dialog).queryByRole('option', { name: /JWT/ })).toBeNull();
 
   fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'Escape' });
@@ -158,19 +165,20 @@ test('opening Wren lands on JSON the first time', () => {
 
 test('opening Wren lands on the last tool used', async () => {
   stubServer();
-  openAt('/settings/glance-links');
-  const first = render(<App />);
-  expect(localStorage.getItem(LAST_TOOL_KEY)).toBe('/settings/glance-links');
+  const registry = withBuilt('utilities', 'jwt', 'JWT decoder');
+  openAt('/utilities/jwt');
+  const first = render(<App registry={registry} />);
+  expect(localStorage.getItem(LAST_TOOL_KEY)).toBe('/utilities/jwt');
   first.unmount();
 
   openAt('/');
-  render(<App />);
+  render(<App registry={registry} />);
 
-  expect(window.location.pathname).toBe('/settings/glance-links');
-  expect(await screen.findByRole('heading', { level: 1, name: 'Glance links' })).toBeTruthy();
+  expect(window.location.pathname).toBe('/utilities/jwt');
+  expect(await screen.findByRole('heading', { level: 1, name: 'JWT decoder' })).toBeTruthy();
 });
 
-for (const path of ['/payments', '/payments/transactions', '/work', '/work/specs', '/utilities/jwt', '/utilities/json/extra', '/settings/nope', '/nowhere']) {
+for (const path of ['/payments', '/payments/transactions', '/work', '/work/specs', '/utilities/jwt', '/utilities/json/extra', '/settings', '/settings/nope', '/settings/glance-links', '/nowhere']) {
   test(`${path} has no page of its own, so it goes to the landing tool`, () => {
     stubServer();
     openAt(path);
@@ -186,32 +194,84 @@ for (const path of ['/payments', '/payments/transactions', '/work', '/work/specs
 
 test('an address with no page goes to the last tool used, when there is one', () => {
   stubServer();
-  localStorage.setItem(LAST_TOOL_KEY, '/settings/glance-links');
+  localStorage.setItem(LAST_TOOL_KEY, '/utilities/jwt');
   openAt('/payments');
 
-  render(<App />);
+  render(<App registry={withBuilt('utilities', 'jwt', 'JWT decoder')} />);
 
-  expect(window.location.pathname).toBe('/settings/glance-links');
+  expect(window.location.pathname).toBe('/utilities/jwt');
 });
 
-test('an unbuilt Ops section address is /ops, still behind the lock', () => {
-  stubServer({ opsKey: 'right-key' });
-  openAt('/ops/aws-pipelines#k=wrong-key');
+test('a remembered tool that no longer exists (the old Settings page) lands on the default tool', () => {
+  stubServer();
+  localStorage.setItem(LAST_TOOL_KEY, '/settings/glance-links');
+  openAt('/');
 
-  const { container } = render(<App />);
+  render(<App />);
+
+  expect(window.location.pathname).toBe('/utilities/json');
+});
+
+test('an unbuilt Ops section address is /ops, shown in the shell', () => {
+  stubServer();
+  openAt('/ops/aws-pipelines');
+
+  render(<App />);
 
   expect(window.location.pathname).toBe('/ops');
-  expect(window.location.hash).toBe('#k=wrong-key');
-  expect(container.textContent).toBe('');
+  const areas = screen.getByRole('navigation', { name: 'Areas' });
+  expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
 });
 
-test('on the normal layout, an open Settings page marks the Settings button current', () => {
+for (const [layout, height] of [
+  ['normal', 1000],
+  ['strip', 720],
+] as const) {
+  test(`on the ${layout} layout, no Settings button shows while Settings has no built tools`, () => {
+    stubServer();
+    setWindowHeight(height);
+    openAt('/utilities/json');
+
+    render(<App />);
+
+    expect(screen.queryByRole('link', { name: 'Settings' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
+  });
+
+  test(`on the ${layout} layout, the Settings button shows once Settings has a built tool, current on its page`, () => {
+    stubServer();
+    setWindowHeight(height);
+    openAt('/settings/theme');
+
+    render(<App registry={withBuilt('settings', 'theme', 'Theme')} />);
+
+    const settings = screen.getByRole('link', { name: 'Settings' });
+    expect(settings.getAttribute('href')).toBe('/settings/theme');
+    expect(settings.getAttribute('aria-current')).toBe('page');
+  });
+}
+
+test('on the normal layout, a Settings tool gets the shell header and tool list like any other tool', () => {
   stubServer();
-  openAt('/settings/glance-links');
+  openAt('/settings/theme');
 
-  render(<App />);
+  render(<App registry={withBuilt('settings', 'theme', 'Theme')} />);
 
-  expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('heading', { level: 1, name: 'Theme' })).toBeTruthy();
+  const tools = screen.getByRole('navigation', { name: 'Settings tools' });
+  expect(within(tools).getByRole('link', { name: 'Theme' }).getAttribute('aria-current')).toBe('page');
+});
+
+test('on the strip layout, a Settings tool gets the shell header with its area and tool name', () => {
+  stubServer();
+  setWindowHeight(720);
+  openAt('/settings/theme');
+
+  render(<App registry={withBuilt('settings', 'theme', 'Theme')} />);
+
+  const heading = screen.getByRole('heading', { level: 1 });
+  expect(heading.textContent).toContain('Settings');
+  expect(heading.textContent).toContain('Theme');
 });
 
 test('when the server stops answering, the normal layout shows a banner with the exact time it was last heard', async () => {
@@ -252,7 +312,7 @@ for (const [layout, height] of [
     setWindowHeight(height);
     let up = false;
     stubServer({ health: () => (up ? Response.json({ status: 'ok' }) : Promise.reject(new TypeError('Failed to fetch'))) });
-    openAt('/settings/glance-links');
+    openAt('/ops');
     render(<App />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10);
@@ -272,7 +332,7 @@ test('when the server stops answering, the strip dims the board and shows the ti
   vi.useFakeTimers({ shouldAdvanceTime: true });
   setWindowHeight(720);
   stubServer({ health: () => Promise.reject(new TypeError('Failed to fetch')) });
-  openAt('/settings/glance-links');
+  openAt('/ops');
   const { container } = render(<App />);
 
   await act(async () => {
@@ -307,59 +367,6 @@ test('in Utilities, the strip shows only the banner when the server stops: never
   expect(container.querySelector('.stale-overlay')).toBeNull();
 });
 
-test('Ops without a valid Glance link is a blank dark page: no name, text or icon', async () => {
-  const fetchMock = stubServer({ opsKey: 'right-key' });
-  openAt('/ops#k=wrong-key');
-
-  const { container } = render(<App />);
-
-  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/ops', expect.anything()));
-  await act(async () => {});
-  expect(container.textContent).toBe('');
-  expect(container.querySelector('svg, nav, img')).toBeNull();
-});
-
-test('a locked Ops page has no name or icon in the tab either', async () => {
-  document.title = 'Wren';
-  const icon = document.createElement('link');
-  icon.rel = 'icon';
-  icon.href = '/icon.svg';
-  document.head.append(icon);
-  stubServer({ opsKey: 'right-key' });
-  openAt('/ops#k=wrong-key');
-
-  render(<App />);
-
-  await vi.waitFor(() => expect(document.title).toBe(''));
-  expect(document.querySelector('link[rel="icon"]')).toBeNull();
-  cleanup();
-  expect(document.title).toBe('Wren');
-  expect(document.querySelector('link[rel="icon"]')).toBeTruthy();
-  document.querySelector('link[rel="icon"]')?.remove();
-});
-
-test('an open Ops page locks within one check once its link is turned off', async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  let accepted = true;
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string) =>
-      url === '/api/ops' ? (accepted ? Response.json({ title: 'Ops', message: '' }) : new Response(null, { status: 401 })) : Response.json({ status: 'ok' }),
-    ),
-  );
-  openAt('/ops#k=right-key');
-  const { container } = render(<App />);
-  await screen.findByRole('navigation', { name: 'Areas' });
-
-  accepted = false;
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(10_000);
-  });
-
-  expect(container.textContent).toBe('');
-  expect(screen.queryByRole('navigation')).toBeNull();
-});
-
 /** The alert's text as a screen reader gets it: anything aria-hidden is left out. */
 function spokenText(element: HTMLElement) {
   const copy = element.cloneNode(true) as HTMLElement;
@@ -370,7 +377,7 @@ function spokenText(element: HTMLElement) {
 for (const [layout, height, path] of [
   ['normal banner', 1000, '/utilities/json'],
   ['strip banner', 720, '/utilities/json'],
-  ['strip panel', 720, '/settings/glance-links'],
+  ['strip panel', 720, '/ops'],
 ] as const) {
   test(`the ${layout} stale alert says the same thing on every check, so it is announced once`, async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -426,27 +433,25 @@ test('Ctrl K does nothing while another dialog is open, so it cannot take the pa
   other.remove();
 });
 
-test('Ops with no key at all asks the API nothing and is blank', () => {
-  const fetchMock = stubServer({ opsKey: 'right-key' });
+test('opening /ops with no hash shows the shell with Ops current, an empty Ops area, and the page title and icon', () => {
+  document.title = 'Wren';
+  const icon = document.createElement('link');
+  icon.rel = 'icon';
+  icon.href = '/icon.svg';
+  document.head.append(icon);
+  stubServer();
   openAt('/ops');
-
-  const { container } = render(<App />);
-
-  expect(fetchMock).not.toHaveBeenCalledWith('/api/ops', expect.anything());
-  expect(container.textContent).toBe('');
-});
-
-test('Ops with a valid Glance link shows the shell around an empty Ops area, the key sent only in a header', async () => {
-  const fetchMock = stubServer({ opsKey: 'right-key' });
-  openAt('/ops#k=right-key');
 
   render(<App />);
 
-  const areas = await screen.findByRole('navigation', { name: 'Areas' });
+  expect(window.location.pathname).toBe('/ops');
+  const areas = screen.getByRole('navigation', { name: 'Areas' });
   expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
   expect(screen.getByRole('main').textContent).toBe('');
   // No sections built: no pill row, so the content starts right under the top bar.
   expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
   expect(document.querySelector('.section-bar')).toBeNull();
-  for (const [url] of fetchMock.mock.calls) expect(url).not.toContain('right-key');
+  expect(document.title).toBe('Wren');
+  expect(document.querySelector('link[rel="icon"]')).toBeTruthy();
+  icon.remove();
 });

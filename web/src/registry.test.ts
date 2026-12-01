@@ -19,7 +19,7 @@ const known: Record<string, string[]> = {
   Ops: ['AWS pipelines', 'GitHub Actions', 'Cache health'],
   Payments: ['Transaction lookup', 'Reference library'],
   Work: ['Specs', 'Ready to start', 'Pull requests'],
-  Settings: ['Glance links'],
+  Settings: [],
 };
 
 test('the registry lists the four areas plus Settings, with every known tool', () => {

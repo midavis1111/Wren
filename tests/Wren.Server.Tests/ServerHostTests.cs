@@ -80,11 +80,11 @@ public sealed class ServerHostTests(RunningServer server) : IClassFixture<Runnin
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
-    /// <summary>An unknown API path is a 404, not the front end's HTML.</summary>
+    /// <summary>An unknown API path asked for by Wren's own pages is a 404, not the front end's HTML.</summary>
     [Fact]
     public async Task Unknown_api_paths_are_not_found()
     {
-        using var response = await server.GetAsync("/api/no-such-endpoint");
+        using var response = await server.GetAsync("/api/no-such-endpoint", configure: r => r.Headers.Add("Sec-Fetch-Site", "same-origin"));
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }

@@ -1,13 +1,16 @@
 namespace Wren.Server;
 
 /// <summary>
-/// Refuses Settings requests, and every state-changing request, that don't come from Wren's own
-/// pages. A browser marks where a request came from with Sec-Fetch-Site and Origin; another website
-/// open in the same browser can send requests to localhost, but can't make them say same-origin.
+/// Refuses every API request, read or write, that doesn't come from Wren's own pages, and every
+/// state-changing request anywhere. The health check is the one read left open, since the shell's
+/// stale indicator uses it. A browser marks where a request came from with Sec-Fetch-Site and
+/// Origin; another website open in the same browser can send requests to localhost, but can't make
+/// them say same-origin.
 /// </summary>
 public sealed class SameOriginGuard(RequestDelegate next)
 {
-    private const string SettingsApi = "/api/settings";
+    private const string Api = "/api";
+    private const string HealthApi = "/api/health";
 
     /// <summary>
     /// Passes the request on when it needs no proof of origin or proves it's same-origin,
@@ -27,7 +30,13 @@ public sealed class SameOriginGuard(RequestDelegate next)
     {
         var safe = HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)
             || HttpMethods.IsOptions(request.Method) || HttpMethods.IsTrace(request.Method);
-        return !safe || request.Path.StartsWithSegments(SettingsApi, StringComparison.OrdinalIgnoreCase);
+        if (!safe)
+            return true;
+
+        // Every data API, including ones added later, is guarded by default; only health is open.
+        var path = request.Path;
+        return path.StartsWithSegments(Api, StringComparison.OrdinalIgnoreCase)
+            && !path.Equals(HealthApi, StringComparison.OrdinalIgnoreCase);
     }
 
     // Both headers, where sent, must say same-origin, and at least one must be sent. A request

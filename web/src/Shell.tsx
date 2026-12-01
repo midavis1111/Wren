@@ -5,15 +5,10 @@ import { useLayout } from './layout';
 import { useServerStatus, type ServerStatus } from './serverStatus';
 import { formatAge, formatClock } from './time';
 import { AreaIcon, SearchIcon, StaleIcon } from './icons';
-import { GlanceLinks } from './GlanceLinks';
 import { useDialogFocus } from './dialogFocus';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
-const toolPages: Record<string, () => ReactNode> = {
-  'settings/glance-links': () => <GlanceLinks />,
-};
-
-const SETTINGS_HREF = '/settings/glance-links';
+const toolPages: Record<string, () => ReactNode> = {};
 
 interface ShellProps {
   registry: Area[];
@@ -36,7 +31,9 @@ export function Shell({ registry, page }: ShellProps) {
   // App sends every address without a page to one that has one, so there is no "Not found" here.
   const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : null;
 
-  const shared = { nav, activeAreaId: area?.id, status };
+  // The Settings button goes to Settings' first built tool, and isn't shown while it has none.
+  const settingsHref = nav.find((candidate) => candidate.id === 'settings')?.href;
+  const shared = { nav, activeAreaId: area?.id, status, settingsHref };
 
   return layout === 'strip' ? (
     <StripLayout {...shared} area={area} tool={tool} content={content} />
@@ -49,17 +46,19 @@ interface LayoutProps {
   nav: NavArea[];
   activeAreaId?: AreaId;
   status: ServerStatus;
+  /** Where the Settings button goes; no button while Settings has no built tool. */
+  settingsHref?: string;
   area?: NavArea;
   tool?: NavTool;
   content: ReactNode;
 }
 
-function NormalLayout({ nav, activeAreaId, status, area, tool, description, content }: LayoutProps & { description?: string }) {
+function NormalLayout({ nav, activeAreaId, status, settingsHref, area, tool, description, content }: LayoutProps & { description?: string }) {
   const [jumping, setJumping] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      // Not over another dialog: Jump navigates away, which would lose a Glance link still being shown once.
+      // Not over another dialog: Jump navigates away, which would lose whatever that dialog holds.
       if (document.querySelector('[aria-modal="true"]')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -87,19 +86,21 @@ function NormalLayout({ nav, activeAreaId, status, area, tool, description, cont
           <span className="jump-label">Jump to a tool</span>
           <kbd>Ctrl K</kbd>
         </button>
-        <a href={SETTINGS_HREF} className="settings-button" aria-label="Settings" aria-current={inSettings ? 'page' : undefined}>
-          <AreaIcon area="settings" size={20} />
-        </a>
+        {settingsHref && (
+          <a href={settingsHref} className="settings-button" aria-label="Settings" aria-current={inSettings ? 'page' : undefined}>
+            <AreaIcon area="settings" size={20} />
+          </a>
+        )}
       </header>
 
       {status.stale && <StaleBanner status={status} />}
 
       <div className="body">
-        {area && !inSettings && area.sections === 'list' && <ToolList area={area} activeToolId={tool?.id} />}
+        {area && area.sections === 'list' && <ToolList area={area} activeToolId={tool?.id} />}
         <div className="content">
           {/* No sections built, no pill row: the content starts right under the top bar. */}
-          {area && !inSettings && area.sections === 'pills' && area.tools.length > 0 && <SectionPills area={area} activeToolId={tool?.id} />}
-          {area && !inSettings && area.sections === 'list' && tool && (
+          {area && area.sections === 'pills' && area.tools.length > 0 && <SectionPills area={area} activeToolId={tool?.id} />}
+          {area && area.sections === 'list' && tool && (
             <div className="page-header">
               <h1>{tool.name}</h1>
               {description && <span className="page-description">{description}</span>}
@@ -114,9 +115,9 @@ function NormalLayout({ nav, activeAreaId, status, area, tool, description, cont
   );
 }
 
-function StripLayout({ nav, activeAreaId, status, area, tool, content }: LayoutProps) {
-  // Ops draws its own title in its summary panel; Settings pages carry their own header.
-  const showHeader = area && area.id !== 'ops' && area.id !== 'settings';
+function StripLayout({ nav, activeAreaId, status, settingsHref, area, tool, content }: LayoutProps) {
+  // Ops draws its own title in its summary panel.
+  const showHeader = area && area.id !== 'ops';
   // Utilities works without the server, so it is never dimmed: a stopped server shows only the banner there.
   const bannerOnly = area?.id === 'utilities';
   const dimmed = status.stale && !bannerOnly;
@@ -127,10 +128,12 @@ function StripLayout({ nav, activeAreaId, status, area, tool, content }: LayoutP
         {mainAreas(nav).map((navArea) => (
           <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={28} />
         ))}
-        <a href={SETTINGS_HREF} className="area-item" data-area="settings" aria-current={activeAreaId === 'settings' ? 'page' : undefined}>
-          <AreaIcon area="settings" size={28} />
-          Settings
-        </a>
+        {settingsHref && (
+          <a href={settingsHref} className="area-item" data-area="settings" aria-current={activeAreaId === 'settings' ? 'page' : undefined}>
+            <AreaIcon area="settings" size={28} />
+            Settings
+          </a>
+        )}
       </nav>
 
       <div className="strip-body" data-stale={dimmed}>
@@ -177,7 +180,7 @@ function AreaItem({ area, active, iconSize }: { area: NavArea; active: boolean; 
     );
   }
   if (active) {
-    // Showing an area that isn't built yet (Ops through a Glance link): marked current, nowhere to go.
+    // Showing an area that isn't built yet (Ops, opened by its address): marked current, nowhere to go.
     return (
       <button type="button" className="area-item" data-area={area.id} aria-current="page">
         {inner}

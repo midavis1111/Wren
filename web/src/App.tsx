@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react';
 import { areas, type Area } from './registry';
 import { buildNavigation, findPage, landingHref } from './navigation';
 import { readLastTool, rememberLastTool } from './lastTool';
-import { OpsGate } from './OpsGate';
 import { Shell } from './Shell';
 
 /**
  * Which address to show. Every address that isn't a built tool's goes somewhere that is, so Wren never shows
  * an empty frame or a "Not found" page: a built area's own address goes to its first tool, and anything else
  * (/, an unbuilt area, an unbuilt or unknown tool, an unknown address) to the landing tool, the last tool
- * used or JSON. Ops is the exception: any Ops address is /ops, which opens only with a working Glance link.
+ * used or JSON. Ops is the exception: any Ops address without a built section is /ops, which opens in the
+ * shell with its area empty until a section is built.
  * The address is swapped in place, without a reload.
  */
 function resolveStartPath(registry: Area[]): string {
@@ -28,7 +28,7 @@ function resolveStartPath(registry: Area[]): string {
   return target;
 }
 
-/** The Wren app: the shell around the page the address points at, with Ops behind its Glance lock. */
+/** The Wren app: the shell around the page the address points at. */
 export function App({ registry = areas }: { registry?: Area[] }) {
   const [path] = useState(() => resolveStartPath(registry));
   const page = findPage(registry, path);
@@ -37,7 +37,5 @@ export function App({ registry = areas }: { registry?: Area[] }) {
     if (page.toolId) rememberLastTool(path);
   }, [path, page.toolId]);
 
-  const shell = <Shell registry={registry} page={page} />;
-  // Every Ops address is locked, so nothing under /ops shows without a working Glance link.
-  return page.areaId === 'ops' ? <OpsGate>{shell}</OpsGate> : shell;
+  return <Shell registry={registry} page={page} />;
 }
