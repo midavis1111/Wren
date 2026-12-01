@@ -51,12 +51,13 @@ test('a web app manifest lets the browser install Wren as an app window', async 
 });
 
 test('opening Wren again lands on the last tool used', async ({ page }) => {
-  await page.goto('/settings/glance-links');
-  await expect(page.getByRole('heading', { level: 1, name: 'Glance links' })).toBeVisible();
+  await page.goto('/utilities/json');
+  await expect(page.getByRole('heading', { level: 1, name: 'JSON' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('wren:last-tool'))).toBe('/utilities/json');
 
   await page.goto('/');
 
-  await expect(page).toHaveURL(/\/settings\/glance-links$/);
+  await expect(page).toHaveURL(/\/utilities\/json$/);
 });
 
 test('when the server stops answering, the normal layout says so with the time it was last heard', async ({ page }) => {
@@ -78,7 +79,7 @@ test('when the server stops answering, the strip dims the board and shows the ti
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.route('**/api/health', (route) => route.abort());
 
-  await page.goto('/settings/glance-links');
+  await page.goto('/ops');
 
   const panel = page.getByRole('alert');
   await expect(panel).toContainText('Stale since');

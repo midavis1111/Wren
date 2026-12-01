@@ -13,7 +13,7 @@ const sample: Area[] = [
     ],
   },
   { id: 'ops', name: 'Ops', sections: 'pills', tools: [{ id: 'aws-pipelines', name: 'AWS pipelines', built: false }] },
-  { id: 'settings', name: 'Settings', sections: 'list', tools: [{ id: 'glance-links', name: 'Glance links', built: true }] },
+  { id: 'settings', name: 'Settings', sections: 'list', tools: [{ id: 'theme', name: 'Theme', built: true }] },
 ];
 
 test('the navigation lists only built tools, and an area with none is not built and links nowhere', () => {
@@ -34,8 +34,8 @@ test('the navigation lists only built tools, and an area with none is not built 
       name: 'Settings',
       sections: 'list',
       built: true,
-      href: '/settings/glance-links',
-      tools: [{ id: 'glance-links', name: 'Glance links', href: '/settings/glance-links' }],
+      href: '/settings/theme',
+      tools: [{ id: 'theme', name: 'Theme', href: '/settings/theme' }],
     },
   ]);
 });
@@ -66,7 +66,7 @@ test('an unbuilt tool, an unknown tool or an unknown area is not a page', () => 
 
 test('Wren lands on the last tool used, or JSON on first run', () => {
   expect(landingHref(sample, null)).toBe('/utilities/json');
-  expect(landingHref(sample, '/settings/glance-links')).toBe('/settings/glance-links');
+  expect(landingHref(sample, '/settings/theme')).toBe('/settings/theme');
 });
 
 test('a remembered tool that is no longer built, or is not a tool, falls back to JSON', () => {

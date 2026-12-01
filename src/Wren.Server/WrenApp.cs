@@ -19,9 +19,6 @@ public static class WrenApp
     {
         var builder = WebApplication.CreateBuilder(args);
         var port = builder.Configuration.GetValue("Wren:Port", DefaultPort);
-        var glanceLinksPath = builder.Configuration.GetValue<string>("Wren:GlanceLinksPath") ?? GlanceLinkStore.DefaultPath;
-
-        builder.Services.AddSingleton(new GlanceLinkStore(glanceLinksPath, TimeProvider.System));
         configure?.Invoke(builder);
 
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
@@ -39,7 +36,6 @@ public static class WrenApp
         app.UseStaticFiles();
 
         app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
-        app.MapGlanceLinks();
         app.MapOps();
         // Unknown API paths are 404s; only non-API paths fall back to the front end.
         app.Map("/api/{**rest}", () => Results.NotFound());

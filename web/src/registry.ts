@@ -2,7 +2,8 @@
  * Every area of Wren and every tool known so far (docs/design/REQUIREMENTS.md §4), each marked built or not.
  * The navigation shows only built tools, so marking a tool `built: true` here is all it takes to make it appear.
  * Each area's color is one CSS token, `--area-<id>`, defined in styles.css.
- * Settings is not one of the four areas: the shell shows it apart, as a button on the top bar or the rail.
+ * Settings is not one of the four areas: the shell shows it apart, as a button on the top bar or the rail,
+ * once it has a built tool.
  */
 
 export type AreaId = 'utilities' | 'ops' | 'payments' | 'work' | 'settings';
@@ -86,6 +87,7 @@ export const areas: Area[] = [
     id: 'settings',
     name: 'Settings',
     sections: 'list',
-    tools: [{ id: 'glance-links', name: 'Glance links', built: true }],
+    // Nothing built yet, so the shell shows no Settings button.
+    tools: [],
   },
 ];

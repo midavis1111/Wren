@@ -82,17 +82,17 @@ test('the layout switches by window height at about 760px', async ({ page }) => 
 
 test('Ctrl K opens Jump to a tool, which opens a tool by name', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/utilities/json');
+  await page.goto('/ops');
   // Wait for React to render (and attach the Ctrl K listener) before pressing it.
   await expect(page.getByRole('button', { name: /Jump to a tool/ })).toBeVisible();
 
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: 'Jump to a tool' });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('combobox').fill('glance');
+  await dialog.getByRole('combobox').fill('json');
   await page.keyboard.press('Enter');
 
-  await expect(page).toHaveURL(/\/settings\/glance-links$/);
+  await expect(page).toHaveURL(/\/utilities\/json$/);
 });
 
 for (const path of ['/utilities/jwt', '/payments', '/work/specs', '/nowhere']) {
@@ -106,47 +106,34 @@ for (const path of ['/utilities/jwt', '/payments', '/work/specs', '/nowhere']) {
   });
 }
 
-test('on the normal layout, the Settings button shows as current on a Settings page', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/settings/glance-links');
-  const settings = page.getByRole('link', { name: 'Settings' });
-
-  await expect(settings).toHaveAttribute('aria-current', 'page');
-  const look = await settings.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { background: style.backgroundColor, line: style.boxShadow, icon: getComputedStyle(element.querySelector('svg')!).color };
-  });
-  // #A3ABBB at 12%, mixed from the Settings token (the browser writes it in its own color syntax).
-  expect(look.background).toMatch(/^color\(srgb 0\.639\d* 0\.670\d* 0\.733\d* \/ 0\.12\)$/);
-  expect(look.line).toBe('rgb(163, 171, 187) 0px -3px 0px 0px inset');
-  expect(look.icon).toBe('rgb(233, 235, 241)');
-});
-
 test('keyboard focus shows a 2px light ring; a mouse click shows none', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/settings/glance-links');
-  const newLink = page.getByRole('button', { name: 'New Glance link' });
-  const ring = () => newLink.evaluate((element) => {
+  await page.goto('/utilities/json');
+  const jump = page.getByRole('button', { name: /Jump to a tool/ });
+  const ring = () => jump.evaluate((element) => {
     const style = getComputedStyle(element);
     return `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor} ${style.outlineOffset}`;
   });
 
-  await newLink.click();
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(newLink).toBeFocused();
+  // Press the mouse on it, then let go elsewhere: it takes focus, with no ring, and opens nothing.
+  const box = (await jump.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(10, 990);
+  await page.mouse.up();
+  await expect(jump).toBeFocused();
   expect(await ring()).toMatch(/^none /);
 
-  await newLink.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
-  await expect(newLink).toBeFocused();
+  await expect(jump).toBeFocused();
   expect(await ring()).toBe('solid 2px rgb(233, 235, 241) 2px');
 });
 
 test('keyboard focus on a top-bar tab draws the ring inside its edge', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/settings/glance-links');
-  await expect(page.getByRole('button', { name: 'New Glance link' })).toBeVisible();
+  await page.goto('/utilities/json');
+  await expect(page.getByRole('button', { name: /Jump to a tool/ })).toBeVisible();
 
   await page.keyboard.press('Tab');
   const utilities = page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: 'Utilities' });
@@ -154,49 +141,12 @@ test('keyboard focus on a top-bar tab draws the ring inside its edge', async ({ 
   expect(await utilities.evaluate((element) => getComputedStyle(element).outlineOffset)).toBe('-2px');
 });
 
-test('on the strip, every Glance links control is at least 48px each way', async ({ page }) => {
-  await page.setViewportSize({ width: 2560, height: 720 });
-  await page.goto('/settings/glance-links');
-  const sizes: Record<string, { width: number; height: number }> = {};
-  const measure = async (name: string, locator: ReturnType<typeof page.locator>) => {
-    sizes[name] = (await locator.boundingBox())!;
-  };
-
-  await measure('New Glance link', page.getByRole('button', { name: 'New Glance link' }));
-  await page.getByRole('button', { name: 'New Glance link' }).click();
-  const make = page.getByRole('dialog', { name: 'New Glance link' });
-  await measure('Cancel', make.getByRole('button', { name: 'Cancel' }));
-  await measure('Make link', make.getByRole('button', { name: 'Make link' }));
-  await measure('Device name field', make.getByLabel('Device name'));
-  await make.getByLabel('Device name').fill('Strip size check');
-  await make.getByRole('button', { name: 'Make link' }).click();
-
-  const shown = page.getByRole('dialog', { name: 'Copy this link now' });
-  await measure('Copy link', shown.getByRole('button', { name: 'Copy link' }));
-  await measure('Done', shown.getByRole('button', { name: 'Done' }));
-  await measure('I’ve saved the link', shown.locator('label.check'));
-  await shown.getByLabel('I’ve saved the link').check();
-  await shown.getByRole('button', { name: 'Done' }).click();
-
-  const turnOff = page.getByRole('button', { name: 'Turn off Strip size check' });
-  await measure('Turn off', turnOff);
-  await turnOff.click();
-  const confirm = page.getByRole('alertdialog');
-  await measure('Keep it on', confirm.getByRole('button', { name: 'Keep it on' }));
-  await measure('Turn off (red)', confirm.getByRole('button', { name: 'Turn off' }));
-  await confirm.getByRole('button', { name: 'Turn off' }).click();
-
-  for (const [name, box] of Object.entries(sizes)) {
-    expect(box.height, `${name} height`).toBeGreaterThanOrEqual(48);
-    if (name !== 'I’ve saved the link') expect(box.width, `${name} width`).toBeGreaterThanOrEqual(48);
-  }
-});
-
 test('on the strip, every rail tile is at least 48px each way', async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/utilities/json');
   const tiles = page.getByRole('navigation', { name: 'Areas' }).locator('.area-item');
-  await expect(tiles).toHaveCount(5);
+  // The four areas; no Settings tile while Settings has no built tool.
+  await expect(tiles).toHaveCount(4);
 
   for (const tile of await tiles.all()) {
     const box = (await tile.boundingBox())!;
@@ -204,12 +154,4 @@ test('on the strip, every rail tile is at least 48px each way', async ({ page })
     expect(box.height, `${name} height`).toBeGreaterThanOrEqual(48);
     expect(box.width, `${name} width`).toBeGreaterThanOrEqual(48);
   }
-});
-
-test('on the normal layout, the Device name field keeps its 44px height', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/settings/glance-links');
-  await page.getByRole('button', { name: 'New Glance link' }).click();
-  const field = page.getByRole('dialog', { name: 'New Glance link' }).getByLabel('Device name');
-  expect((await field.boundingBox())!.height).toBe(44);
 });
