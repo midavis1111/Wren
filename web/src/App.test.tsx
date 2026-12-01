@@ -170,6 +170,50 @@ test('opening Wren lands on the last tool used', async () => {
   expect(await screen.findByRole('heading', { level: 1, name: 'Glance links' })).toBeTruthy();
 });
 
+for (const path of ['/payments', '/payments/transactions', '/work', '/work/specs', '/utilities/jwt', '/utilities/json/extra', '/settings/nope', '/nowhere']) {
+  test(`${path} has no page of its own, so it goes to the landing tool`, () => {
+    stubServer();
+    openAt(path);
+
+    render(<App />);
+
+    expect(window.location.pathname).toBe('/utilities/json');
+    expect(screen.getByRole('heading', { level: 1, name: 'JSON' })).toBeTruthy();
+    expect(screen.queryByText('Not found')).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Payments tools' })).toBeNull();
+  });
+}
+
+test('an address with no page goes to the last tool used, when there is one', () => {
+  stubServer();
+  localStorage.setItem(LAST_TOOL_KEY, '/settings/glance-links');
+  openAt('/payments');
+
+  render(<App />);
+
+  expect(window.location.pathname).toBe('/settings/glance-links');
+});
+
+test('an unbuilt Ops section address is /ops, still behind the lock', () => {
+  stubServer({ opsKey: 'right-key' });
+  openAt('/ops/aws-pipelines#k=wrong-key');
+
+  const { container } = render(<App />);
+
+  expect(window.location.pathname).toBe('/ops');
+  expect(window.location.hash).toBe('#k=wrong-key');
+  expect(container.textContent).toBe('');
+});
+
+test('on the normal layout, an open Settings page marks the Settings button current', () => {
+  stubServer();
+  openAt('/settings/glance-links');
+
+  render(<App />);
+
+  expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('aria-current')).toBe('page');
+});
+
 test('when the server stops answering, the normal layout shows a banner with the exact time it was last heard', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let up = true;
@@ -203,7 +247,7 @@ test('when the server stops answering, the strip dims the board and shows the ti
   vi.useFakeTimers({ shouldAdvanceTime: true });
   setWindowHeight(720);
   stubServer({ health: () => Promise.reject(new TypeError('Failed to fetch')) });
-  openAt('/utilities/json');
+  openAt('/settings/glance-links');
   const { container } = render(<App />);
 
   await act(async () => {
@@ -214,6 +258,28 @@ test('when the server stops answering, the strip dims the board and shows the ti
   expect(panel.textContent).toContain('Stale since');
   expect(panel.textContent).toContain("Wren’s server isn’t answering");
   expect(container.querySelector('[data-stale="true"]')).toBeTruthy();
+});
+
+test('in Utilities, the strip shows only the banner when the server stops: never the dimmed board or the panel', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  setWindowHeight(720);
+  stubServer({ health: () => Promise.reject(new TypeError('Failed to fetch')) });
+  openAt('/utilities/json');
+  const { container } = render(<App />);
+  const lastHeard = formatClock(new Date());
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10);
+  });
+
+  const banner = screen.getByRole('alert');
+  expect(banner.textContent).toContain('Not connected to Wren');
+  expect(banner.textContent).toContain(`Showing status from ${lastHeard}`);
+  expect(banner.textContent).toContain('Retrying every 10 sec');
+  expect(within(banner).getByRole('button', { name: 'Retry now' })).toBeTruthy();
+  expect(banner.textContent).not.toContain('Stale since');
+  expect(container.querySelector('[data-stale="true"]')).toBeNull();
+  expect(container.querySelector('.stale-overlay')).toBeNull();
 });
 
 test('Ops without a valid Glance link is a blank dark page: no name, text or icon', async () => {
@@ -276,15 +342,16 @@ function spokenText(element: HTMLElement) {
   return copy.textContent;
 }
 
-for (const [layout, height] of [
-  ['normal', 1000],
-  ['strip', 720],
+for (const [layout, height, path] of [
+  ['normal banner', 1000, '/utilities/json'],
+  ['strip banner', 720, '/utilities/json'],
+  ['strip panel', 720, '/settings/glance-links'],
 ] as const) {
   test(`the ${layout} stale alert says the same thing on every check, so it is announced once`, async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     setWindowHeight(height);
     stubServer({ health: () => Promise.reject(new TypeError('Failed to fetch')) });
-    openAt('/utilities/json');
+    openAt(path);
     render(<App />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10);
@@ -353,5 +420,8 @@ test('Ops with a valid Glance link shows the shell around an empty Ops area, the
   const areas = await screen.findByRole('navigation', { name: 'Areas' });
   expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
   expect(screen.getByRole('main').textContent).toBe('');
+  // No sections built: no pill row, so the content starts right under the top bar.
+  expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
+  expect(document.querySelector('.section-bar')).toBeNull();
   for (const [url] of fetchMock.mock.calls) expect(url).not.toContain('right-key');
 });

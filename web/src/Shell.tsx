@@ -33,11 +33,8 @@ export function Shell({ registry, page }: ShellProps) {
   const tool = area?.tools.find((candidate) => candidate.id === page.toolId);
   const toolEntry = registry.find((candidate) => candidate.id === area?.id)?.tools.find((candidate) => candidate.id === tool?.id);
 
-  const content = page.notFound ? (
-    <h2 className="not-found">Not found</h2>
-  ) : area && tool ? (
-    toolPages[`${area.id}/${tool.id}`]?.()
-  ) : null;
+  // App sends every address without a page to one that has one, so there is no "Not found" here.
+  const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : null;
 
   const shared = { nav, activeAreaId: area?.id, status };
 
@@ -100,7 +97,8 @@ function NormalLayout({ nav, activeAreaId, status, area, tool, description, cont
       <div className="body">
         {area && !inSettings && area.sections === 'list' && <ToolList area={area} activeToolId={tool?.id} />}
         <div className="content">
-          {area && !inSettings && area.sections === 'pills' && <SectionPills area={area} activeToolId={tool?.id} />}
+          {/* No sections built, no pill row: the content starts right under the top bar. */}
+          {area && !inSettings && area.sections === 'pills' && area.tools.length > 0 && <SectionPills area={area} activeToolId={tool?.id} />}
           {area && !inSettings && area.sections === 'list' && tool && (
             <div className="page-header">
               <h1>{tool.name}</h1>
@@ -119,6 +117,9 @@ function NormalLayout({ nav, activeAreaId, status, area, tool, description, cont
 function StripLayout({ nav, activeAreaId, status, area, tool, content }: LayoutProps) {
   // Ops draws its own title in its summary panel; Settings pages carry their own header.
   const showHeader = area && area.id !== 'ops' && area.id !== 'settings';
+  // Utilities works without the server, so it is never dimmed: a stopped server shows only the banner there.
+  const bannerOnly = area?.id === 'utilities';
+  const dimmed = status.stale && !bannerOnly;
 
   return (
     <div className="shell" data-layout="strip" data-area={area?.id}>
@@ -132,7 +133,8 @@ function StripLayout({ nav, activeAreaId, status, area, tool, content }: LayoutP
         </a>
       </nav>
 
-      <div className="strip-body" data-stale={status.stale}>
+      <div className="strip-body" data-stale={dimmed}>
+        {status.stale && bannerOnly && <StaleBanner status={status} iconSize={28} />}
         <div className="strip-board">
           {showHeader && (
             <div className="strip-header">
@@ -147,7 +149,7 @@ function StripLayout({ nav, activeAreaId, status, area, tool, content }: LayoutP
           )}
           <main className="main">{content}</main>
         </div>
-        {status.stale && <StalePanel status={status} />}
+        {dimmed && <StalePanel status={status} />}
       </div>
     </div>
   );
@@ -221,11 +223,14 @@ function SectionPills({ area, activeToolId }: { area: NavArea; activeToolId?: st
   );
 }
 
-/** Normal layout: a banner under the top bar while the server isn't answering. */
-function StaleBanner({ status }: { status: ServerStatus }) {
+/**
+ * A banner while the server isn't answering: under the top bar on the normal layout, and across the top of the
+ * content in Utilities on the strip.
+ */
+function StaleBanner({ status, iconSize = 22 }: { status: ServerStatus; iconSize?: number }) {
   return (
     <div role="alert" className="stale-banner">
-      <StaleIcon size={22} />
+      <StaleIcon size={iconSize} />
       <strong>Not connected to Wren</strong>
       <span>
         Showing status from {formatClock(status.lastAnswer)}

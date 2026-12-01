@@ -89,10 +89,29 @@ textarea {
   overflow: auto;
 }
 
-.not-found {
-  margin: 0;
-  padding: 24px;
-  font-size: 20px;
+/*
+ * Focus: a light ring on keyboard focus only (:focus-visible), never on a mouse click, in place of the
+ * browser's own. Tabs and rail tiles draw it inside their edge so it isn't clipped; on the light stale
+ * banner it is dark.
+ */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.area-item:focus-visible,
+.settings-button:focus-visible,
+.jump-input input:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+.stale-banner :focus-visible {
+  outline-color: var(--bg);
 }
 
 /* ---------- Areas: one item per area, colored by its token ---------- */
@@ -212,6 +231,12 @@ kbd {
 .settings-button:hover,
 .settings-button[aria-current='page'] {
   color: var(--text);
+}
+
+/* A Settings page is open: the current-tab look of the area tabs, in Settings' neutral. */
+.settings-button[aria-current='page'] {
+  background: color-mix(in srgb, var(--area-settings) 12%, transparent);
+  box-shadow: inset 0 -3px 0 var(--area-settings);
 }
 
 .body {
@@ -403,7 +428,27 @@ kbd {
   flex: 1;
   min-width: 0;
   display: flex;
+  flex-direction: column;
   position: relative;
+}
+
+/* Stale in Utilities on the strip: the banner only, across the top of the content, sized for arm's length. */
+.strip-body .stale-banner {
+  height: 64px;
+  gap: 14px;
+  padding: 0 22px;
+  font-size: 22px;
+}
+
+.strip-body .stale-banner .stale-retrying {
+  font-size: 18px;
+}
+
+.strip-body .stale-banner button {
+  height: 48px;
+  padding: 0 24px;
+  border-radius: 12px;
+  font-size: 17px;
 }
 
 .strip-board {
@@ -899,6 +944,25 @@ kbd {
   align-items: center;
   gap: 10px;
   font-size: 15px;
+  cursor: pointer;
+}
+
+/*
+ * Strip (the Edge, touched at arm's length): every button at least 48px each way, every typing field at
+ * least 48px tall, and the checkbox with its words one target at least 48px tall. The normal layout keeps
+ * its sizes.
+ */
+.shell[data-layout='strip'] .button {
+  height: 48px;
+  min-width: 48px;
+}
+
+.shell[data-layout='strip'] .field input {
+  height: 48px;
+}
+
+.shell[data-layout='strip'] .check {
+  min-height: 48px;
 }
 
 .check input {

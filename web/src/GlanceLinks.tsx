@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { glanceApi, type CreatedGlanceLink, type GlanceApi, type GlanceLink } from './glanceApi';
 import { StaleIcon } from './icons';
 import { useDialogFocus } from './dialogFocus';
+import { TIME_ZONE } from './time';
 
-const madeDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+// The day it was made in Central; a date needs no zone written after it.
+const madeDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: TIME_ZONE });
 
 /**
  * Settings → Glance links: the devices allowed to show Ops, from Design's chosen take (a table and pop-up
@@ -230,10 +232,11 @@ function ShownOnce({ created, onDone }: { created: CreatedGlanceLink; onDone: ()
         onFocus={(event) => event.target.select()}
       />
       <div className="shown-once-actions">
-        <div className="check">
-          <input id="glance-saved" type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
-          <label htmlFor="glance-saved">I’ve saved the link</label>
-        </div>
+        {/* The box and its words are one label, so the whole line is one target. */}
+        <label className="check">
+          <input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} />
+          I’ve saved the link
+        </label>
         <div className="dialog-actions">
           {copied === 'yes' && <span className="copy-note">Copied</span>}
           {copied === 'failed' && <span className="glance-error">Couldn’t copy; the link is selected, copy it by hand.</span>}

@@ -78,10 +78,31 @@ test('when the server stops answering, the strip dims the board and shows the ti
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.route('**/api/health', (route) => route.abort());
 
-  await page.goto('/utilities/json');
+  await page.goto('/settings/glance-links');
 
   const panel = page.getByRole('alert');
   await expect(panel).toContainText('Stale since');
   await expect(panel).toContainText(/\d{1,2}:\d{2} [AP]M/);
   await expect(page.locator('.strip-board')).toHaveCSS('opacity', '0.28');
+});
+
+test('in Utilities on the strip, a stopped server shows only the banner, and the board stays usable', async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 720 });
+  await page.route('**/api/health', (route) => route.abort());
+
+  await page.goto('/utilities/json');
+
+  const banner = page.getByRole('alert');
+  await expect(banner).toContainText('Not connected to Wren');
+  await expect(banner).not.toContainText('Stale since');
+  await expect(page.locator('.strip-board')).toHaveCSS('opacity', '1');
+  await expect(page.locator('.stale-overlay')).toHaveCount(0);
+
+  // Across the top of the content, right of the 88px rail, 64px tall, with Retry now at least 48px.
+  const box = (await banner.boundingBox())!;
+  expect(box.x).toBe(88);
+  expect(box.y).toBe(0);
+  expect(box.width).toBe(2560 - 88);
+  expect(box.height).toBe(64);
+  expect((await banner.getByRole('button', { name: 'Retry now' }).boundingBox())!.height).toBeGreaterThanOrEqual(48);
 });
