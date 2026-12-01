@@ -1,7 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
-const opsContent = 'Unlocked. Pipelines, GitHub Actions and cache health will show here.';
-
 /** Makes a Glance link the way Settings does, from Wren's own origin, and returns the full link. */
 async function createLink(request: APIRequestContext, baseURL: string, label: string) {
   const response = await request.post('/api/settings/glance-links', {
@@ -22,14 +20,22 @@ async function openOps(page: Page, address: string) {
   return urls;
 }
 
-test('a valid Glance link opens Ops with the placeholder content, and the key never goes in a request address', async ({ page, request, baseURL }) => {
+/** A locked Ops page is the same blank dark page every time: no name, text, icon or navigation. */
+async function expectBlank(page: Page) {
+  await expect(page.locator('body')).toHaveText('');
+  await expect(page.locator('#root svg, #root nav, #root img')).toHaveCount(0);
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(16, 17, 19)');
+}
+
+test('a valid Glance link opens Ops in the shell with its content area empty, and the key never goes in a request address', async ({ page, request, baseURL }) => {
   const { link, key } = await createLink(request, baseURL!, 'Xeneon Edge');
+  await page.setViewportSize({ width: 2560, height: 720 });
 
   const urls = await openOps(page, link);
 
-  const main = page.getByRole('main');
-  await expect(main.getByRole('heading', { name: 'Ops' })).toBeVisible();
-  await expect(main.getByText(opsContent)).toBeVisible();
+  const rail = page.getByRole('navigation', { name: 'Areas' });
+  await expect(rail.getByRole('button', { name: 'Ops' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('main')).toBeEmpty();
   expect(urls.length).toBeGreaterThan(0);
   expect(urls.filter((url) => url.includes(key))).toEqual([]);
 });
@@ -38,20 +44,19 @@ for (const [name, suffix] of [
   ['no key', ''],
   ['a bad key', '#k=not-a-real-key'],
 ] as const) {
-  test(`Ops with ${name} shows nothing at all`, async ({ page }) => {
+  test(`Ops with ${name} is a blank dark page`, async ({ page }) => {
     await openOps(page, `/ops${suffix}`);
 
-    await expect(page.getByRole('main')).toBeEmpty();
-    await expect(page.getByText(opsContent)).toHaveCount(0);
+    await expectBlank(page);
   });
 }
 
-test('Ops with the key of a turned-off link shows nothing', async ({ page, request, baseURL }) => {
+test('Ops with the key of a turned-off link is the same blank page', async ({ page, request, baseURL }) => {
   const { id, link } = await createLink(request, baseURL!, 'Old tablet');
   const turnOff = await request.post(`/api/settings/glance-links/${id}/turn-off`, { headers: { Origin: baseURL! } });
   expect(turnOff.status()).toBe(200);
 
   await openOps(page, link);
 
-  await expect(page.getByRole('main')).toBeEmpty();
+  await expectBlank(page);
 });

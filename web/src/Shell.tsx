@@ -1,0 +1,339 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { Area, AreaId } from './registry';
+import { buildNavigation, type NavArea, type NavTool, type Page } from './navigation';
+import { useLayout } from './layout';
+import { useServerStatus, type ServerStatus } from './serverStatus';
+import { formatAge, formatClock } from './time';
+import { AreaIcon, SearchIcon, StaleIcon } from './icons';
+import { GlanceLinks } from './GlanceLinks';
+import { useDialogFocus } from './dialogFocus';
+
+/** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
+const toolPages: Record<string, () => ReactNode> = {
+  'settings/glance-links': () => <GlanceLinks />,
+};
+
+const SETTINGS_HREF = '/settings/glance-links';
+
+interface ShellProps {
+  registry: Area[];
+  page: Page;
+}
+
+/**
+ * The frame every tool sits in, from Design's chosen shell. Two layouts by window height: the strip (a rail
+ * of areas on the left, no top bar) and the normal layout (areas on a top bar, then a tool list on the side
+ * or a row of section pills). Areas with nothing built show dimmed and can't be clicked.
+ */
+export function Shell({ registry, page }: ShellProps) {
+  const layout = useLayout();
+  const status = useServerStatus();
+  const nav = useMemo(() => buildNavigation(registry), [registry]);
+  const area = nav.find((candidate) => candidate.id === page.areaId);
+  const tool = area?.tools.find((candidate) => candidate.id === page.toolId);
+  const toolEntry = registry.find((candidate) => candidate.id === area?.id)?.tools.find((candidate) => candidate.id === tool?.id);
+
+  const content = page.notFound ? (
+    <h2 className="not-found">Not found</h2>
+  ) : area && tool ? (
+    toolPages[`${area.id}/${tool.id}`]?.()
+  ) : null;
+
+  const shared = { nav, activeAreaId: area?.id, status };
+
+  return layout === 'strip' ? (
+    <StripLayout {...shared} area={area} tool={tool} content={content} />
+  ) : (
+    <NormalLayout {...shared} area={area} tool={tool} description={toolEntry?.description} content={content} />
+  );
+}
+
+interface LayoutProps {
+  nav: NavArea[];
+  activeAreaId?: AreaId;
+  status: ServerStatus;
+  area?: NavArea;
+  tool?: NavTool;
+  content: ReactNode;
+}
+
+function NormalLayout({ nav, activeAreaId, status, area, tool, description, content }: LayoutProps & { description?: string }) {
+  const [jumping, setJumping] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Not over another dialog: Jump navigates away, which would lose a Glance link still being shown once.
+      if (document.querySelector('[aria-modal="true"]')) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setJumping(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const inSettings = area?.id === 'settings';
+
+  return (
+    <div className="shell" data-layout="normal" data-area={area?.id}>
+      <header className="topbar">
+        <span className="wordmark">Wren</span>
+        <nav aria-label="Areas" className="area-tabs">
+          {mainAreas(nav).map((navArea) => (
+            <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={18} />
+          ))}
+        </nav>
+        <div className="spacer" />
+        <button type="button" className="jump-button" onClick={() => setJumping(true)}>
+          <SearchIcon size={15} />
+          <span className="jump-label">Jump to a tool</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <a href={SETTINGS_HREF} className="settings-button" aria-label="Settings" aria-current={inSettings ? 'page' : undefined}>
+          <AreaIcon area="settings" size={20} />
+        </a>
+      </header>
+
+      {status.stale && <StaleBanner status={status} />}
+
+      <div className="body">
+        {area && !inSettings && area.sections === 'list' && <ToolList area={area} activeToolId={tool?.id} />}
+        <div className="content">
+          {area && !inSettings && area.sections === 'pills' && <SectionPills area={area} activeToolId={tool?.id} />}
+          {area && !inSettings && area.sections === 'list' && tool && (
+            <div className="page-header">
+              <h1>{tool.name}</h1>
+              {description && <span className="page-description">{description}</span>}
+            </div>
+          )}
+          <main className="main">{content}</main>
+        </div>
+      </div>
+
+      {jumping && <JumpDialog nav={nav} onClose={() => setJumping(false)} />}
+    </div>
+  );
+}
+
+function StripLayout({ nav, activeAreaId, status, area, tool, content }: LayoutProps) {
+  // Ops draws its own title in its summary panel; Settings pages carry their own header.
+  const showHeader = area && area.id !== 'ops' && area.id !== 'settings';
+
+  return (
+    <div className="shell" data-layout="strip" data-area={area?.id}>
+      <nav aria-label="Areas" className="rail">
+        {mainAreas(nav).map((navArea) => (
+          <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={28} />
+        ))}
+        <a href={SETTINGS_HREF} className="area-item" data-area="settings" aria-current={activeAreaId === 'settings' ? 'page' : undefined}>
+          <AreaIcon area="settings" size={28} />
+          Settings
+        </a>
+      </nav>
+
+      <div className="strip-body" data-stale={status.stale}>
+        <div className="strip-board">
+          {showHeader && (
+            <div className="strip-header">
+              <h1>
+                <span className="strip-area-name">
+                  <AreaIcon area={area.id} size={32} />
+                  {area.name}
+                </span>
+                {tool && <span className="strip-tool-name">{tool.name}</span>}
+              </h1>
+            </div>
+          )}
+          <main className="main">{content}</main>
+        </div>
+        {status.stale && <StalePanel status={status} />}
+      </div>
+    </div>
+  );
+}
+
+/** The four areas; Settings sits apart, at the end of the top bar or the rail. */
+function mainAreas(nav: NavArea[]) {
+  return nav.filter((navArea) => navArea.id !== 'settings');
+}
+
+/** One area in the top bar or rail: a link once it has a built tool, dimmed and not clickable until then. */
+function AreaItem({ area, active, iconSize }: { area: NavArea; active: boolean; iconSize: number }) {
+  const inner = (
+    <>
+      <AreaIcon area={area.id} size={iconSize} />
+      {area.name}
+    </>
+  );
+
+  if (area.built && area.href) {
+    return (
+      <a href={area.href} className="area-item" data-area={area.id} aria-current={active ? 'page' : undefined}>
+        {inner}
+      </a>
+    );
+  }
+  if (active) {
+    // Showing an area that isn't built yet (Ops through a Glance link): marked current, nowhere to go.
+    return (
+      <button type="button" className="area-item" data-area={area.id} aria-current="page">
+        {inner}
+      </button>
+    );
+  }
+  return (
+    <button type="button" className="area-item" data-area={area.id} disabled title="Nothing built yet">
+      {inner}
+    </button>
+  );
+}
+
+function ToolList({ area, activeToolId }: { area: NavArea; activeToolId?: string }) {
+  const count = area.tools.length;
+  return (
+    <nav aria-label={`${area.name} tools`} className="tool-list" data-area={area.id}>
+      <div className="tool-list-title">
+        {area.name} · {count} {count === 1 ? 'tool' : 'tools'}
+      </div>
+      {area.tools.map((navTool) => (
+        <a key={navTool.id} href={navTool.href} aria-current={navTool.id === activeToolId ? 'page' : undefined}>
+          <span className="tool-dot" aria-hidden="true" />
+          {navTool.name}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
+/** Ops and Work: their built sections as pills above the content, in place of a side list. */
+function SectionPills({ area, activeToolId }: { area: NavArea; activeToolId?: string }) {
+  return (
+    <div className="section-bar">
+      <nav aria-label="Sections" className="section-pills">
+        {area.tools.map((navTool) => (
+          <a key={navTool.id} href={navTool.href} className="pill" aria-current={navTool.id === activeToolId ? 'page' : undefined}>
+            {navTool.name}
+          </a>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+/** Normal layout: a banner under the top bar while the server isn't answering. */
+function StaleBanner({ status }: { status: ServerStatus }) {
+  return (
+    <div role="alert" className="stale-banner">
+      <StaleIcon size={22} />
+      <strong>Not connected to Wren</strong>
+      <span>
+        Showing status from {formatClock(status.lastAnswer)}
+        {/* The age changes every check; hidden from the alert so it's announced once, not every 10 sec. */}
+        <span aria-hidden="true">, {formatAge(status.checkedAt.getTime() - status.lastAnswer.getTime())} old</span>
+      </span>
+      <div className="spacer" />
+      <span className="stale-retrying">Retrying every 10 sec</span>
+      <button type="button" onClick={status.retry}>
+        Retry now
+      </button>
+    </div>
+  );
+}
+
+/** Strip layout: the board dims and the time it went stale shows large, readable from arm's length. */
+function StalePanel({ status }: { status: ServerStatus }) {
+  return (
+    <div className="stale-overlay">
+      <div role="alert" className="stale-panel">
+        <div className="stale-since">
+          <span className="stale-since-label">Stale since</span>
+          <span className="stale-since-time">{formatClock(status.lastAnswer)}</span>
+        </div>
+        <div className="stale-detail">
+          <span className="stale-detail-text">
+            {/* Hidden from the alert, as in the banner: it changes every check. */}
+            <span aria-hidden="true">{formatAge(status.checkedAt.getTime() - status.lastAnswer.getTime())} ago</span>
+            <br />
+            Wren’s server isn’t answering
+          </span>
+          <span className="stale-retrying">Retrying every 10 sec</span>
+          <button type="button" onClick={status.retry}>
+            Retry now
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Jump to a tool (Ctrl K): type part of a tool's name, then Enter or click to open it. Built tools only. */
+function JumpDialog({ nav, onClose }: { nav: NavArea[]; onClose: () => void }) {
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const focus = useDialogFocus();
+
+  const all = useMemo(() => nav.flatMap((navArea) => navArea.tools.map((navTool) => ({ ...navTool, area: navArea }))), [nav]);
+  const needle = query.trim().toLowerCase();
+  const matches = all.filter((entry) => !needle || entry.name.toLowerCase().includes(needle) || entry.area.name.toLowerCase().includes(needle));
+  const current = Math.min(active, Math.max(matches.length - 1, 0));
+
+  useEffect(() => input.current?.focus(), []);
+
+  const open = (href: string) => window.location.assign(href);
+
+  function onKeyDown(event: React.KeyboardEvent) {
+    if (event.key === 'Escape') onClose();
+    else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActive(Math.min(current + 1, matches.length - 1));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActive(Math.max(current - 1, 0));
+    } else if (event.key === 'Enter' && matches[current]) open(matches[current].href);
+  }
+
+  return (
+    <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div ref={focus.ref} role="dialog" aria-modal="true" aria-label="Jump to a tool" className="dialog jump-dialog" onKeyDown={focus.onKeyDown}>
+        <div className="jump-input">
+          <SearchIcon size={18} />
+          <input
+            ref={input}
+            role="combobox"
+            aria-label="Tool name"
+            aria-expanded="true"
+            aria-controls="jump-results"
+            aria-activedescendant={matches[current] ? `jump-${matches[current].area.id}-${matches[current].id}` : undefined}
+            placeholder="Jump to a tool"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActive(0);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <kbd>Esc</kbd>
+        </div>
+        <ul id="jump-results" role="listbox" aria-label="Tools" className="jump-results">
+          {matches.map((entry, index) => (
+            <li
+              key={`${entry.area.id}/${entry.id}`}
+              id={`jump-${entry.area.id}-${entry.id}`}
+              role="option"
+              aria-selected={index === current}
+              data-area={entry.area.id}
+              onMouseEnter={() => setActive(index)}
+              onClick={() => open(entry.href)}
+            >
+              <span className="jump-tool">{entry.name}</span>
+              <span className="jump-area">{entry.area.name}</span>
+            </li>
+          ))}
+          {matches.length === 0 && <li className="jump-empty">No built tool matches.</li>}
+        </ul>
+      </div>
+    </div>
+  );
+}

@@ -2,6 +2,7 @@
  * Every area of Wren and every tool known so far (docs/design/REQUIREMENTS.md §4), each marked built or not.
  * The navigation shows only built tools, so marking a tool `built: true` here is all it takes to make it appear.
  * Each area's color is one CSS token, `--area-<id>`, defined in styles.css.
+ * Settings is not one of the four areas: the shell shows it apart, as a button on the top bar or the rail.
  */
 
 export type AreaId = 'utilities' | 'ops' | 'payments' | 'work' | 'settings';
@@ -11,11 +12,20 @@ export interface Tool {
   id: string;
   name: string;
   built: boolean;
+  /** One line under the tool's name in its page header. */
+  description?: string;
 }
+
+/**
+ * How the normal layout shows an area's tools: a list on the left side, or a row of section pills
+ * above the content. The strip layout shows neither.
+ */
+export type Sections = 'list' | 'pills';
 
 export interface Area {
   id: AreaId;
   name: string;
+  sections: Sections;
   tools: Tool[];
 }
 
@@ -23,8 +33,14 @@ export const areas: Area[] = [
   {
     id: 'utilities',
     name: 'Utilities',
+    sections: 'list',
     tools: [
-      { id: 'json', name: 'JSON', built: false },
+      {
+        id: 'json',
+        name: 'JSON',
+        built: true,
+        description: 'Validate, format and explore. Nothing leaves this machine.',
+      },
       { id: 'jwt', name: 'JWT decoder', built: false },
       { id: 'base64-url', name: 'Base64 and URL encode/decode', built: false },
       { id: 'query-string', name: 'Query-string parser', built: false },
@@ -40,6 +56,7 @@ export const areas: Area[] = [
   {
     id: 'ops',
     name: 'Ops',
+    sections: 'pills',
     tools: [
       { id: 'aws-pipelines', name: 'AWS pipelines', built: false },
       { id: 'github-actions', name: 'GitHub Actions', built: false },
@@ -49,6 +66,7 @@ export const areas: Area[] = [
   {
     id: 'payments',
     name: 'Payments',
+    sections: 'list',
     tools: [
       { id: 'transactions', name: 'Transaction lookup', built: false },
       { id: 'reference', name: 'Reference library', built: false },
@@ -57,6 +75,7 @@ export const areas: Area[] = [
   {
     id: 'work',
     name: 'Work',
+    sections: 'pills',
     tools: [
       { id: 'specs', name: 'Specs', built: false },
       { id: 'ready', name: 'Ready to start', built: false },
@@ -66,6 +85,7 @@ export const areas: Area[] = [
   {
     id: 'settings',
     name: 'Settings',
+    sections: 'list',
     tools: [{ id: 'glance-links', name: 'Glance links', built: true }],
   },
 ];

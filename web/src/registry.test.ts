@@ -28,6 +28,20 @@ test('the registry lists the four areas plus Settings, with every known tool', (
   expect(listed).toEqual(known);
 });
 
+test('of the four areas, only JSON is built so far', () => {
+  const built = areas
+    .filter((area) => area.id !== 'settings')
+    .flatMap((area) => area.tools.filter((tool) => tool.built).map((tool) => `${area.id}/${tool.id}`));
+
+  expect(built).toEqual(['utilities/json']);
+});
+
+test('Utilities and Payments list their tools on the side; Ops and Work show sections as pills', () => {
+  const sections = Object.fromEntries(areas.map((area) => [area.id, area.sections]));
+
+  expect(sections).toMatchObject({ utilities: 'list', payments: 'list', ops: 'pills', work: 'pills' });
+});
+
 test('every tool carries a built flag, and ids are unique within their area', () => {
   for (const area of areas) {
     for (const tool of area.tools) expect(typeof tool.built).toBe('boolean');
