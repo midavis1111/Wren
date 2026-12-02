@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Wren.Server;
 
@@ -20,6 +21,18 @@ public static class WrenApp
         var builder = WebApplication.CreateBuilder(args);
         var port = builder.Configuration.GetValue("Wren:Port", DefaultPort);
         configure?.Invoke(builder);
+
+        // TryAdd, so a test's clock or process check set in configure wins.
+        var ops = OpsOptions.From(builder.Configuration);
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.TryAddSingleton(ops);
+        if (ops.CheckProcesses)
+            builder.Services.TryAddSingleton<ISessionLiveness, ClaudeSessionFiles>();
+        else
+            builder.Services.TryAddSingleton<ISessionLiveness, NoLivenessCheck>();
+        builder.Services.AddSingleton<BoardStore>();
+        builder.Services.AddSingleton<SessionBoard>();
+        builder.Services.AddHostedService<OpsSweeper>();
 
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>

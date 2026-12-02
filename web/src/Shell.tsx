@@ -6,6 +6,8 @@ import { useServerStatus, type ServerStatus } from './serverStatus';
 import { formatAge, formatClock } from './time';
 import { AreaIcon, SearchIcon, StaleIcon } from './icons';
 import { useDialogFocus } from './dialogFocus';
+import { OpsBoard, sessionAnchor } from './OpsBoard';
+import { dismissFailure, useBoard, waitingCount, type FailureView } from './sessionBoard';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
 const toolPages: Record<string, () => ReactNode> = {};
@@ -23,22 +25,30 @@ interface ShellProps {
 export function Shell({ registry, page }: ShellProps) {
   const layout = useLayout();
   const status = useServerStatus();
+  // One board stream per window, in every area: the Waiting count and failure pop-ups show everywhere.
+  const { board, streamDown } = useBoard();
   const nav = useMemo(() => buildNavigation(registry), [registry]);
   const area = nav.find((candidate) => candidate.id === page.areaId);
   const tool = area?.tools.find((candidate) => candidate.id === page.toolId);
   const toolEntry = registry.find((candidate) => candidate.id === area?.id)?.tools.find((candidate) => candidate.id === tool?.id);
 
   // App sends every address without a page to one that has one, so there is no "Not found" here.
-  const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : null;
+  // Ops's own address, with no section open, is the session board.
+  const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : area?.id === 'ops' ? <OpsBoard board={board} streamDown={streamDown} /> : null;
 
   // The Settings button goes to Settings' first built tool, and isn't shown while it has none.
   const settingsHref = nav.find((candidate) => candidate.id === 'settings')?.href;
-  const shared = { nav, activeAreaId: area?.id, status, settingsHref };
+  const shared = { nav, activeAreaId: area?.id, status, settingsHref, waiting: waitingCount(board) };
 
-  return layout === 'strip' ? (
-    <StripLayout {...shared} area={area} tool={tool} content={content} />
-  ) : (
-    <NormalLayout {...shared} area={area} tool={tool} description={toolEntry?.description} content={content} />
+  return (
+    <>
+      {layout === 'strip' ? (
+        <StripLayout {...shared} area={area} tool={tool} content={content} />
+      ) : (
+        <NormalLayout {...shared} area={area} tool={tool} description={toolEntry?.description} content={content} />
+      )}
+      <FailureToasts failures={board?.failures ?? []} />
+    </>
   );
 }
 
@@ -48,12 +58,14 @@ interface LayoutProps {
   status: ServerStatus;
   /** Where the Settings button goes; no button while Settings has no built tool. */
   settingsHref?: string;
+  /** How many sessions are Waiting, shown on the Ops tab. */
+  waiting: number;
   area?: NavArea;
   tool?: NavTool;
   content: ReactNode;
 }
 
-function NormalLayout({ nav, activeAreaId, status, settingsHref, area, tool, description, content }: LayoutProps & { description?: string }) {
+function NormalLayout({ nav, activeAreaId, status, settingsHref, waiting, area, tool, description, content }: LayoutProps & { description?: string }) {
   const [jumping, setJumping] = useState(false);
 
   useEffect(() => {
@@ -77,7 +89,7 @@ function NormalLayout({ nav, activeAreaId, status, settingsHref, area, tool, des
         <span className="wordmark">Wren</span>
         <nav aria-label="Areas" className="area-tabs">
           {mainAreas(nav).map((navArea) => (
-            <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={18} />
+            <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={18} waiting={waiting} />
           ))}
         </nav>
         <div className="spacer" />
@@ -115,7 +127,7 @@ function NormalLayout({ nav, activeAreaId, status, settingsHref, area, tool, des
   );
 }
 
-function StripLayout({ nav, activeAreaId, status, settingsHref, area, tool, content }: LayoutProps) {
+function StripLayout({ nav, activeAreaId, status, settingsHref, waiting, area, tool, content }: LayoutProps) {
   // Ops draws its own title in its summary panel.
   const showHeader = area && area.id !== 'ops';
   // Utilities works without the server, so it is never dimmed: a stopped server shows only the banner there.
@@ -126,7 +138,7 @@ function StripLayout({ nav, activeAreaId, status, settingsHref, area, tool, cont
     <div className="shell" data-layout="strip" data-area={area?.id}>
       <nav aria-label="Areas" className="rail">
         {mainAreas(nav).map((navArea) => (
-          <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={28} />
+          <AreaItem key={navArea.id} area={navArea} active={navArea.id === activeAreaId} iconSize={28} waiting={waiting} />
         ))}
         {settingsHref && (
           <a href={settingsHref} className="area-item" data-area="settings" aria-current={activeAreaId === 'settings' ? 'page' : undefined}>
@@ -163,18 +175,24 @@ function mainAreas(nav: NavArea[]) {
   return nav.filter((navArea) => navArea.id !== 'settings');
 }
 
-/** One area in the top bar or rail: a link once it has a built tool, dimmed and not clickable until then. */
-function AreaItem({ area, active, iconSize }: { area: NavArea; active: boolean; iconSize: number }) {
+/**
+ * One area in the top bar or rail: a link once it has a built tool, dimmed and not clickable until then. Ops
+ * carries the Waiting count, and while anything is Waiting it links to its session board from every area.
+ */
+function AreaItem({ area, active, iconSize, waiting }: { area: NavArea; active: boolean; iconSize: number; waiting: number }) {
+  const count = area.id === 'ops' && waiting > 0 ? waiting : 0;
   const inner = (
     <>
       <AreaIcon area={area.id} size={iconSize} />
       {area.name}
+      {count > 0 && <span className="waiting-count">{count} waiting</span>}
     </>
   );
 
-  if (area.built && area.href) {
+  const href = area.built && area.href ? area.href : count > 0 && !active ? '/ops' : undefined;
+  if (href) {
     return (
-      <a href={area.href} className="area-item" data-area={area.id} aria-current={active ? 'page' : undefined}>
+      <a href={href} className="area-item" data-area={area.id} aria-current={active ? 'page' : undefined}>
         {inner}
       </a>
     );
@@ -272,6 +290,41 @@ function StalePanel({ status }: { status: ServerStatus }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Failure pop-ups: a session's turn died on an error. In every window, in every area; each stays until dismissed
+ * or clicked, and clicking opens Ops at that session. Dismissing it here dismisses it in every window.
+ */
+function FailureToasts({ failures }: { failures: FailureView[] }) {
+  if (failures.length === 0) return null;
+  return (
+    <section className="failure-toasts" aria-label="Session failures">
+      {failures.map((failure) => (
+        <div key={failure.sessionId} role="alert" className="failure-toast">
+          <a href={`/ops#${sessionAnchor(failure.sessionId)}`} className="failure-link" onClick={() => dismissFailure(failure.sessionId)}>
+            <strong className="failure-title">Session failed in {failure.repo}</strong>
+            <span className="failure-where">
+              {failure.branch || 'detached'} · session {failure.sessionId.slice(0, 8)} · {failure.error}
+            </span>
+            {failure.message && (
+              <span className="failure-message" title={failure.message}>
+                {failure.message}
+              </span>
+            )}
+          </a>
+          <button
+            type="button"
+            className="failure-dismiss"
+            aria-label={`Dismiss the failure in ${failure.repo}`}
+            onClick={() => dismissFailure(failure.sessionId)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </section>
   );
 }
 

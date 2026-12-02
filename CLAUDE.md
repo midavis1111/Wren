@@ -10,7 +10,10 @@ that listens only on loopback, serving a React + TypeScript (Vite) front end fro
   No CORS anywhere. Serves the built front end from `wwwroot/` (git-ignored, made by the web build).
 - `web/`: the front end. `npm run build` writes into the server's `wwwroot`. `npm run dev` starts
   Vite on 5173 and proxies `/api` to the backend (set `WREN_PORT` if the backend isn't on 5170).
-- `tests/Wren.Server.Tests/`: xUnit, starting the real host on Kestrel.
+- `hooks/ops_hook.py`: the Claude Code hook that reports sessions to Ops; `hooks/README.md` has the global
+  settings entries that install it. Ops saves its board to `%LOCALAPPDATA%\Wren\ops-board.json`
+  (`Wren:Ops:DataFolder`).
+- `tests/Wren.Server.Tests/`: xUnit, starting the real host on Kestrel (and running the hook script with Python).
 - `web/src/**/*.test.tsx`: Vitest. `web/e2e/`: Playwright, run in installed Edge (`channel: 'msedge'`)
   against the backend serving the built front end on port 5199.
 - Nothing loads from a CDN or any outside host; the browser tests check it.

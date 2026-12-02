@@ -11,7 +11,6 @@ type Answer = (url: string, init?: RequestInit) => Response | Promise<Response>;
 function stubServer({ health = () => Response.json({ status: 'ok' }) }: { health?: Answer } = {}) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/health') return health(url, init);
-    if (url === '/api/ops') return Response.json({ title: 'Ops', message: 'Pipelines will show here.' });
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -433,7 +432,7 @@ test('Ctrl K does nothing while another dialog is open, so it cannot take the pa
   other.remove();
 });
 
-test('opening /ops with no hash shows the shell with Ops current, an empty Ops area, and the page title and icon', () => {
+test('opening /ops with no hash shows the shell with Ops current, the session board, and the page title and icon', () => {
   document.title = 'Wren';
   const icon = document.createElement('link');
   icon.rel = 'icon';
@@ -447,7 +446,7 @@ test('opening /ops with no hash shows the shell with Ops current, an empty Ops a
   expect(window.location.pathname).toBe('/ops');
   const areas = screen.getByRole('navigation', { name: 'Areas' });
   expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
-  expect(screen.getByRole('main').textContent).toBe('');
+  expect(within(screen.getByRole('main')).getByRole('heading', { name: 'Claude sessions' })).toBeTruthy();
   // No sections built: no pill row, so the content starts right under the top bar.
   expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
   expect(document.querySelector('.section-bar')).toBeNull();
@@ -455,3 +454,100 @@ test('opening /ops with no hash shows the shell with Ops current, an empty Ops a
   expect(document.querySelector('link[rel="icon"]')).toBeTruthy();
   icon.remove();
 });
+
+/** A stand-in for the board stream: the test sends boards to every open EventSource. */
+class FakeEventSource {
+  static open: FakeEventSource[] = [];
+  private listeners = new Map<string, ((event: MessageEvent<string>) => void)[]>();
+
+  constructor(public url: string) {
+    FakeEventSource.open.push(this);
+  }
+
+  addEventListener(type: string, listener: (event: MessageEvent<string>) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+
+  close() {
+    FakeEventSource.open = FakeEventSource.open.filter((source) => source !== this);
+  }
+
+  static send(board: object) {
+    for (const source of FakeEventSource.open)
+      for (const listener of source.listeners.get('board') ?? []) listener(new MessageEvent('board', { data: JSON.stringify(board) }));
+  }
+}
+
+function streamBoard(board: object) {
+  act(() => FakeEventSource.send({ failures: [], source: { status: 'ok', since: null }, ...board }));
+}
+
+const liveSession = (id: string, state: string) => ({
+  id,
+  branch: 'main',
+  issue: null,
+  state,
+  stateSince: new Date().toISOString(),
+  lastEventAt: new Date().toISOString(),
+  lastKnown: false,
+  lastPrompt: null,
+  lastMessage: null,
+  request: null,
+  tasks: null,
+  subagents: 0,
+});
+
+for (const [layout, height] of [
+  ['normal', 1000],
+  ['strip', 720],
+] as const) {
+  test(`${layout} layout: the Ops tab shows how many sessions are waiting, and links to Ops from another area`, () => {
+    FakeEventSource.open = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    stubServer();
+    setWindowHeight(height);
+    openAt('/utilities/json');
+    render(<App />);
+    const areas = screen.getByRole('navigation', { name: 'Areas' });
+    expect(within(areas).getByRole('button', { name: 'Ops' })).toBeTruthy();
+
+    streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('1', 'needsYou'), liveSession('2', 'yourTurn'), liveSession('3', 'working')] }] });
+
+    const ops = within(areas).getByRole('link', { name: 'Ops 2 waiting' });
+    expect(ops.getAttribute('href')).toBe('/ops');
+
+    streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('3', 'working'), liveSession('4', 'ended')] }] });
+
+    expect(within(areas).queryByText(/waiting/)).toBeNull();
+    expect((within(areas).getByRole('button', { name: 'Ops' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test(`${layout} layout: a failure pop-up shows in any area, links to its session on Ops, and dismissing it tells the server`, () => {
+    FakeEventSource.open = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const fetchMock = stubServer();
+    setWindowHeight(height);
+    openAt('/utilities/json');
+    render(<App />);
+
+    streamBoard({
+      repos: [],
+      failures: [{ sessionId: 'abc12345-6789', repo: 'midavis1111/Wren', branch: 'ops', error: 'rate_limit', message: 'API Error: Rate limit', at: new Date().toISOString() }],
+    });
+
+    const popup = screen.getByRole('alert');
+    expect(popup.textContent).toContain('Session failed in midavis1111/Wren');
+    expect(popup.textContent).toContain('session abc12345');
+    expect(within(popup).getByRole('link').getAttribute('href')).toBe('/ops#session-abc12345-6789');
+
+    fireEvent.click(within(popup).getByRole('button', { name: 'Dismiss the failure in midavis1111/Wren' }));
+
+    const dismiss = fetchMock.mock.calls.find(([url]) => url === '/api/ops/failures/dismiss');
+    expect(dismiss?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(dismiss?.[1]?.body))).toEqual({ sessionId: 'abc12345-6789' });
+
+    // Gone when the server's next board (in every window) no longer has it.
+    streamBoard({ repos: [], failures: [] });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+}

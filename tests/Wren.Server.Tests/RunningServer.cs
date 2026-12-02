@@ -12,6 +12,24 @@ public sealed class RunningServer : IAsyncLifetime
 {
     private WebApplication? _app;
 
+    /// <summary>
+    /// Adjusts the builder before the host is built, through the same hook Program leaves open:
+    /// a test swaps the clock here, say.
+    /// </summary>
+    public Action<WebApplicationBuilder>? Configure { get; init; }
+
+    /// <summary>
+    /// Where this host saves the Ops board: a fresh temporary folder unless a test passes one, to restart a host
+    /// against the same board.
+    /// </summary>
+    public string DataFolder { get; init; } = NewDataFolder();
+
+    /// <summary>Keeps <see cref="DataFolder"/> on dispose, for a test that starts a second host on it.</summary>
+    public bool KeepDataFolder { get; init; }
+
+    /// <summary>A new, empty temporary folder name for a saved board.</summary>
+    public static string NewDataFolder() => Path.Combine(Path.GetTempPath(), "wren-tests", Guid.NewGuid().ToString("N"));
+
     /// <summary>The port Wren was configured to listen on.</summary>
     public int Port { get; private set; }
 
@@ -47,7 +65,8 @@ public sealed class RunningServer : IAsyncLifetime
     public async Task InitializeAsync()
     {
         Port = findFreePort();
-        _app = WrenApp.Create([$"--Wren:Port={Port}"]);
+        // No real process check: tests post made-up sessions, and a test that wants one swaps in its own.
+        _app = WrenApp.Create([$"--Wren:Port={Port}", $"--Wren:Ops:DataFolder={DataFolder}", "--Wren:Ops:CheckProcesses=false"], Configure);
         await _app.StartAsync();
     }
 
@@ -59,7 +78,12 @@ public sealed class RunningServer : IAsyncLifetime
             await _app.StopAsync();
             await _app.DisposeAsync();
         }
+        if (!KeepDataFolder && Directory.Exists(DataFolder))
+            Directory.Delete(DataFolder, recursive: true);
     }
+
+    /// <summary>A loopback port nothing is listening on right now.</summary>
+    public static int FreePort() => findFreePort();
 
     private static int findFreePort()
     {
