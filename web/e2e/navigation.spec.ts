@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { areas } from '../src/registry';
 
 const fourAreas = areas.filter((area) => area.id !== 'settings');
-const isBuilt = (area: (typeof areas)[number]) => area.tools.some((tool) => tool.built);
+const isBuilt = (area: (typeof areas)[number]) => area.home === true || area.tools.some((tool) => tool.built);
 
 for (const [layout, size] of [
   ['normal', { width: 1600, height: 1000 }],
@@ -145,8 +145,8 @@ test('on the strip, every rail tile is at least 48px each way', async ({ page })
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/utilities/json');
   const tiles = page.getByRole('navigation', { name: 'Areas' }).locator('.area-item');
-  // The four areas; no Settings tile while Settings has no built tool.
-  await expect(tiles).toHaveCount(4);
+  // The four areas, then Settings.
+  await expect(tiles).toHaveCount(5);
 
   for (const tile of await tiles.all()) {
     const box = (await tile.boundingBox())!;

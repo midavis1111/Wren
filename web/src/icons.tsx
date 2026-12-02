@@ -140,3 +140,117 @@ export function StaleIcon({ size }: { size: number }) {
     </Icon>
   );
 }
+
+/** Check again: a circling arrow. */
+export function RefreshIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </Icon>
+  );
+}
+
+/** Add. */
+export function PlusIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </Icon>
+  );
+}
+
+/** A token: replace it. */
+export function KeyIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="8" cy="15" r="4" />
+      <path d="M10.8 12.2L20 3" />
+      <path d="M17 6l3 3" />
+      <path d="M15 8l2 2" />
+    </Icon>
+  );
+}
+
+/** GitHub, in Settings: branches. */
+export function BranchIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <circle cx="18" cy="8" r="2.5" />
+      <path d="M6 8.5v7" />
+      <path d="M18 10.5c0 4-6 3.5-11 6" />
+    </Icon>
+  );
+}
+
+/** AWS, in Settings: the cloud. */
+export function CloudIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M17.5 19H8a5 5 0 1 1 1.2-9.86A6 6 0 0 1 20.6 12 3.5 3.5 0 0 1 17.5 19z" />
+    </Icon>
+  );
+}
+
+/** Remove. */
+export function TrashIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M3 6h18" />
+      <path d="M8 6V4h8v2" />
+      <path d="M6 6l1 14h10l1-14" />
+    </Icon>
+  );
+}
+
+/** Move up. */
+export function ChevronUpIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M6 15l6-6 6 6" />
+    </Icon>
+  );
+}
+
+/** Move down, or open a list. */
+export function ChevronDownIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M6 9l6 6 6-6" />
+    </Icon>
+  );
+}
+
+/** Work moves on: between branches on the path of work. */
+export function ArrowRightIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M5 12h14" />
+      <path d="M13 6l6 6-6 6" />
+    </Icon>
+  );
+}
+
+/** A note. */
+export function InfoIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <path d="M12 8h.01" />
+    </Icon>
+  );
+}
+
+/** A command to run. */
+export function TerminalIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M4 17l6-6-6-6" />
+      <path d="M12 19h8" />
+    </Icon>
+  );
+}

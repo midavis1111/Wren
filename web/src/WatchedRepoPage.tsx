@@ -1,0 +1,548 @@
+import { useState, type ReactNode } from 'react';
+import type { SettingsPageProps } from './Settings';
+import { ArrowRightIcon, BackIcon, ChevronDownIcon, ChevronIcon, ChevronUpIcon, CloudIcon, PlusIcon, RefreshIcon, TrashIcon } from './icons';
+import { pageNav } from './PickRepos';
+import { settingsApi } from './settingsApi';
+import {
+  SETTINGS_HREF,
+  accountHref,
+  ageOf,
+  brokenSince,
+  brokenWord,
+  findAccount,
+  formatDay,
+  isBroken,
+  joinAnd,
+  moveItem,
+  pipelineCount,
+  plural,
+  repoStatus,
+  signInCommand,
+  type Account,
+  type DeployBranch,
+  type Settings,
+  type WatchedRepo,
+} from './settingsModel';
+import { BackLink, Button, LinkButton, Notice, SectionTitle, SettingsFrame, StatusPill } from './SettingsParts';
+import './settings-repos.css';
+
+export const WATCHED_REPOS_HREF = '/settings/watched-repos';
+
+/** Takes the item at `from` out and puts it at `to`. */
+export function reorder<T>(items: T[], from: number, to: number): T[] {
+  if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return items;
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
+
+/** "Branch exists · last push 2 h ago · runs ci.yml, e2e.yml", or "Branch not found on GitHub". */
+export function branchFacts(branch: DeployBranch, now: Date): string {
+  if (!branch.exists) return 'Branch not found on GitHub';
+  const parts = ['Branch exists'];
+  if (branch.lastPushAt) parts.push(`last push ${ageOf(branch.lastPushAt, now)} ago`);
+  if (branch.workflows.length > 0) parts.push(`runs ${branch.workflows.join(', ')}`);
+  return parts.join(' · ');
+}
+
+/** What a branch's pipeline watches: "Watches staging · 4 stages", "... 5 stages, one waits for your approval". */
+function pipelineFacts(branch: DeployBranch): string {
+  const pipeline = branch.pipeline!;
+  const stages = plural(pipeline.stages, 'stage');
+  return `Watches ${branch.name} · ${stages}${pipeline.approval ? ', one waits for your approval' : ''}`;
+}
+
+/** The AWS broken-or-not read of one repo, shared by the notice, the facts and both layouts. */
+interface RepoView {
+  repo: WatchedRepo;
+  settings: Settings;
+  now: Date;
+  github: Account | undefined;
+  aws: Account | undefined;
+  /** Saves a new list of deploy branch names, in order. */
+  save: (names: string[]) => void;
+}
+
+// ---------- The notice at the top, by status ----------
+
+function RepoNotice({ view, onLookAgain, size = 'normal' }: { view: RepoView; onLookAgain: () => void; size?: 'normal' | 'large' }) {
+  const { repo, settings, now, github, aws } = view;
+  const status = repoStatus(repo, settings);
+
+  if (status === 'cantRead' && github) {
+    const since = brokenSince(github)!;
+    const lastRead = github.lastGoodAt ?? repo.readAt;
+    const awsReadable = aws && !isBroken(aws);
+    const detail = [
+      lastRead ? `Branches, pushes and workflows below are from ${formatDay(lastRead, now)}, the last time Wren could read them.` : null,
+      awsReadable ? `Pipelines still come from ${aws.name}.` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const replaceable = github.health.state === 'expired' || (github.health.state === 'failing' && github.health.reason === 'badToken');
+    return (
+      <Notice
+        tone="failed"
+        role="alert"
+        title={`${github.name} ${brokenWord(github)} ${ageOf(since, now)} ago`}
+        actions={
+          <LinkButton href={accountHref(github.id)} kind="primary" size={size}>
+            {replaceable ? 'Replace the token' : 'Open the account'}
+          </LinkButton>
+        }
+      >
+        {detail}
+      </Notice>
+    );
+  }
+
+  if (status === 'notOnPc') {
+    return (
+      <Notice
+        tone="neutral"
+        title="Not on this PC"
+        actions={
+          <>
+            <Button icon={<RefreshIcon size={16} />} size={size} onClick={onLookAgain}>
+              Look again
+            </Button>
+            <Button icon={<PlusIcon size={16} />} size={size} disabled title="Not in this version of Wren yet">
+              Add a folder Wren looks in
+            </Button>
+          </>
+        }
+      >
+        Ops can show its GitHub work and pipelines, but not Claude sessions or uncommitted changes. Clone it into a folder Wren looks in, or add a folder.
+      </Notice>
+    );
+  }
+
+  if (status === 'pipelineCantRead' && aws) {
+    const since = brokenSince(aws)!;
+    const signedOut = brokenWord(aws) === 'signed out' && aws.provider === 'aws';
+    return (
+      <Notice
+        tone="failed"
+        role="alert"
+        title={`Pipeline can’t be read · ${aws.name} ${brokenWord(aws)} ${ageOf(since, now)} ago`}
+        actions={
+          <LinkButton href={accountHref(aws.id)} kind="primary" size={size}>
+            Open the account
+          </LinkButton>
+        }
+      >
+        {signedOut && aws.provider === 'aws'
+          ? `Pipelines below are from the last time Wren could read them. Run ${signInCommand(aws.profile)} to read them again.`
+          : 'Pipelines below are from the last time Wren could read them.'}
+      </Notice>
+    );
+  }
+
+  return null;
+}
+
+// ---------- The three facts ----------
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="repo-fact">
+      <span className="repo-fact-label">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function RepoFacts({ view }: { view: RepoView }) {
+  const { repo, settings, github, aws } = view;
+  const pipelines = pipelineCount(repo);
+  const roots = settings.onThisPc.roots;
+  return (
+    <div className="repo-facts">
+      <Fact label="GitHub">
+        <span className="repo-fact-main">{github?.name ?? 'No GitHub account'}</span>
+        <span className="repo-fact-sub">{repo.fullName}</span>
+      </Fact>
+      <Fact label="AWS">
+        <span className="repo-fact-main">{aws?.name ?? 'No AWS account'}</span>
+        <span className="repo-fact-sub">{aws ? `${plural(pipelines, 'pipeline')} on this repo` : 'No pipelines to read'}</span>
+      </Fact>
+      <Fact label="On this PC">
+        {repo.folder ? (
+          <>
+            <span className="repo-fact-main">{repo.folder.path}</span>
+            <span className="repo-fact-sub">Found by Wren · on branch {repo.folder.branch}</span>
+          </>
+        ) : (
+          <>
+            <span>
+              <StatusPill tone="neutral">Not on this PC</StatusPill>
+            </span>
+            <span className="repo-fact-sub">{roots.length > 0 ? `Wren looked in ${joinAnd(roots)}` : 'Wren has no folders to look in yet'}</span>
+          </>
+        )}
+      </Fact>
+    </div>
+  );
+}
+
+// ---------- Path of work ----------
+
+function PathOfWork({ repo }: { repo: WatchedRepo }) {
+  return (
+    <section className="repo-section" aria-labelledby="repo-path">
+      <div className="repo-section-head">
+        <h2 id="repo-path">Path of work</h2>
+        <span className="repo-hint">Work moves left to right. Ops shows each piece of work on the furthest branch it has reached.</span>
+      </div>
+      <ol className="repo-path">
+        <li className="repo-step" data-kind="work">
+          <span className="repo-step-name">{repo.workBranches}</span>
+          <span className="repo-step-kind">Work branches</span>
+          <span className="repo-step-sub">Sessions work here</span>
+        </li>
+        {repo.deployBranches.map((branch) => (
+          <li key={branch.name} className="repo-step">
+            <span className="repo-arrow" aria-hidden="true">
+              <ArrowRightIcon size={16} />
+            </span>
+            <span className="repo-step-name">{branch.name}</span>
+            <span className="repo-step-kind">{branch.pipeline ? `Pipeline: ${branch.name}` : 'CI only'}</span>
+            <span className="repo-step-sub">
+              {branch.pipeline ? `Watches ${branch.name}` : branch.workflows.length > 0 ? branch.workflows.join(', ') : 'No workflows'}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+// ---------- Deploy branches ----------
+
+function AddBranch({ names, save, size, onDone }: { names: string[]; save: (names: string[]) => void; size: 'normal' | 'large'; onDone: () => void }) {
+  const [name, setName] = useState('');
+  const trimmed = name.trim();
+  const taken = names.includes(trimmed);
+  const add = () => {
+    if (!trimmed || taken) return;
+    save([...names, trimmed]);
+    setName('');
+    onDone();
+  };
+  return (
+    <form
+      className="repo-add"
+      onSubmit={(event) => {
+        event.preventDefault();
+        add();
+      }}
+    >
+      <input
+        className="repo-add-input"
+        data-size={size}
+        aria-label="Branch name"
+        placeholder="Branch name, such as production"
+        value={name}
+        autoFocus
+        onChange={(event) => setName(event.target.value)}
+      />
+      <Button type="submit" kind="primary" size={size} disabled={!trimmed || taken}>
+        Add
+      </Button>
+      {taken && <span className="repo-add-note">Already on the list</span>}
+    </form>
+  );
+}
+
+function BranchPipeline({ branch }: { branch: DeployBranch }) {
+  if (branch.pipeline) {
+    return (
+      <>
+        <span className="repo-pipeline-name">
+          <CloudIcon size={15} />
+          {branch.pipeline.name}
+        </span>
+        <span className="repo-row-sub">{pipelineFacts(branch)}</span>
+      </>
+    );
+  }
+  return (
+    <>
+      <span className="repo-pipeline-none">No pipeline</span>
+      <span className="repo-row-sub">CI only: nothing deploys from {branch.name}</span>
+    </>
+  );
+}
+
+function DeployBranches({ view }: { view: RepoView }) {
+  const { repo, now, save } = view;
+  const names = repo.deployBranches.map((branch) => branch.name);
+  const [adding, setAdding] = useState(false);
+  const [dragging, setDragging] = useState<number | null>(null);
+
+  return (
+    <section className="repo-section" aria-labelledby="repo-branches">
+      <div className="repo-section-head">
+        <h2 id="repo-branches">Deploy branches, in order</h2>
+        <span className="repo-hint">Drag, or use the arrows. Wren checks each branch and finds the pipeline that watches it.</span>
+        <span className="spacer" />
+        <Button icon={<PlusIcon size={16} />} onClick={() => setAdding((value) => !value)} aria-expanded={adding}>
+          Add a branch
+        </Button>
+      </div>
+      {adding && <AddBranch names={names} save={save} size="normal" onDone={() => setAdding(false)} />}
+      <ol className="repo-rows">
+        {repo.deployBranches.map((branch, index) => (
+          <li
+            key={branch.name}
+            className="repo-row"
+            data-dragging={dragging === index || undefined}
+            data-missing={!branch.exists || undefined}
+            draggable
+            onDragStart={(event) => {
+              setDragging(index);
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', branch.name);
+            }}
+            onDragOver={(event) => {
+              if (dragging !== null) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (dragging !== null && dragging !== index) save(reorder(names, dragging, index));
+              setDragging(null);
+            }}
+            onDragEnd={() => setDragging(null)}
+          >
+            <span className="repo-grip" aria-hidden="true" />
+            <span className="repo-number" aria-hidden="true">
+              {index + 1}
+            </span>
+            <div className="repo-row-main">
+              <span className="repo-branch-name">{branch.name}</span>
+              <span className="repo-row-sub" data-warn={!branch.exists || undefined}>
+                {branchFacts(branch, now)}
+              </span>
+            </div>
+            <div className="repo-row-pipeline">
+              <BranchPipeline branch={branch} />
+            </div>
+            <div className="repo-row-buttons">
+              <button type="button" className="repo-icon-button" aria-label="Move up" disabled={index === 0} onClick={() => save(moveItem(names, index, -1))}>
+                <ChevronUpIcon size={16} />
+              </button>
+              <button type="button" className="repo-icon-button" aria-label="Move down" disabled={index === names.length - 1} onClick={() => save(moveItem(names, index, 1))}>
+                <ChevronDownIcon size={16} />
+              </button>
+              <button type="button" className="repo-icon-button" data-bare aria-label="Remove" onClick={() => save(names.filter((name) => name !== branch.name))}>
+                <TrashIcon size={16} />
+              </button>
+            </div>
+          </li>
+        ))}
+      </ol>
+      {repo.deployBranches.length === 0 && <p className="repo-empty">No deploy branches. Add one, such as production.</p>}
+    </section>
+  );
+}
+
+function Workflows({ repo }: { repo: WatchedRepo }) {
+  return (
+    <section className="repo-workflows" aria-labelledby="repo-workflows">
+      <h2 id="repo-workflows" className="repo-eyebrow">
+        GitHub Actions workflows{repo.workflows.length > 0 ? ' · found, nothing to set' : ''}
+      </h2>
+      {repo.workflows.length === 0 ? (
+        <p className="repo-empty">No GitHub Actions workflows: Ops shows no CI for this repo.</p>
+      ) : (
+        <ul className="repo-workflow-list">
+          {repo.workflows.map((workflow) => (
+            <li key={workflow.file}>
+              <span className="repo-workflow-file">{workflow.file}</span>
+              <span className="repo-workflow-name">{workflow.name}</span>
+              <span className="repo-row-sub">{workflow.runsOn}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// ---------- The page ----------
+
+function useRepoActions(repo: WatchedRepo) {
+  const [busy, setBusy] = useState<'check' | 'look' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (what: () => Promise<unknown>, message: string) => {
+    setError(null);
+    try {
+      await what();
+    } catch {
+      setError(message);
+    }
+  };
+
+  return {
+    busy,
+    error,
+    save: (names: string[]) => void run(() => settingsApi.setBranches(repo.fullName, names), 'Wren couldn’t save the branches. Try again.'),
+    check: async () => {
+      setBusy('check');
+      await run(() => settingsApi.checkRepo(repo.fullName), 'Wren couldn’t check this repo. Try again.');
+      setBusy(null);
+    },
+    lookAgain: async () => {
+      setBusy('look');
+      await run(() => settingsApi.lookAgain(), 'Wren couldn’t look again. Try again.');
+      setBusy(null);
+    },
+    stop: () => void run(async () => {
+      await settingsApi.stopWatching(repo.fullName);
+      pageNav.go(SETTINGS_HREF);
+    }, 'Wren couldn’t stop watching this repo. Try again.'),
+  };
+}
+
+/** A watched repo's page (set-repo-A and its states): its accounts, folder, path of work and deploy branches. */
+export function WatchedRepoPage({ settings, now, layout, repo }: SettingsPageProps & { repo: WatchedRepo }) {
+  const actions = useRepoActions(repo);
+  const view: RepoView = {
+    repo,
+    settings,
+    now,
+    github: findAccount(settings, repo.githubAccountId),
+    aws: findAccount(settings, repo.awsAccountId),
+    save: actions.save,
+  };
+  return layout === 'strip' ? <StripRepo view={view} actions={actions} /> : <NormalRepo view={view} actions={actions} />;
+}
+
+type Actions = ReturnType<typeof useRepoActions>;
+
+function NormalRepo({ view, actions }: { view: RepoView; actions: Actions }) {
+  const { repo } = view;
+  return (
+    <SettingsFrame narrow>
+      <div className="repo-header">
+        <BackLink href={WATCHED_REPOS_HREF}>Watched repos</BackLink>
+        <h1>{repo.repo}</h1>
+        {/* Plain words, no dot: a green dot would read as OK beside a "can't be read" notice. */}
+        <span className="repo-watched">Watched</span>
+        <span className="spacer" />
+        <Button icon={<RefreshIcon size={16} />} onClick={actions.check} disabled={actions.busy === 'check'}>
+          {actions.busy === 'check' ? 'Checking…' : 'Check now'}
+        </Button>
+        <Button kind="ghost" onClick={actions.stop}>
+          Stop watching
+        </Button>
+      </div>
+      {actions.error && (
+        <p className="repo-error" role="alert">
+          {actions.error}
+        </p>
+      )}
+      <RepoNotice view={view} onLookAgain={actions.lookAgain} />
+      <RepoFacts view={view} />
+      <hr className="repo-rule" />
+      <PathOfWork repo={repo} />
+      <DeployBranches view={view} />
+      <Workflows repo={repo} />
+    </SettingsFrame>
+  );
+}
+
+// ---------- The strip ----------
+
+function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
+  const { repo, now, github, aws, save } = view;
+  const names = repo.deployBranches.map((branch) => branch.name);
+  const [adding, setAdding] = useState(false);
+  const where = [github?.name, aws?.name, repo.folder ? 'on this PC' : 'not on this PC'].filter(Boolean).join(' · ');
+
+  return (
+    <div className="repo-strip">
+      <div className="repo-strip-header">
+        <a href={WATCHED_REPOS_HREF} className="repo-strip-back">
+          <BackIcon size={22} />
+          Watched repos
+        </a>
+        <h1>{repo.repo}</h1>
+        <span className="repo-strip-where">{where}</span>
+        <span className="spacer" />
+        <Button size="large" icon={<PlusIcon size={20} />} onClick={() => setAdding((value) => !value)} aria-expanded={adding}>
+          Add a branch
+        </Button>
+        <Button size="large" icon={<RefreshIcon size={20} />} onClick={actions.check} disabled={actions.busy === 'check'}>
+          {actions.busy === 'check' ? 'Checking…' : 'Check now'}
+        </Button>
+      </div>
+      {adding && <AddBranch names={names} save={save} size="large" onDone={() => setAdding(false)} />}
+      {actions.error && (
+        <p className="repo-error" role="alert">
+          {actions.error}
+        </p>
+      )}
+      <RepoNotice view={view} onLookAgain={actions.lookAgain} size="large" />
+      <div className="repo-strip-path">
+        <div className="repo-strip-work">
+          <span className="repo-strip-mono">{repo.workBranches}</span>
+          <span className="repo-strip-muted">Work branches. Sessions and CI live here until work reaches {names[0] ?? 'a deploy branch'}.</span>
+        </div>
+        {repo.deployBranches.map((branch, index) => (
+          <div key={branch.name} className="repo-strip-item">
+            <span className="repo-arrow" aria-hidden="true">
+              <ArrowRightIcon size={24} />
+            </span>
+            <article className="repo-strip-card" aria-label={branch.name}>
+              <div className="repo-strip-card-head">
+                <span className="repo-number" data-large aria-hidden="true">
+                  {index + 1}
+                </span>
+                <span className="repo-strip-mono">{branch.name}</span>
+              </div>
+              <span className="repo-strip-fact" data-warn={!branch.exists || undefined}>
+                {branch.exists ? `Branch exists${branch.lastPushAt ? ` · last push ${ageOf(branch.lastPushAt, now)} ago` : ''}` : 'Branch not found on GitHub'}
+              </span>
+              <hr className="repo-rule" />
+              {branch.pipeline ? (
+                <>
+                  <span className="repo-strip-pipeline">{branch.pipeline.name}</span>
+                  <span className="repo-strip-fact">
+                    <CloudIcon size={16} /> {pipelineFacts(branch)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="repo-strip-pipeline">No pipeline · CI only</span>
+                  <span className="repo-strip-fact">{branch.workflows.length > 0 ? branch.workflows.join(', ') : 'No workflows'}</span>
+                </>
+              )}
+              <span className="spacer" />
+              <div className="repo-strip-buttons">
+                <button type="button" className="repo-icon-button" data-large aria-label="Move left" disabled={index === 0} onClick={() => save(moveItem(names, index, -1))}>
+                  <BackIcon size={22} />
+                </button>
+                <button type="button" className="repo-icon-button" data-large aria-label="Move right" disabled={index === names.length - 1} onClick={() => save(moveItem(names, index, 1))}>
+                  <ChevronIcon size={22} />
+                </button>
+                <button type="button" className="repo-icon-button" data-large aria-label="Remove" onClick={() => save(names.filter((name) => name !== branch.name))}>
+                  <TrashIcon size={22} />
+                </button>
+              </div>
+            </article>
+          </div>
+        ))}
+      </div>
+      {repo.deployBranches.length === 0 && <p className="repo-empty">No deploy branches. Add one, such as production.</p>}
+      <SectionTitle title="GitHub Actions workflows" count={repo.workflows.length > 0 ? plural(repo.workflows.length, 'workflow') : undefined} />
+      {repo.workflows.length === 0 ? (
+        <p className="repo-empty">No GitHub Actions workflows: Ops shows no CI for this repo.</p>
+      ) : (
+        <p className="repo-strip-muted">{repo.workflows.map((workflow) => workflow.file).join(', ')}</p>
+      )}
+    </div>
+  );
+}

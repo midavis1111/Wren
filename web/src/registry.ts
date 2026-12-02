@@ -3,7 +3,8 @@
  * The navigation shows only built tools, so marking a tool `built: true` here is all it takes to make it appear.
  * Each area's color is one CSS token, `--area-<id>`, defined in styles.css.
  * Settings is not one of the four areas: the shell shows it apart, as a button on the top bar or the rail,
- * once it has a built tool.
+ * once it has a built tool. It draws its own page (sections: 'page'); its tools are the sections of that page,
+ * listed here so Jump to a tool finds them.
  */
 
 export type AreaId = 'utilities' | 'ops' | 'payments' | 'work' | 'settings';
@@ -19,14 +20,20 @@ export interface Tool {
 
 /**
  * How the normal layout shows an area's tools: a list on the left side, or a row of section pills
- * above the content. The strip layout shows neither.
+ * above the content; or, for 'page', neither and no page header: the area draws its own page, at /<area id>.
+ * The strip layout shows no list or pills.
  */
-export type Sections = 'list' | 'pills';
+export type Sections = 'list' | 'pills' | 'page';
 
 export interface Area {
   id: AreaId;
   name: string;
   sections: Sections;
+  /**
+   * The area's own address is a built page of its own (Ops' session board), so the area is built, in its
+   * color and linking there, before any of its tools is.
+   */
+  home?: true;
   tools: Tool[];
 }
 
@@ -58,6 +65,7 @@ export const areas: Area[] = [
     id: 'ops',
     name: 'Ops',
     sections: 'pills',
+    home: true,
     tools: [
       { id: 'aws-pipelines', name: 'AWS pipelines', built: false },
       { id: 'github-actions', name: 'GitHub Actions', built: false },
@@ -86,8 +94,10 @@ export const areas: Area[] = [
   {
     id: 'settings',
     name: 'Settings',
-    sections: 'list',
-    // Nothing built yet, so the shell shows no Settings button.
-    tools: [],
+    sections: 'page',
+    tools: [
+      { id: 'accounts', name: 'Accounts', built: true },
+      { id: 'watched-repos', name: 'Watched repos', built: true },
+    ],
   },
 ];

@@ -15,7 +15,7 @@ for (const [layout, size] of LAYOUTS) {
     await expect(page).toHaveTitle('Wren');
     await expect(page.locator('link[rel~="icon"]').first()).toHaveCount(1);
     const areas = page.getByRole('navigation', { name: 'Areas' });
-    await expect(areas.getByRole('button', { name: 'Ops' })).toHaveAttribute('aria-current', 'page');
+    await expect(areas.getByRole('link', { name: 'Ops' })).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
     await expect(page.getByRole('main').getByRole('list', { name: 'Sources' })).toContainText('GitHub · not connected yet');
   });

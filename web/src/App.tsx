@@ -9,7 +9,8 @@ import { Shell } from './Shell';
  * an empty frame or a "Not found" page: a built area's own address goes to its first tool, and anything else
  * (/, an unbuilt area, an unbuilt or unknown tool, an unknown address) to the landing tool, the last tool
  * used or JSON. Ops is the exception: any Ops address without a built section is /ops, which opens in the
- * shell with its area empty until a section is built.
+ * shell with its area empty until a section is built. Settings draws its own page: any Settings address
+ * without a built tool is /settings; a tool's address opens that page at its section.
  * The address is swapped in place, without a reload.
  */
 function resolveStartPath(registry: Area[]): string {
@@ -20,6 +21,8 @@ function resolveStartPath(registry: Area[]): string {
 
   if (area?.id === 'ops') {
     if (!page.toolId) target = '/ops';
+  } else if (area?.sections === 'page' && area.built) {
+    if (!page.toolId) target = area.href!;
   } else if (!page.toolId) {
     target = area?.href && !page.notFound ? area.href : landingHref(registry, readLastTool());
   }

@@ -22,7 +22,8 @@
   --area-ops: #e08a4f;
   --area-payments: #d9c7a0;
   --area-work: #9db08a;
-  --area-settings: #a3abbb;
+  /* Settings' color is the ink itself: white. */
+  --area-settings: #e9ebf1;
 
   --status-failed: #ff7b6b;
   --status-running: #f5b544;
@@ -229,9 +230,15 @@ kbd {
   color: var(--text);
 }
 
-/* A Settings page is open: the current-tab look of the area tabs, in Settings' neutral. */
+/* A Settings page is open: the current-tab look of the area tabs, in Settings' white, with its name. */
 .settings-button[aria-current='page'] {
-  background: color-mix(in srgb, var(--area-settings) 12%, transparent);
+  width: auto;
+  padding: 0 18px;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  text-decoration: none;
+  background: color-mix(in srgb, var(--area-settings) 10%, transparent);
   box-shadow: inset 0 -3px 0 var(--area-settings);
 }
 
@@ -1100,6 +1107,104 @@ kbd {
 .ops-notice[data-tone='broken'] {
   border-color: var(--status-failed);
   background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+}
+
+/* How Ops points to Settings: a broken account's red pill, the line under the summary bar, and a section it can't read. */
+.ops-source[data-tone='broken'] {
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--status-failed) 18%, transparent);
+  color: var(--status-failed);
+  font-weight: 700;
+}
+
+.ops-source[data-tone='broken'] a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: inherit;
+  text-decoration: none;
+}
+
+/*
+ * On the strip the pill is the way to the account, so its link is a 48px tap area; the pill keeps its
+ * 27px look, drawn behind the words.
+ */
+.ops[data-layout='strip'] .ops-source[data-tone='broken'] {
+  height: auto;
+  background: none;
+}
+
+.ops[data-layout='strip'] .ops-source[data-tone='broken'] a {
+  position: relative;
+  isolation: isolate;
+  min-height: 48px;
+}
+
+.ops[data-layout='strip'] .ops-source[data-tone='broken'] a::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 27px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-failed) 18%, transparent);
+  z-index: -1;
+}
+
+.ops-pointer {
+  margin: 16px 20px 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.ops-pointer-open {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.ops-pointer-hide {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.ops-pointer-hide:hover {
+  color: var(--text);
+}
+
+.ops-cant-read {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--status-failed) 18%, transparent);
+  color: var(--status-failed);
+}
+
+.ops-cant-read-detail {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 /* The strip's columns, and the "+N more" button at the right edge. */

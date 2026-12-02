@@ -18,13 +18,30 @@ _Avoid_: Backlog, board
 ## Language
 
 **Watched repo**:
-A repo Wren has been told to follow. Ops and Work show only watched repos.
+A repo Mike has picked in Settings, from the repos a GitHub account can see, for Wren to follow. Ops
+and Work show only watched repos. It may be cloned on this PC or not; folders that share its origin
+(the clone and its worktrees) all belong to it.
 _Avoid_: Project, tracked repo
 
+**Deploy branch**:
+A branch of a watched repo where a merge or push releases it somewhere, such as `staging`,
+`production-admin` or `production`. A repo's deploy branches, in order, are its path.
+_Avoid_: Release branch, environment
+
+**Path of work**:
+How far one branch's commits have got along its repo's deploy branches, and whether each step has
+built and deployed.
+_Avoid_: Pipeline, timeline
+
 **Account**:
-One sign-in Wren reads a provider with, such as GitHub work or GitHub personal. Every watched repo
-belongs to one account.
+One read-only sign-in Wren reads a provider with, made for Wren alone: GitHub personal, GitHub work,
+AWS Lauren's Hope, AWS Morning Word. A watched repo belongs to at most one account per provider.
 _Avoid_: Connection, profile, login
+
+**Source**:
+One place Ops reads from: Sessions, Local git, GitHub or AWS. Each is fresh, stale or broken on its
+own, and says since when.
+_Avoid_: Feed, integration, provider
 
 **Session**:
 One running Claude Code conversation on this machine, belonging to the watched repo whose folder it

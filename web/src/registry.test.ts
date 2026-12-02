@@ -19,7 +19,7 @@ const known: Record<string, string[]> = {
   Ops: ['AWS pipelines', 'GitHub Actions', 'Cache health'],
   Payments: ['Transaction lookup', 'Reference library'],
   Work: ['Specs', 'Ready to start', 'Pull requests'],
-  Settings: [],
+  Settings: ['Accounts', 'Watched repos'],
 };
 
 test('the registry lists the four areas plus Settings, with every known tool', () => {
@@ -36,10 +36,16 @@ test('of the four areas, only JSON is built so far', () => {
   expect(built).toEqual(['utilities/json']);
 });
 
-test('Utilities and Payments list their tools on the side; Ops and Work show sections as pills', () => {
+test('Utilities and Payments list their tools on the side; Ops and Work show sections as pills; Settings draws its own page', () => {
   const sections = Object.fromEntries(areas.map((area) => [area.id, area.sections]));
 
-  expect(sections).toMatchObject({ utilities: 'list', payments: 'list', ops: 'pills', work: 'pills' });
+  expect(sections).toEqual({ utilities: 'list', payments: 'list', ops: 'pills', work: 'pills', settings: 'page' });
+});
+
+test('Settings’ sections are built, so Jump to a tool finds them', () => {
+  const settings = areas.find((area) => area.id === 'settings')!;
+
+  expect(settings.tools.map((tool) => `${tool.id}:${tool.built}`)).toEqual(['accounts:true', 'watched-repos:true']);
 });
 
 test('every tool carries a built flag, and ids are unique within their area', () => {
