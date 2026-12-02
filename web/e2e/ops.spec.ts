@@ -1,9 +1,13 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { LAYOUTS, postEvent, uniqueRepo } from './opsEvents';
+
+/** A repo's drill-down: every session it has, whatever the dashboard does with the column. */
+const openRepo = (page: Page, repo: string) => page.goto(`/ops?repo=${encodeURIComponent(repo)}`);
+const sessions = (page: Page) => page.getByRole('main').locator('.ops-session');
 
 // Ops has no lock (ADR 0001): it opens in every window, in the shell, with no key.
 for (const [layout, size] of LAYOUTS) {
-  test(`${layout} layout: /ops opens in the shell with no key, Ops current, showing the session board`, async ({ page }) => {
+  test(`${layout} layout: /ops opens in the shell with no key, Ops current, showing the dashboard`, async ({ page }) => {
     await page.setViewportSize(size);
     await page.goto('/ops');
 
@@ -12,32 +16,48 @@ for (const [layout, size] of LAYOUTS) {
     await expect(page.locator('link[rel~="icon"]').first()).toHaveCount(1);
     const areas = page.getByRole('navigation', { name: 'Areas' });
     await expect(areas.getByRole('button', { name: 'Ops' })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByRole('main').getByRole('heading', { name: 'Claude sessions' })).toBeVisible();
+    await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+    await expect(page.getByRole('main').getByRole('list', { name: 'Sources' })).toContainText('GitHub · not connected yet');
   });
 
-  test(`${layout} layout: a posted session shows on an open /ops under its repo and branch, then moves to Your turn`, async ({ page, request }) => {
+  test(`${layout} layout: a posted session shows on an open /ops under its repo, then moves to Your turn`, async ({ page, request }) => {
     await page.setViewportSize(size);
     await page.goto('/ops');
-    await expect(page.getByRole('main').getByRole('heading', { name: 'Claude sessions' })).toBeVisible();
+    await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
     const repo = uniqueRepo(layout);
     const sessionId = `${repo}-session`;
 
     await postEvent(request, 'UserPromptSubmit', sessionId, repo, 'ops-sessions');
 
     // No reload: the open page gets the change from the board stream.
-    const row = page.getByRole('region', { name: repo });
-    const session = row.getByRole('listitem').filter({ hasText: 'ops-sessions' });
-    await expect(session).toContainText('Working');
-    await expect(session.locator('time')).toHaveAttribute('title', /^Since \d{1,2}:\d{2} [AP]M CT$/);
+    const card = page.getByRole('region', { name: repo });
+    await expect(card).toContainText('Working');
+    await expect(card.locator('time').first()).toHaveAttribute('title', /^Since \d{1,2}:\d{2} [AP]M CT$/);
 
     await postEvent(request, 'Stop', sessionId, repo, 'ops-sessions');
 
-    await expect(session).toContainText('Your turn');
+    await expect(card).toContainText('Your turn');
+    // Other tests' repos share the board, so on the strip this one may go slim (item 21); either kind of
+    // column names the session by its branch.
+    await expect(card).toContainText('ops-sessions');
+  });
+
+  test(`${layout} layout: a repo's name opens its drill-down, and Ops leads back`, async ({ page, request }) => {
+    await page.setViewportSize(size);
+    const repo = uniqueRepo(`open-${layout}`);
+    await postEvent(request, 'Stop', `${repo}-s`, repo, 'main');
+    await page.goto('/ops');
+
+    await page.getByRole('region', { name: repo }).getByRole('link', { name: repo }).click();
+
+    await expect(page).toHaveURL(`/ops?repo=${encodeURIComponent(repo)}`);
+    await expect(page.getByRole('heading', { level: 1, name: repo })).toBeVisible();
+    await page.getByRole('link', { name: layout === 'strip' ? 'All repos' : 'Ops', exact: true }).click();
+    await expect(page).toHaveURL(/\/ops$/);
   });
 }
 
-test('two sessions in one repo share its row; another repo gets its own', async ({ page, request }) => {
-  await page.goto('/ops');
+test('two sessions in one repo share its card; another repo gets its own', async ({ page, request }) => {
   const shared = uniqueRepo('shared');
   const other = uniqueRepo('other');
 
@@ -45,8 +65,10 @@ test('two sessions in one repo share its row; another repo gets its own', async 
   await postEvent(request, 'Stop', `${shared}-2`, shared, 'two');
   await postEvent(request, 'UserPromptSubmit', `${other}-1`, other, 'three');
 
-  await expect(page.getByRole('region', { name: shared }).getByRole('listitem')).toHaveCount(2);
-  await expect(page.getByRole('region', { name: other }).getByRole('listitem')).toHaveCount(1);
+  await openRepo(page, shared);
+  await expect(sessions(page)).toHaveCount(2);
+  await openRepo(page, other);
+  await expect(sessions(page)).toHaveCount(1);
 });
 
 test('a session posted before the page opens is on the board when it connects', async ({ page, request }) => {
@@ -81,26 +103,30 @@ test('an unbuilt Ops section address opens /ops', async ({ page }) => {
   await expect(page.getByRole('navigation', { name: 'Areas' })).toBeVisible();
 });
 
-test('on /ops, nothing loads from any host but Wren itself', async ({ page, baseURL }) => {
+test('on /ops and a drill-down, nothing loads from any host but Wren itself', async ({ page, baseURL, request }) => {
   const origin = new URL(baseURL!).origin;
   const outside: string[] = [];
-  page.on('request', (request) => {
-    const url = new URL(request.url());
-    if (url.protocol !== 'data:' && url.origin !== origin) outside.push(request.url());
+  page.on('request', (sent) => {
+    const url = new URL(sent.url());
+    if (url.protocol !== 'data:' && url.origin !== origin) outside.push(sent.url());
   });
+  const repo = uniqueRepo('offline');
+  await postEvent(request, 'UserPromptSubmit', `${repo}-s`, repo, 'issue-7-offline');
 
   await page.goto('/ops');
   // Not networkidle: the board stream stays open for as long as the page does.
-  await expect(page.getByRole('main').getByRole('heading', { name: 'Claude sessions' })).toBeVisible();
+  await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await openRepo(page, repo);
+  await expect(sessions(page)).toHaveCount(1);
   await page.evaluate(() => document.fonts.ready);
 
   expect(outside).toEqual([]);
 });
 
 for (const [layout, size] of LAYOUTS) {
-  test(`${layout} layout: a session that Needs you shows the tool and command it asks to run`, async ({ page, request }) => {
+  test(`${layout} layout: a session that Needs you shows the tool and command it asks to run, and its issue link`, async ({ page, request }) => {
     await page.setViewportSize(size);
-    await page.goto('/ops');
     const repo = uniqueRepo(`needs-${layout}`);
 
     await postEvent(request, 'UserPromptSubmit', `${repo}-s`, repo, 'issue-13-detail', { prompt: 'Ship the detail' });
@@ -108,24 +134,31 @@ for (const [layout, size] of LAYOUTS) {
       tool_name: 'Bash',
       tool_input: { command: 'git push origin issue-13-detail', description: 'Push' },
     });
+    await page.goto('/ops');
 
-    const session = page.getByRole('region', { name: repo }).getByRole('listitem');
+    const card = page.getByRole('region', { name: repo });
+    await expect(card).toHaveAttribute('data-need', 'needsYou');
+    const session = card.locator('.ops-session');
     await expect(session).toContainText('Needs you');
-    await expect(session).toContainText('Asks to run Bash');
-    await expect(session).toContainText('git push origin issue-13-detail');
-    await expect(session).toContainText('#13');
+    await expect(session.locator('.ops-session-detail')).toHaveText('Wants to use Bash:');
+    await expect(session.locator('.ops-request')).toHaveText('git push origin issue-13-detail');
     await expect(session).toContainText('Ship the detail');
+    await expect(card.getByRole('link', { name: /GitHub issue/ })).toHaveAttribute('href', `https://github.com/${repo}/issues/13`);
   });
 
-  test(`${layout} layout: an ended session looks ended`, async ({ page, request }) => {
+  test(`${layout} layout: an ended session leaves its repo Quiet, and looks ended in the drill-down`, async ({ page, request }) => {
     await page.setViewportSize(size);
-    await page.goto('/ops');
     const repo = uniqueRepo(`ended-${layout}`);
 
     await postEvent(request, 'UserPromptSubmit', `${repo}-s`, repo, 'main');
     await postEvent(request, 'SessionEnd', `${repo}-s`, repo, 'main', { reason: 'prompt_input_exit' });
 
-    const session = page.getByRole('region', { name: repo }).getByRole('listitem');
+    await page.goto('/ops');
+    await expect(page.locator('.ops-quiet')).toContainText(`${repo} · no live sessions`);
+    await expect(page.getByRole('region', { name: repo })).toHaveCount(0);
+
+    await openRepo(page, repo);
+    const session = sessions(page);
     await expect(session).toContainText('Ended');
     await expect(session).toHaveAttribute('data-state', 'ended');
     expect(Number(await session.evaluate((element) => getComputedStyle(element).opacity))).toBeLessThan(1);
@@ -133,16 +166,17 @@ for (const [layout, size] of LAYOUTS) {
 }
 
 test('a session shows its task list progress and running subagents', async ({ page, request }) => {
-  await page.goto('/ops');
   const repo = uniqueRepo('tasks');
   const plan = (input: object) => ({ tool_name: 'mcp__ccd_turn__update_plan', tool_input: input });
 
   await postEvent(request, 'PostToolUse', `${repo}-s`, repo, 'main', plan({ items: [{ content: 'Read', status: 'in_progress' }, { content: 'Build', status: 'pending' }, { content: 'Test', status: 'pending' }] }));
   await postEvent(request, 'PostToolUse', `${repo}-s`, repo, 'main', plan({ advance: true }));
   await postEvent(request, 'SubagentStart', `${repo}-s`, repo, 'main', { agent_id: 'a1', agent_type: 'Explore' });
+  await openRepo(page, repo);
 
-  const session = page.getByRole('region', { name: repo }).getByRole('listitem');
-  await expect(session).toContainText('1 of 3');
-  await expect(session).toContainText('Build');
+  const session = sessions(page);
+  await expect(session).toContainText('1 of 3 steps');
+  await expect(session.locator('.ops-session-title')).toHaveText('Build');
   await expect(session).toContainText('1 subagent');
+  await expect(session.getByRole('list', { name: 'Task list' }).getByRole('listitem')).toHaveCount(3);
 });

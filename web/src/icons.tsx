@@ -75,6 +75,62 @@ export function SearchIcon({ size }: { size: number }) {
   );
 }
 
+/** Failed. */
+export function CrossIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size} strokeWidth={2.8}>
+      <path d="M18 6L6 18" />
+      <path d="M6 6l12 12" />
+    </Icon>
+  );
+}
+
+/** Done, or passed. */
+export function CheckIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size} strokeWidth={2.8}>
+      <path d="M20 6L9 17l-5-5" />
+    </Icon>
+  );
+}
+
+/** Running: an open arc, drawn still (no animation). */
+export function RunningIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size} strokeWidth={2.6}>
+      <path d="M21 12a9 9 0 1 1-6.2-8.56" />
+    </Icon>
+  );
+}
+
+/** Opens: a repo's drill-down. */
+export function ChevronIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M9 6l6 6-6 6" />
+    </Icon>
+  );
+}
+
+/** Back: to all repos. */
+export function BackIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M15 6l-6 6 6 6" />
+    </Icon>
+  );
+}
+
+/** A link that leaves Wren (GitHub, Airtable). */
+export function ExternalIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size} strokeWidth={2.4}>
+      <path d="M7 17L17 7" />
+      <path d="M8 7h9v9" />
+    </Icon>
+  );
+}
+
 /** The dashed clock: stale status, and the one-time link warning. */
 export function StaleIcon({ size }: { size: number }) {
   return (

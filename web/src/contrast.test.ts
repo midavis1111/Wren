@@ -35,6 +35,7 @@ const foregrounds = [
   'status-failed',
   'status-running',
   'status-ok',
+  'waiting',
 ];
 
 test('the palette defines every token the checks need', () => {

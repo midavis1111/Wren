@@ -1,7 +1,9 @@
-import { afterEach, expect, test } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
-import { SessionBoardView } from './OpsBoard';
-import type { Board, RepoRow, SessionView } from './sessionBoard';
+import { afterEach, expect, test, vi } from 'vitest';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { OpsView } from './OpsBoard';
+import type { Layout } from './layout';
+import type { OpsFeeds } from './opsModel';
+import type { Board, FailureView, RepoRow, SessionView } from './sessionBoard';
 import { formatClock } from './time';
 
 afterEach(cleanup);
@@ -30,178 +32,440 @@ function board(repos: RepoRow[], extra: Partial<Board> = {}): Board {
   return { repos, failures: [], source: { status: 'ok', since: null }, ...extra };
 }
 
-test('an empty board says plainly that no sessions are running', () => {
-  render(<SessionBoardView board={board([])} now={now} />);
+function failure(sessionId: string, repo: string, minutes = 2): FailureView {
+  return { sessionId, repo, branch: 'main', error: 'rate_limit', message: 'Rate limit reached. The turn stopped.', at: minutesAgo(minutes) };
+}
 
-  expect(screen.getByText('No sessions running')).toBeTruthy();
-});
+function show(value: Board | null, { layout = 'normal', repo = null, feeds }: { layout?: Layout; repo?: string | null; feeds?: OpsFeeds } = {}) {
+  return render(<OpsView board={value} now={now} layout={layout} repo={repo} feeds={feeds} />);
+}
 
-test('before the first board arrives, it says it is connecting, never "no sessions running"', () => {
-  render(<SessionBoardView board={null} now={now} />);
+const sessionItems = () => [...document.querySelectorAll<HTMLElement>('.ops-session')];
+const sessionItem = () => {
+  const items = sessionItems();
+  expect(items).toHaveLength(1);
+  return items[0];
+};
 
-  expect(screen.queryByText('No sessions running')).toBeNull();
+const repoNames = () => screen.getAllByRole('region').filter((region) => region.classList.contains('ops-repo')).map((region) => region.getAttribute('aria-label'));
+
+test('before the first board arrives, it says it is connecting, never that nothing is happening', () => {
+  show(null);
+
   expect(screen.getByText(/Connecting/)).toBeTruthy();
+  expect(screen.queryByText('No Claude sessions are running')).toBeNull();
 });
 
-test('each repo is one row, with its sessions under it: branch, state and how long in that state', () => {
-  render(
-    <SessionBoardView
-      board={board([
-        { repo: 'laurenshope/inventory', sessions: [session({ id: 's3', state: 'working', stateSince: minutesAgo(1) })] },
-        {
-          repo: 'midavis1111/Wren',
-          sessions: [
-            session({ id: 's1', branch: 'ops-sessions', state: 'working', stateSince: minutesAgo(12) }),
-            session({ id: 's2', branch: 'shell', state: 'working', stateSince: minutesAgo(6) }),
-          ],
-        },
-      ])}
-      now={now}
-    />,
+for (const layout of ['normal', 'strip'] as const) {
+  test(`${layout}: an empty board says no sessions are running, with a zero count and no empty Quiet line`, () => {
+    show(board([]), { layout });
+
+    expect(screen.getByText('No Claude sessions are running')).toBeTruthy();
+    expect(screen.getByText('Start a session in any repo and it shows here within a second.')).toBeTruthy();
+    expect(screen.getByText('waiting on you').previousElementSibling?.textContent).toBe('0');
+    expect(screen.queryByText('Quiet')).toBeNull();
+    expect(screen.queryByText(/repos? active/)).toBeNull();
+  });
+}
+
+test('with only ended sessions, it says none are running and still lists the Quiet repos', () => {
+  show(board([{ repo: 'a/done', sessions: [session({ id: 'e', state: 'ended' })] }]), { layout: 'strip' });
+
+  expect(screen.getByText('No Claude sessions are running')).toBeTruthy();
+  expect(screen.getByText('Quiet').parentElement?.textContent).toContain('a/done · no live sessions');
+});
+
+for (const layout of ['normal', 'strip'] as const) {
+  test(`${layout}: repos are ordered by need: Needs you, then Turn failed, then Your turn, then Working`, () => {
+    show(
+      board(
+        [
+          { repo: 'a/working', sessions: [session({ id: 'w' })] },
+          { repo: 'b/turn', sessions: [session({ id: 't', state: 'yourTurn' })] },
+          { repo: 'c/failed', sessions: [session({ id: 'f', state: 'yourTurn' })] },
+          { repo: 'd/needs', sessions: [session({ id: 'n', state: 'needsYou' }), session({ id: 'n2' })] },
+        ],
+        { failures: [failure('f', 'c/failed')] },
+      ),
+      { layout },
+    );
+
+    expect(repoNames()).toEqual(['d/needs', 'c/failed', 'b/turn', 'a/working']);
+  });
+
+  test(`${layout}: repos with nothing live collapse to one Quiet line`, () => {
+    show(
+      board([
+        { repo: 'a/live', sessions: [session({ id: 'l' })] },
+        { repo: 'b/done', sessions: [session({ id: 'e', state: 'ended' })] },
+      ]),
+      { layout },
+    );
+
+    expect(repoNames()).toEqual(['a/live']);
+    expect(screen.getByText('Quiet').parentElement?.textContent).toContain('b/done · no live sessions');
+  });
+}
+
+test('the headline counts every Waiting session in every repo, and failed turns apart', () => {
+  show(
+    board(
+      [
+        { repo: 'a/one', sessions: [session({ id: 'n', state: 'needsYou' }), session({ id: 't', state: 'yourTurn' })] },
+        { repo: 'b/two', sessions: [session({ id: 'f', state: 'yourTurn' })] },
+        { repo: 'c/three', sessions: [session({ id: 'w' })] },
+      ],
+      { failures: [failure('f', 'b/two')] },
+    ),
   );
 
-  const rows = screen.getAllByRole('region');
-  expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(['laurenshope/inventory', 'midavis1111/Wren']);
-  const wren = within(rows[1]).getAllByRole('listitem');
-  expect(wren).toHaveLength(2);
-  expect(wren[0].textContent).toContain('ops-sessions');
-  expect(wren[0].textContent).toContain('Working');
-  expect(wren[0].textContent).toContain('12 min');
-  expect(wren[1].textContent).toContain('shell');
-  expect(wren[1].textContent).toContain('6 min');
+  expect(screen.getByText('waiting on you').previousElementSibling?.textContent).toBe('3');
+  // The failed turn is one of the three, so it is counted once.
+  expect(screen.getByText('1 of them a failed turn')).toBeTruthy();
 });
 
-test('the age is relative, with the exact Central time it started available', () => {
-  const since = minutesAgo(6);
-  render(<SessionBoardView board={board([{ repo: 'a/b', sessions: [session({ id: 's', state: 'yourTurn', stateSince: since })] }])} now={now} />);
-
-  const age = screen.getByText('6 min');
-  expect(age.tagName).toBe('TIME');
-  expect(age.getAttribute('dateTime')).toBe(since);
-  expect(age.getAttribute('title')).toBe(`Since ${formatClock(new Date(since))}`);
-});
-
-test('waiting sessions come first: Needs you, then Your turn, and their repos ahead of busy ones', () => {
-  render(
-    <SessionBoardView
-      board={board([
-        { repo: 'a/busy', sessions: [session({ id: 'a1', state: 'working' })] },
-        {
-          repo: 'b/mixed',
-          sessions: [
-            session({ id: 'b1', branch: 'one', state: 'ended' }),
-            session({ id: 'b2', branch: 'two', state: 'working' }),
-            session({ id: 'b3', branch: 'three', state: 'yourTurn' }),
-            session({ id: 'b4', branch: 'four', state: 'needsYou' }),
-          ],
-        },
-        { repo: 'c/turn', sessions: [session({ id: 'c1', state: 'yourTurn' })] },
-      ])}
-      now={now}
-    />,
+test('two failed turns read as two of the waiting', () => {
+  show(
+    board(
+      [
+        { repo: 'a/one', sessions: [session({ id: 'f1', state: 'yourTurn' })] },
+        { repo: 'b/two', sessions: [session({ id: 'f2', state: 'yourTurn' })] },
+      ],
+      { failures: [failure('f1', 'a/one'), failure('f2', 'b/two')] },
+    ),
+    { layout: 'strip' },
   );
 
-  const rows = screen.getAllByRole('region');
-  expect(rows.map((row) => row.getAttribute('aria-label'))).toEqual(['b/mixed', 'c/turn', 'a/busy']);
-  expect(within(rows[0]).getAllByRole('listitem').map((item) => item.querySelector('.ops-branch')?.textContent)).toEqual(['four', 'three', 'two', 'one']);
+  expect(screen.getByText('2 of them failed turns')).toBeTruthy();
 });
 
-test('a Needs you session shows the tool and the command it is asking to run, cut to fit with the whole text on hover', () => {
+test('a repo says what it needs and since when: the longest Needs you', () => {
+  show(board([{ repo: 'a/b', sessions: [session({ id: 'n1', state: 'needsYou', stateSince: minutesAgo(3) }), session({ id: 'n2', state: 'needsYou', stateSince: minutesAgo(14) })] }]));
+
+  const card = screen.getByRole('region', { name: 'a/b' });
+  expect(card.querySelector('.ops-need')?.textContent).toBe('Needs you · 14 min');
+  expect(card.getAttribute('data-need')).toBe('needsYou');
+});
+
+test('a failed turn reads Turn failed with its error, until the session moves on', () => {
+  show(board([{ repo: 'a/b', sessions: [session({ id: 'f', state: 'yourTurn' })] }], { failures: [failure('f', 'a/b', 2)] }));
+
+  const card = screen.getByRole('region', { name: 'a/b' });
+  expect(card.querySelector('.ops-need')?.textContent).toBe('Turn failed · 2 min ago');
+  const item = card.querySelector<HTMLElement>('.ops-session')!;
+  expect(item.getAttribute('data-state')).toBe('failed');
+  expect(item.textContent).toContain('Rate limit reached. The turn stopped.');
+});
+
+test('a Needs you session names the tool on its line and shows the command once, in a box', () => {
   const command = 'git push origin ops-sessions --force-with-lease';
-  render(
-    <SessionBoardView
-      board={board([{ repo: 'a/b', sessions: [session({ id: 's', state: 'needsYou', request: { tool: 'Bash', detail: command }, lastMessage: 'old' })] }])}
-      now={now}
-    />,
-  );
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's', state: 'needsYou', request: { tool: 'Bash', detail: command }, lastMessage: 'old' })] }]));
 
-  const item = screen.getByRole('listitem');
+  const item = sessionItem();
   expect(item.textContent).toContain('Needs you');
-  expect(item.textContent).toContain('Asks to run Bash');
-  expect(screen.getByText(command).getAttribute('title')).toBe(command);
+  expect(item.querySelector('.ops-session-detail')?.textContent).toBe('Wants to use Bash:');
+  expect(item.querySelector('.ops-request')?.textContent).toBe(command);
+  expect(item.textContent!.split(command)).toHaveLength(2);
   // The request is what matters now, not what Claude said before it.
   expect(item.textContent).not.toContain('old');
 });
 
-test('a session shows the start of what Claude last said, the start of the last prompt, and its issue', () => {
-  render(
-    <SessionBoardView
-      board={board([
-        { repo: 'a/b', sessions: [session({ id: 's', state: 'yourTurn', issue: 13, lastMessage: 'Done: built #13.', lastPrompt: 'Implement 13' })] },
-      ])}
-      now={now}
-    />,
+test('a session is called by the step it is on, else its last prompt; Your turn quotes what Claude said', () => {
+  show(
+    board([
+      {
+        repo: 'a/b',
+        sessions: [
+          session({ id: 'one', state: 'yourTurn', lastPrompt: 'Implement 13', lastMessage: 'Done: built #13.' }),
+          session({ id: 'two', lastPrompt: 'Ignored', tasks: [{ content: 'Build it', status: 'in_progress' }, { content: 'Test', status: 'pending' }], subagents: 2 }),
+        ],
+      },
+    ]),
   );
 
-  const item = screen.getByRole('listitem');
-  expect(item.textContent).toContain('#13');
-  expect(within(item).getByText('Done: built #13.')).toBeTruthy();
-  expect(within(item).getByText('Implement 13')).toBeTruthy();
+  const [turn, working] = sessionItems();
+  expect(turn.querySelector('.ops-session-title')?.textContent).toBe('Implement 13');
+  expect(turn.querySelector('.ops-session-detail')?.textContent).toBe('“Done: built #13.”');
+  expect(working.querySelector('.ops-session-title')?.textContent).toBe('Build it');
+  expect(working.textContent).toContain('0 of 2 steps');
+  expect(working.textContent).toContain('2 subagents');
 });
 
-test('the task list shows the done count and the current step', () => {
-  render(
-    <SessionBoardView
-      board={board([
-        {
-          repo: 'a/b',
-          sessions: [
-            session({
-              id: 's',
-              subagents: 2,
-              tasks: [
-                { content: 'Read', status: 'completed' },
-                { content: 'Test', status: 'completed' },
-                { content: 'Build it', status: 'in_progress' },
-                { content: 'Review', status: 'pending' },
-              ],
-            }),
+test('the age is relative, with the exact Central time it started available', () => {
+  const since = minutesAgo(6);
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's', state: 'yourTurn', stateSince: since })] }]));
+
+  const age = sessionItem().querySelector('.ops-age')!;
+  expect(age.textContent).toBe('6 min');
+  expect(age.tagName).toBe('TIME');
+  expect(age.getAttribute('title')).toBe(`Since ${formatClock(new Date(since))}`);
+});
+
+test('a session restored after a restart reads "Last known, N min ago", and its repo says last known', () => {
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's', state: 'yourTurn', lastKnown: true, lastEventAt: minutesAgo(12), stateSince: minutesAgo(27) })] }]));
+
+  expect(sessionItem().textContent).toContain('Last known, 12 min ago');
+  expect(screen.getByRole('region', { name: 'a/b' }).querySelector('.ops-need')?.textContent).toBe('Your turn · 27 min, last known');
+});
+
+test('each piece of work links its GitHub issue, from the branch name, and shows no Airtable link it does not have', () => {
+  show(board([{ repo: 'laurenshope/inventory', sessions: [session({ id: 's', branch: 'issue-142-reconcile', issue: 142 })] }]));
+
+  const card = screen.getByRole('region', { name: 'laurenshope/inventory' });
+  const link = within(card).getByRole('link', { name: /GitHub issue/ });
+  expect(link.getAttribute('href')).toBe('https://github.com/laurenshope/inventory/issues/142');
+  expect(link.textContent).toContain('#142');
+  expect(within(card).queryByRole('link', { name: /Airtable/ })).toBeNull();
+});
+
+test('sources not built yet say "Not connected yet" in their sections and pills, never sample data', () => {
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's' })] }]));
+
+  const card = screen.getByRole('region', { name: 'a/b' });
+  expect(within(card).getByRole('region', { name: 'GitHub Actions' }).textContent).toContain('Not connected yet');
+  expect(within(card).getByRole('region', { name: 'Pipeline' }).textContent).toContain('Not connected yet');
+  const pills = within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem').map((pill) => pill.textContent);
+  expect(pills).toEqual(['Sessions · live', 'Local git · not connected yet', 'GitHub · not connected yet', 'AWS · not connected yet']);
+});
+
+test('a connected source says how fresh it is, and marks itself stale when its read is old', () => {
+  const feeds: OpsFeeds = {
+    localGit: { status: 'notConnected' },
+    github: { status: 'connected', readAt: minutesAgo(9), data: {} },
+    aws: { status: 'connected', readAt: minutesAgo(1), data: {} },
+  };
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's' })] }]), { feeds });
+
+  const pills = within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem');
+  expect(pills[2].textContent).toBe('GitHub · read 9 min ago');
+  expect(pills[2].getAttribute('data-tone')).toBe('stale');
+  expect(pills[3].textContent).toBe('AWS · 1 min ago');
+  expect(pills[3].getAttribute('data-tone')).toBe('live');
+  const actions = within(screen.getByRole('region', { name: 'a/b' })).getByRole('region', { name: 'GitHub Actions' });
+  expect(actions.querySelector('[data-fresh="stale"]')?.textContent).toBe('read 9 min ago');
+});
+
+test('GitHub Actions show failed, running and queued runs: step, time since start, usual time, and the failure', () => {
+  const feeds: OpsFeeds = {
+    localGit: { status: 'notConnected' },
+    aws: { status: 'notConnected' },
+    github: {
+      status: 'connected',
+      readAt: minutesAgo(1),
+      data: {
+        'a/b': {
+          runs: [
+            { workflow: 'ci.yml', branch: 'issue-142-x', status: 'failed', step: { name: 'Integration tests', number: 5, total: 7 }, startedAt: minutesAgo(9), usualSeconds: 240, ranSeconds: 252, failure: 'expected 1 match, actual 0' },
+            { workflow: 'e2e.yml', branch: 'issue-58-y', status: 'running', step: { name: 'Playwright tests', number: 3, total: 4 }, startedAt: minutesAgo(18), usualSeconds: 360, ranSeconds: null, failure: null },
+            { workflow: 'ci.yml', branch: 'issue-427-z', status: 'queued', step: null, startedAt: minutesAgo(1), usualSeconds: null, ranSeconds: null, failure: null },
           ],
+          passed: { count: 2, branch: 'main' },
         },
-      ])}
-      now={now}
-    />,
+      },
+    },
+  };
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's' })] }]), { feeds });
+
+  const runs = within(screen.getByRole('region', { name: 'GitHub Actions' })).getAllByRole('listitem').map((run) => run.textContent);
+  expect(runs[0]).toContain('Failed at Integration tests, step 5 of 7');
+  expect(runs[0]).toContain('ci.yml · issue-142 · 9 min ago · ran 4 min 12 sec');
+  expect(runs[0]).toContain('expected 1 match, actual 0');
+  expect(runs[1]).toContain('Playwright tests, step 3 of 4');
+  expect(runs[1]).toContain('started 18 min ago · usually 6 min');
+  expect(runs[1]).toContain('3× slower than usual');
+  expect(runs[2]).toContain('Queued, waiting for a runner');
+  expect(runs[3]).toContain('2 runs passed');
+});
+
+test('a pipeline shows five stages, each with its state and time, and an approval waiting on Mike in amber', () => {
+  const feeds: OpsFeeds = {
+    localGit: { status: 'notConnected' },
+    github: { status: 'notConnected' },
+    aws: {
+      status: 'connected',
+      readAt: minutesAgo(1),
+      data: {
+        'a/b': [
+          {
+            name: 'inventory-deploy-production',
+            title: 'Bin transfer cleanup',
+            commit: 'a41c9e2',
+            startedAt: minutesAgo(52),
+            stages: [
+              { name: 'Source', state: 'done', seconds: null },
+              { name: 'Build', state: 'done', seconds: 180 },
+              { name: 'Staging', state: 'done', seconds: 240 },
+              { name: 'Approval', state: 'waiting', seconds: 38 * 60 },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's' })] }]), { feeds });
+
+  const pipeline = screen.getByRole('region', { name: 'Pipeline' });
+  const stages = [...pipeline.querySelectorAll('.ops-stage')].map((stage) => stage.textContent);
+  expect(stages).toEqual(['SourceDone', 'Build3 min', 'Staging4 min', 'ApprovalWaiting on you, 38 min', 'ProductionNot reached']);
+  expect(pipeline.querySelector('[data-state="waiting"]')).toBeTruthy();
+  expect(pipeline.textContent).toContain('Bin transfer cleanup · a41c9e2 · started 52 min ago');
+});
+
+test('on the strip, up to three repos get full columns', () => {
+  show(board(['a/1', 'b/2', 'c/3'].map((repo) => ({ repo, sessions: [session({ id: repo })] }))), { layout: 'strip' });
+
+  expect(screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim'))).toHaveLength(0);
+});
+
+test('on the strip, with four or five repos, the ones only Working go slim and open their drill-down', () => {
+  show(
+    board([
+      { repo: 'a/needs', sessions: [session({ id: 'n', state: 'needsYou' })] },
+      { repo: 'b/turn', sessions: [session({ id: 't', state: 'yourTurn' })] },
+      { repo: 'c/work', sessions: [session({ id: 'w1' })] },
+      { repo: 'd/work', sessions: [session({ id: 'w2' })] },
+    ]),
+    { layout: 'strip' },
   );
 
-  const item = screen.getByRole('listitem');
-  expect(item.textContent).toContain('2 of 4');
-  expect(item.textContent).toContain('Build it');
-  expect(item.textContent).toContain('2 subagents');
+  const slim = screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim'));
+  expect(slim.map((region) => region.getAttribute('aria-label'))).toEqual(['c/work', 'd/work']);
+  expect(within(slim[0]).getByRole('link').getAttribute('href')).toBe('/ops?repo=c%2Fwork');
 });
 
-test('a session with no task list and no subagents shows no empty box or zero count', () => {
-  render(<SessionBoardView board={board([{ repo: 'a/b', sessions: [session({ id: 's' })] }])} now={now} />);
+test('item 21: on a strip too narrow for every full column, the least urgent goes slim and keeps its state badge', () => {
+  // jsdom has no layout, so give the strip a width: four full columns at 520px don't fit beside a slim one.
+  class FixedWidth {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    observe() {
+      this.report([{ contentRect: { width: 2200 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', FixedWidth);
+  try {
+    show(
+      board([
+        { repo: 'a/needs', sessions: [session({ id: 'n', state: 'needsYou', request: { tool: 'Bash', detail: 'ls' } })] },
+        { repo: 'b/failed', sessions: [session({ id: 'f', state: 'yourTurn' })] },
+        { repo: 'c/turn', sessions: [session({ id: 't1', state: 'yourTurn' })] },
+        { repo: 'd/turn', sessions: [session({ id: 't2', state: 'yourTurn' })] },
+        { repo: 'e/work', sessions: [session({ id: 'w' })] },
+      ], { failures: [failure('f', 'b/failed')] }),
+      { layout: 'strip' },
+    );
 
-  const item = screen.getByRole('listitem');
-  expect(item.querySelector('.ops-tasks')).toBeNull();
-  expect(item.textContent).not.toMatch(/\b0 of|subagent/);
+    const regions = screen.getAllByRole('region').filter((region) => region.classList.contains('ops-repo'));
+    const full = regions.filter((region) => !region.getAttribute('data-slim')).map((region) => region.getAttribute('aria-label'));
+    const slim = regions.filter((region) => region.getAttribute('data-slim'));
+    expect(full).toEqual(['a/needs', 'b/failed', 'c/turn']);
+    expect(slim.map((region) => region.getAttribute('aria-label'))).toEqual(['d/turn', 'e/work']);
+    // The slim column of a repo that needs Mike keeps its badge: the light outline for Your turn.
+    expect(slim[0].getAttribute('data-need')).toBe('yourTurn');
+    expect(slim[0].querySelector('.ops-badge')?.getAttribute('data-state')).toBe('yourTurn');
+    // The full columns sit outside the scroller; only the slim area scrolls.
+    expect(document.querySelector('.ops-strip')?.getAttribute('data-mode')).toBe('split');
+    expect(document.querySelector('.ops-columns')?.querySelectorAll('.ops-repo:not([data-slim])')).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
-test('an ended session is marked ended', () => {
-  render(<SessionBoardView board={board([{ repo: 'a/b', sessions: [session({ id: 's', state: 'ended' })] }])} now={now} />);
+test('item 21: a failure pop-up for a repo that went slim opens its drill-down at the session', async () => {
+  class FixedWidth {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    observe() {
+      this.report([{ contentRect: { width: 2200 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
+    disconnect() {}
+  }
+  vi.stubGlobal('ResizeObserver', FixedWidth);
+  const start = window.location.href;
+  window.history.replaceState(null, '', '/ops#session-f');
+  try {
+    const needs = (repo: string) => ({ repo, sessions: [session({ id: repo, state: 'needsYou' as const, request: { tool: 'Bash', detail: 'ls' } })] });
+    const failed = { repo: 'd/failed', sessions: [session({ id: 'f', state: 'yourTurn' })] };
+    const working = { repo: 'e/work', sessions: [session({ id: 'w' })] };
+    show(board([needs('a/1'), needs('b/2'), needs('c/3'), failed, working], { failures: [failure('f', 'd/failed')] }), { layout: 'strip' });
 
-  const item = screen.getByRole('listitem');
-  expect(item.getAttribute('data-state')).toBe('ended');
-  expect(item.textContent).toContain('Ended');
+    // Four full columns leave no room for e/work's slim one, so three Needs you stay full and d/failed goes
+    // slim: Ops opens its drill-down, at the session.
+    const row = await waitFor(() => {
+      const found = document.getElementById('session-f');
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    expect(window.location.search).toBe('?repo=d%2Ffailed');
+    expect(window.location.hash).toBe('#session-f');
+    expect(row.getAttribute('data-state')).toBe('failed');
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  } finally {
+    window.history.replaceState(null, '', start);
+    vi.unstubAllGlobals();
+  }
 });
 
-test('a session restored after a restart reads "last known, N min ago"', () => {
-  render(
-    <SessionBoardView board={board([{ repo: 'a/b', sessions: [session({ id: 's', lastKnown: true, lastEventAt: minutesAgo(14) })] }])} now={now} />,
+test('a repo drill-down shows its sessions by branch with their task lists, and leaves unbuilt sources unconnected', () => {
+  show(
+    board([
+      {
+        repo: 'laurenshope/inventory',
+        sessions: [
+          session({ id: 'n', branch: 'issue-142-x', issue: 142, state: 'needsYou', request: { tool: 'Bash', detail: 'dotnet test' } }),
+          session({ id: 'w', branch: 'issue-142-x', issue: 142, lastPrompt: 'Reconcile settlements', tasks: [{ content: 'Read', status: 'completed' }, { content: 'Parse', status: 'in_progress' }, { content: 'Ship', status: 'pending' }] }),
+          session({ id: 'o', branch: 'other', state: 'yourTurn' }),
+        ],
+      },
+    ]),
+    { repo: 'laurenshope/inventory' },
   );
 
-  expect(screen.getByRole('listitem').textContent).toContain('last known, 14 min ago');
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('laurenshope/inventory');
+  expect(screen.getByText('3 sessions · 1 needs you · 1 your turn')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/ops');
+  const tasks = within(screen.getByRole('list', { name: 'Task list' })).getAllByRole('listitem');
+  expect(tasks.map((task) => task.getAttribute('data-status'))).toEqual(['completed', 'in_progress', 'pending']);
+  expect(screen.getByText('Last prompt: “Reconcile settlements”')).toBeTruthy();
+  // Both sit under the row of the session they belong to, not at the end of the branch.
+  const own = document.getElementById('session-w')!;
+  expect(own.querySelector('.ops-session-extra')?.contains(screen.getByRole('list', { name: 'Task list' }))).toBe(true);
+  expect(own.textContent).toContain('Last prompt: “Reconcile settlements”');
+  expect(document.getElementById('session-n')!.querySelector('.ops-session-extra')).toBeNull();
+  for (const name of ['GitHub Actions', 'Pipeline', 'What’s deployed', 'On this PC']) {
+    expect(screen.getByRole('region', { name }).textContent).toContain('Not connected yet');
+  }
 });
 
-test('a broken source says so, and never reads as "no sessions running"', () => {
-  render(<SessionBoardView board={board([], { source: { status: 'broken', since: minutesAgo(3) } })} now={now} />);
+test('on the strip, the drill-down lists the other repos and leads back to all repos', () => {
+  show(
+    board([
+      { repo: 'a/here', sessions: [session({ id: 'h', state: 'needsYou' })] },
+      { repo: 'b/there', sessions: [session({ id: 't', state: 'yourTurn' })] },
+      { repo: 'c/quiet', sessions: [session({ id: 'q', state: 'ended' })] },
+    ]),
+    { layout: 'strip', repo: 'a/here' },
+  );
+
+  const repos = screen.getByRole('navigation', { name: 'Repos' });
+  expect(within(repos).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/ops', '/ops?repo=b%2Fthere', '/ops?repo=c%2Fquiet']);
+  expect(within(repos).getByText('No live sessions')).toBeTruthy();
+});
+
+test('a drill-down into a repo with nothing on the board says so', () => {
+  show(board([]), { repo: 'a/gone' });
+
+  expect(screen.getByText(/No sessions on the board for this repo now/)).toBeTruthy();
+});
+
+test('a broken source says so, and never reads as nothing happening', () => {
+  show(board([], { source: { status: 'broken', since: minutesAgo(3) } }));
 
   expect(screen.getByRole('alert').textContent).toContain(`Session source broken since ${formatClock(new Date(minutesAgo(3)))}`);
-  expect(screen.queryByText('No sessions running')).toBeNull();
+  expect(within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem')[0].textContent).toBe('Sessions · broken');
 });
 
 test('a degraded source says so', () => {
-  render(<SessionBoardView board={board([], { source: { status: 'degraded', since: minutesAgo(3) } })} now={now} />);
+  show(board([], { source: { status: 'degraded', since: minutesAgo(3) } }));
 
   expect(screen.getByRole('status').textContent).toContain('Session source degraded');
 });

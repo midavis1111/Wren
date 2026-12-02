@@ -446,7 +446,7 @@ test('opening /ops with no hash shows the shell with Ops current, the session bo
   expect(window.location.pathname).toBe('/ops');
   const areas = screen.getByRole('navigation', { name: 'Areas' });
   expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
-  expect(within(screen.getByRole('main')).getByRole('heading', { name: 'Claude sessions' })).toBeTruthy();
+  expect(within(screen.getByRole('main')).getByText('Connecting to the session board…')).toBeTruthy();
   // No sections built: no pill row, so the content starts right under the top bar.
   expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
   expect(document.querySelector('.section-bar')).toBeNull();
