@@ -158,10 +158,11 @@ public sealed class HookScriptTests : IAsyncLifetime
         return new HookRun(process.ExitCode, clock.Elapsed, await error);
     }
 
-    // The script in the repo, found by walking up from the test's output folder to the solution.
-    private static string scriptPath()
+    // The script in the repo, found by walking up from this source file to the solution, so it works wherever
+    // the tests are built.
+    private static string scriptPath([System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "")
     {
-        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        for (var folder = new FileInfo(sourceFile).Directory; folder is not null; folder = folder.Parent)
         {
             if (File.Exists(Path.Combine(folder.FullName, "Wren.slnx")))
                 return Path.Combine(folder.FullName, "hooks", "ops_hook.py");

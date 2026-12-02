@@ -57,13 +57,12 @@ public sealed class ClaudeSessionFiles : ISessionLiveness
 
     /// <summary>Reads the sessions folder under <c>CLAUDE_CONFIG_DIR</c>, or <c>~/.claude</c>.</summary>
     public ClaudeSessionFiles()
+        : this(Path.Combine(claudeFolder(), "sessions"))
     {
-        var config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-        var root = string.IsNullOrWhiteSpace(config)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude")
-            : config;
-        _folder = Path.Combine(root, "sessions");
     }
+
+    /// <summary>Reads the given sessions folder (tests point it at their own).</summary>
+    public ClaudeSessionFiles(string folder) => _folder = folder;
 
     /// <inheritdoc />
     public LivenessReport Check()
@@ -76,22 +75,53 @@ public sealed class ClaudeSessionFiles : ISessionLiveness
             var alive = new List<string>();
             foreach (var file in Directory.EnumerateFiles(_folder, "*.json"))
             {
-                using var json = JsonDocument.Parse(File.ReadAllText(file));
-                var root = json.RootElement;
-                if (root.ValueKind != JsonValueKind.Object
-                    || !root.TryGetProperty("pid", out var pid) || !pid.TryGetInt32(out var processId)
-                    || !root.TryGetProperty("sessionId", out var session) || session.ValueKind != JsonValueKind.String)
-                    return LivenessReport.Unreadable;
+                var (processId, sessionId) = read(file);
+                if (sessionId is not null)
+                {
+                    if (isRunning(processId))
+                        alive.Add(sessionId);
+                    continue;
+                }
 
-                if (isRunning(processId))
-                    alive.Add(session.GetString()!);
+                // A file that won't read: a crashed process leaves one cut off mid-write, which is harmless. Only
+                // when a running process's file won't read can't Wren tell whether that session is alive.
+                if (!int.TryParse(Path.GetFileNameWithoutExtension(file), out var namedProcess) || isRunning(namedProcess))
+                    return LivenessReport.Unreadable;
             }
             return LivenessReport.Of(alive);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return LivenessReport.Unreadable;
         }
+    }
+
+    // A file's pid and session id; a null session id when it won't read or has changed shape.
+    private static (int ProcessId, string? SessionId) read(string file)
+    {
+        try
+        {
+            // Claude Code can leave a file padded with NULs after a rewrite.
+            using var json = JsonDocument.Parse(File.ReadAllText(file).TrimEnd('\0', ' ', '\r', '\n'));
+            var root = json.RootElement;
+            if (root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var processId)
+                && root.TryGetProperty("sessionId", out var session) && session.ValueKind == JsonValueKind.String)
+                return (processId, session.GetString());
+        }
+        catch (Exception exception) when (exception is IOException or JsonException)
+        {
+            // Treated as a file that won't read.
+        }
+        return (0, null);
+    }
+
+    private static string claudeFolder()
+    {
+        var config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        return string.IsNullOrWhiteSpace(config)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude")
+            : config;
     }
 
     private static bool isRunning(int processId)
