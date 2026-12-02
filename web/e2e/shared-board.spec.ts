@@ -35,9 +35,9 @@ for (const [layout, size] of LAYOUTS) {
     await ops.click();
 
     await expect(page).toHaveURL(/\/ops$/);
-    const first = page.getByRole('main').getByRole('listitem').first();
+    const first = page.getByRole('main').locator('.ops-session').first();
     await expect(first).toHaveAttribute('data-state', /needsYou|yourTurn/);
-    const row = page.getByRole('region', { name: repo }).getByRole('listitem');
+    const row = page.getByRole('region', { name: repo }).locator('.ops-session');
     await expect(row.first()).toContainText('Needs you');
     await expect(row.nth(1)).toContainText('Working');
 
@@ -98,7 +98,8 @@ test('clicking a failure pop-up opens Ops at that session and clears the pop-up'
   await postEvent(request, 'StopFailure', sessionId, repo, 'main', { error: 'server_error', last_assistant_message: 'API Error: 500' });
   await page.getByRole('alert').filter({ hasText: repo }).getByRole('link').click();
 
-  await expect(page).toHaveURL(/\/ops#session-/);
+  // The dashboard at the session, or, when its repo went slim on the strip (item 21), its drill-down.
+  await expect(page).toHaveURL(/\/ops(\?repo=[^#]+)?#session-/);
   const session = page.locator(`[id="session-${sessionId}"]`);
   await expect(session).toBeInViewport();
   await expect(session).toContainText('API Error: 500');

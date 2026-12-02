@@ -27,6 +27,8 @@
   --status-failed: #ff7b6b;
   --status-running: #f5b544;
   --status-ok: #5fcb8a;
+  /* Waiting on Mike: a session that Needs you, a pipeline waiting on his approval. */
+  --waiting: #f5b544;
 
   --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, Consolas, monospace;
@@ -764,144 +766,6 @@ kbd {
   cursor: default;
 }
 
-/*
- * Ops: the session board. A plain, working layout; Design reshapes it later. The strip sizes rows for
- * arm's-length reading.
- */
-.ops-board {
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.ops-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.ops-empty {
-  margin: 0;
-  color: var(--muted);
-}
-
-.ops-repo {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--area-color);
-  border-radius: 10px;
-  padding: 12px 16px;
-}
-
-.ops-repo-name {
-  margin: 0 0 8px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.ops-sessions {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ops-session {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 0;
-  border-top: 1px solid var(--line);
-}
-
-.ops-session:first-child {
-  border-top: 0;
-}
-
-.ops-session-line {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
-}
-
-.ops-issue,
-.ops-subagents,
-.ops-task-count {
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-/* Ended: kept a while so Mike notices it finished, dimmed so it never reads as live. */
-.ops-session[data-state='ended'] {
-  opacity: 0.55;
-}
-
-.ops-session[data-state='ended'] .ops-state {
-  color: var(--muted);
-}
-
-.ops-session[data-state='needsYou'] .ops-state {
-  color: var(--status-failed);
-}
-
-.ops-session[data-state='yourTurn'] .ops-state {
-  color: var(--status-ok);
-}
-
-/* Restored after a restart and not heard from since: the age reads "last known", in italics. */
-.ops-last-known {
-  font-style: italic;
-}
-
-/* One line each, cut to fit; the whole text is on hover. */
-.ops-detail,
-.ops-tasks {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  font-size: 14px;
-  color: var(--muted);
-}
-
-.ops-detail-label {
-  flex-shrink: 0;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.ops-request .ops-detail-label {
-  color: var(--status-failed);
-}
-
-.ops-request .ops-detail-text {
-  font-family: var(--font-mono);
-}
-
-.ops-detail-text,
-.ops-task-current {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ops-notice {
-  margin: 0;
-  padding: 10px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--status-running);
-  background: color-mix(in srgb, var(--status-running) 12%, transparent);
-}
-
-.ops-notice[data-tone='broken'] {
-  border-color: var(--status-failed);
-  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
-}
-
 /* The Waiting count on the Ops tab: a steady pill, no animation. */
 .waiting-count {
   padding: 1px 8px;
@@ -996,44 +860,1187 @@ kbd {
   font-size: 17px;
 }
 
-.ops-branch {
-  font-family: var(--font-mono);
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/*
+ * Ops: Design's chosen dashboard (grouped by repo, active repos only) and repo drill-down. Amber means waiting on
+ * Mike (a session that Needs you, a pipeline waiting on his approval); running things are neutral; red is a
+ * failure. Every color is paired with its word or icon.
+ */
+.ops-connecting,
+/* No live sessions. On the strip it fills the content area, centered and large; under the normal bar it is two lines. */
+.ops-nothing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px 4px;
 }
 
-.ops-state {
+.ops-nothing p {
+  margin: 0;
+}
+
+.ops-nothing-title {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.ops-nothing-hint {
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.ops[data-layout='strip'] .ops-nothing {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.ops[data-layout='strip'] .ops-nothing-title {
+  font-size: 40px;
+}
+
+.ops[data-layout='strip'] .ops-nothing-hint {
+  font-size: 20px;
+}
+
+.ops {
+  display: flex;
+  min-height: 100%;
+}
+
+.ops[data-layout='strip'] {
+  height: 100%;
+}
+
+.ops[data-layout='normal'] {
+  flex-direction: column;
+}
+
+/* The strip's summary panel: the headline count, readable from arm's length. */
+.ops-summary {
+  width: 240px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-right: 1px solid var(--line);
+}
+
+.ops-heading {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--area-ops);
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.ops-count {
+  display: flex;
+  flex-direction: column;
+}
+
+.ops-count-number {
+  color: var(--waiting);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.ops-count[data-zero] .ops-count-number {
+  color: var(--muted);
+}
+
+.ops-count[data-size='large'] .ops-count-number {
+  font-size: 88px;
+}
+
+.ops-count-label {
+  font-size: 19px;
   font-weight: 600;
 }
 
-.ops-session[data-state='working'] .ops-state {
-  color: var(--status-running);
+.ops-count[data-size='small'] {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ops-count[data-size='small'] .ops-count-number {
+  font-size: 30px;
+  letter-spacing: -0.02em;
+}
+
+.ops-count[data-size='small'] .ops-count-label {
+  font-size: 15px;
+}
+
+.ops-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--status-failed);
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ops-summary-bar .ops-failed {
+  font-size: 14px;
+}
+
+.ops-active {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.ops-clock {
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.ops-quiet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--faint);
+  font-size: 14px;
+}
+
+.ops-quiet-label {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* Sources: one pill each. Live has a green dot; stale is dashed with the clock; not connected, a hollow dot. */
+.ops-sources {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.ops-summary-bar .ops-sources {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.ops-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.ops-source-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-ok);
+}
+
+.ops-source[data-tone='none'] .ops-source-dot {
+  box-sizing: border-box;
+  background: none;
+  border: 1.5px solid var(--faint);
+}
+
+.ops-source[data-tone='stale'] {
+  border: 1.5px dashed var(--text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ops-summary-bar {
+  height: 60px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-stage-area {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* 12px a side leaves room, at 2560 wide, for three full columns, two slim ones and "+N more". */
+  padding: 14px 12px;
+  box-sizing: border-box;
+}
+
+.ops-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--waiting);
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+}
+
+.ops-notice[data-tone='broken'] {
+  border-color: var(--status-failed);
+  background: color-mix(in srgb, var(--status-failed) 12%, transparent);
+}
+
+/* The strip's columns, and the "+N more" button at the right edge. */
+.ops-strip {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 14px;
+}
+
+.ops-columns {
+  /* The columns' offsets are measured from here, for the "+N more" count. */
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ops-columns > .ops-repo:not([style]) {
+  flex: 1 1 0;
+}
+
+/* Split: full columns fixed in place, the slim area its own scroller beside them. */
+.ops-strip > .ops-repo,
+.ops-columns > .ops-repo,
+.ops-strip[data-mode='split'] > .ops-columns {
+  flex-shrink: 0;
+}
+
+.ops-strip[data-mode='split'] > .ops-columns {
+  flex: none;
+}
+
+.ops-more {
+  width: 72px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 8px;
+  border-radius: 16px;
+  border: 1.5px solid var(--line);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.ops-more-count {
+  font-size: 30px;
+  font-weight: 700;
+}
+
+.ops-more-label {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* A repo card. The colored edge says what it needs; the words beside the name say it too. */
+.ops-repo {
+  --need-color: var(--line);
+  flex-shrink: 0;
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 16px 12px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 16px;
+  box-shadow: inset 0 5px 0 var(--need-color);
+}
+
+.ops-repo[data-need='needsYou'] { --need-color: var(--waiting); }
+.ops-repo[data-need='failed'] { --need-color: var(--status-failed); }
+.ops-repo[data-need='yourTurn'] { --need-color: var(--text); }
+
+.ops-repo[data-wide] {
+  border-radius: 14px;
+  padding: 12px 18px 12px 20px;
+  box-shadow: inset 4px 0 0 var(--need-color);
+}
+
+.ops-cards {
+  flex: 1;
+  padding: 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ops-repo-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ops-repo-name {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.ops-repo[data-wide] .ops-repo-name {
+  font-size: 19px;
+}
+
+.ops-repo-name a,
+.ops-open {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.ops-repo-name a:hover {
+  text-decoration: underline;
+}
+
+.ops-open {
+  display: flex;
+  color: var(--muted);
+}
+
+.ops-need {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ops-need[data-need='needsYou'] { color: var(--waiting); }
+.ops-need[data-need='failed'] { color: var(--status-failed); }
+.ops-need[data-need='working'] { color: var(--muted); }
+
+.ops-repo-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ops-repo-body > .ops-section + .ops-section {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.ops-repo[data-wide] .ops-repo-body {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 1.25fr;
+  gap: 26px;
+  align-items: start;
+}
+
+.ops-repo[data-wide] .ops-repo-body > .ops-section + .ops-section {
+  border-top: 0;
+  padding-top: 0;
+}
+
+/* A piece of work: its branch and its links. */
+.ops-work {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.ops-branch {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ops-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ops-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1.5px solid var(--faint);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ops-link:hover {
+  border-color: var(--text);
+}
+
+.ops-link-kind {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.ops-link .icon {
+  color: var(--muted);
+}
+
+.ops-link-from {
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* Sections inside a card or the drill-down. */
+.ops-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ops-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ops-section-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ops-fresh {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.ops-fresh[data-fresh='stale'] {
+  color: var(--text);
+  font-weight: 600;
+  border: 1.5px dashed var(--text);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+
+.ops-not-connected,
+.ops-none {
+  margin: 0;
+  font-size: 14px;
+  color: var(--faint);
+}
+
+/* Sessions. */
+.ops-sessions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ops-session {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  scroll-margin: 24px;
+}
+
+.ops-session-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  min-width: 0;
+}
+
+/* Ended: kept a while so Mike notices it finished, dimmed so it never reads as live. */
+.ops-session[data-state='ended'],
+.ops-session[data-last-known] .ops-session-line {
+  opacity: 0.75;
+}
+
+.ops-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 104px;
+  height: 26px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--track);
+  color: var(--muted);
+}
+
+.ops-badge[data-state='needsYou'] {
+  background: var(--waiting);
+  color: var(--bg);
+}
+
+.ops-badge[data-state='failed'] {
+  background: color-mix(in srgb, var(--status-failed) 18%, transparent);
+  color: var(--status-failed);
+}
+
+.ops-badge[data-state='yourTurn'] {
+  background: none;
+  border: 1.5px solid var(--text);
+  color: var(--text);
+}
+
+.ops-badge[data-state='ended'] {
+  background: none;
+  border: 1.5px dashed var(--faint);
+  color: var(--faint);
+}
+
+.ops-session-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ops-session-title,
+.ops-session-detail {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops-session-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ops-session-detail {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ops-session-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .ops-age {
+  font-size: 14px;
+  font-weight: 600;
   color: var(--muted);
-  min-width: 6em;
-  text-align: right;
 }
 
-.shell[data-layout='strip'] .ops-title {
+.ops-session:is([data-state='needsYou'], [data-state='yourTurn'], [data-state='failed']) .ops-age {
+  color: var(--text);
+}
+
+.ops-steps,
+.ops-subagents {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.ops-request,
+.ops-run-failure {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--waiting);
+  color: var(--text);
+}
+
+/* GitHub Actions runs. */
+.ops-runs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ops-run {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  gap: 5px 8px;
+}
+
+.ops-run-icon {
+  height: 20px;
+  display: flex;
+  align-items: center;
+}
+
+.ops-run[data-status='failed'] .ops-run-icon,
+.ops-run[data-status='failed'] .ops-run-title {
+  color: var(--status-failed);
+}
+
+.ops-run[data-status='passed'] .ops-run-icon {
+  color: var(--status-ok);
+}
+
+.ops-run-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ops-run-title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ops-run[data-status='passed'] .ops-run-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.ops-run-meta {
+  font-size: 12px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+.ops-run-slow {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ops-run-failure {
+  grid-column: 2;
+  border-color: color-mix(in srgb, var(--status-failed) 50%, transparent);
+}
+
+.ops-hollow {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  margin: 0 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+
+.ops-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  margin: 0 2px;
+  border-radius: 50%;
+  background: var(--waiting);
+}
+
+/* A pipeline's five stages. */
+.ops-pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-pipeline-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ops-pipeline-meta {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.ops-stages,
+.ops-path {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.ops-path {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.ops-path[data-compact] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ops-stage,
+.ops-path-step {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ops-stage-name,
+.ops-path-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ops-stage-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1.5px solid transparent;
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ops-stage-box[data-state='done'] .icon { color: var(--status-ok); }
+
+.ops-stage-box[data-state='running'] {
+  background: var(--track);
+  border-color: var(--faint);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ops-stage-box[data-state='waiting'] {
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+  border-color: var(--waiting);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ops-stage-box[data-state='failed'] {
+  background: color-mix(in srgb, var(--status-failed) 14%, transparent);
+  border-color: var(--status-failed);
+  color: var(--text);
+}
+
+.ops-stage-box[data-state='failed'] .icon { color: var(--status-failed); }
+
+.ops-stage-box:is([data-state='notStarted'], [data-state='notReached'], [data-state='notConnected']) {
+  border: 1.5px dashed var(--line);
+}
+
+.ops-stage-box[data-state='notConnected'] {
+  color: var(--faint);
+}
+
+/* A slim column: one repo that's only Working, tap to open. */
+.ops-repo[data-slim] {
+  padding: 0;
+}
+
+.ops-slim {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 14px 14px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.ops-slim-name {
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.ops-slim-need {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ops-slim-need .ops-badge {
+  width: auto;
+}
+
+.ops-slim-age {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ops-slim-rule {
+  height: 1px;
+  background: var(--line);
+}
+
+.ops-slim-line {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.ops-slim-line[data-muted] {
+  color: var(--muted);
+}
+
+.ops-slim-open {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* The drill-down. */
+.ops-repo-page[data-layout='normal'] {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.ops-crumbs {
+  min-height: 60px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 20px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--line);
+}
+
+.ops-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  text-decoration: none;
+}
+
+.ops-crumb .icon {
+  color: var(--area-ops);
+}
+
+.ops-crumb-sep {
+  color: var(--faint);
+}
+
+.ops-crumbs h1,
+.ops-repo-title h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.ops-crumbs .ops-badge {
+  width: auto;
+}
+
+.ops-repo-counts {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.ops-crumbs .ops-sources {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.ops-repo-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 18px;
+  padding: 16px 20px;
+  align-items: start;
+}
+
+.ops-repo-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.ops-repo-grid .ops-section {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+}
+
+.ops-repo-grid .ops-section-label {
+  font-size: 13px;
+}
+
+.ops-branch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-branch-group + .ops-branch-group {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+/* A session's last prompt and task list, under its row, starting at the title (past the badge and its gap). */
+.ops-session-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 114px;
+}
+
+.ops-repo-panel .ops-session-extra {
+  padding-left: 130px;
+}
+
+.ops-last-prompt {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops-task-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+}
+
+.ops-task {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.ops-task[data-status='in_progress'] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ops-task[data-status='pending'] {
+  color: var(--faint);
+}
+
+.ops-task[data-status='completed'] .icon {
+  color: var(--status-ok);
+}
+
+.ops-flight {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ops-flight + .ops-flight {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+/* The drill-down on the strip: other repos down the side, this one in a panel edged in its need. */
+.ops-repo-page[data-layout='strip'] {
+  height: 100%;
+  display: flex;
+}
+
+.ops-switcher {
+  width: 300px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.ops-all,
+.ops-switch {
+  display: flex;
+  border-radius: 14px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.ops-all {
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 0 16px;
+  background: var(--raised);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.ops-switch {
+  flex: 1;
+  max-height: 160px;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+}
+
+.ops-switch-name {
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.ops-switch-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.ops-switch-count {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ops-switch-number {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.ops-switch-count .ops-badge {
+  width: auto;
+}
+
+.ops-switch-quiet {
+  font-size: 15px;
+  color: var(--faint);
+}
+
+.ops-repo-panel {
+  --need-color: var(--line);
+  flex: 1;
+  min-width: 0;
+  margin: 14px 16px;
+  padding: 18px 20px;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 1.2fr 1.15fr 0.95fr;
+  gap: 26px;
+  border-radius: 16px;
+  border: 2px solid var(--need-color);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.ops-repo-panel[data-need='needsYou'] { --need-color: var(--waiting); }
+.ops-repo-panel[data-need='failed'] { --need-color: var(--status-failed); }
+.ops-repo-panel[data-need='yourTurn'] { --need-color: var(--text); }
+
+.ops-repo-panel .ops-repo-col {
+  overflow-y: auto;
+}
+
+.ops-repo-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ops-repo-panel .ops-repo-title h1 {
   font-size: 24px;
 }
 
-.shell[data-layout='strip'] .ops-repo-name {
-  font-size: 20px;
+/* Arm's length on the strip: the drill-down's type a step larger. */
+.ops-repo-panel .ops-session-title { font-size: 17px; }
+.ops-repo-panel .ops-session-detail,
+.ops-repo-panel .ops-steps,
+.ops-repo-panel .ops-subagents,
+.ops-repo-panel .ops-run-meta { font-size: 14px; }
+.ops-repo-panel .ops-age { font-size: 16px; }
+.ops-repo-panel .ops-badge { width: 120px; height: 30px; font-size: 14px; }
+.ops-repo-panel .ops-section-label { font-size: 14px; }
+.ops-repo-panel .ops-run-title { font-size: 16px; }
+.ops-repo-panel .ops-request { font-size: 14px; }
+.ops-repo-panel .ops-not-connected,
+.ops-repo-panel .ops-none { font-size: 15px; }
+.ops-repo-panel .ops-repo-col + .ops-repo-col {
+  border-left: 1px solid var(--line);
+  padding-left: 26px;
+  margin-left: -13px;
 }
 
-.shell[data-layout='strip'] .ops-session {
+/* The strip: every tap target at least 48px. */
+.ops[data-layout='strip'] .ops-link,
+.ops-repo-page[data-layout='strip'] .ops-link {
+  height: 48px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.ops[data-layout='strip'] .ops-repo-name a {
+  display: inline-flex;
+  align-items: center;
   min-height: 48px;
-  justify-content: center;
-  font-size: 20px;
 }
 
-.shell[data-layout='strip'] .ops-detail,
-.shell[data-layout='strip'] .ops-tasks {
-  font-size: 17px;
+.ops[data-layout='strip'] .ops-repo-head {
+  margin-top: -8px;
 }
