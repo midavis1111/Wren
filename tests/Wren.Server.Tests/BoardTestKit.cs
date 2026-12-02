@@ -1,0 +1,130 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace Wren.Server.Tests;
+
+/// <summary>A clock the test moves by hand, swapped in for the server's own.</summary>
+internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
+{
+    /// <summary>What the server reads as now.</summary>
+    public DateTimeOffset Now { get; private set; } = start;
+
+    /// <inheritdoc />
+    public override DateTimeOffset GetUtcNow() => Now;
+
+    /// <summary>Moves the clock forward.</summary>
+    public void Advance(TimeSpan by) => Now += by;
+}
+
+/// <summary>
+/// One open board stream, read the way a page's EventSource reads it: each event's data is the whole board.
+/// </summary>
+internal sealed class BoardStream : IAsyncDisposable
+{
+    public const string BoardPath = "/api/ops/board";
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
+
+    private readonly HttpClient _client;
+    private readonly HttpResponseMessage _response;
+    private readonly StreamReader _reader;
+
+    private BoardStream(HttpClient client, HttpResponseMessage response, StreamReader reader)
+    {
+        _client = client;
+        _response = response;
+        _reader = reader;
+    }
+
+    /// <summary>The stream's response, for its status and headers.</summary>
+    public HttpResponseMessage Response => _response;
+
+    /// <summary>Opens the stream as one of Wren's own pages would.</summary>
+    public static async Task<BoardStream> OpenAsync(RunningServer server)
+    {
+        var client = new HttpClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Port}{BoardPath}");
+        request.Headers.Host = $"localhost:{server.Port}";
+        request.Headers.Add("Sec-Fetch-Site", "same-origin");
+        request.Headers.Add("Accept", "text/event-stream");
+        var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+        var reader = new StreamReader(await response.Content.ReadAsStreamAsync());
+        return new BoardStream(client, response, reader);
+    }
+
+    /// <summary>The next board the server sends, failing the test if none comes within a few seconds.</summary>
+    public async Task<JsonElement> NextBoardAsync()
+    {
+        using var timeout = new CancellationTokenSource(Wait);
+        string? eventName = null;
+        var data = new List<string>();
+        while (true)
+        {
+            var line = await _reader.ReadLineAsync(timeout.Token) ?? throw new InvalidOperationException("The board stream ended.");
+            if (line.Length == 0)
+            {
+                if (eventName == "board" && data.Count > 0)
+                    return JsonSerializer.Deserialize<JsonElement>(string.Join('\n', data));
+                eventName = null;
+                data.Clear();
+            }
+            else if (line.StartsWith("event:", StringComparison.Ordinal))
+                eventName = line["event:".Length..].Trim();
+            else if (line.StartsWith("data:", StringComparison.Ordinal))
+                data.Add(line["data:".Length..].TrimStart());
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
+    {
+        _reader.Dispose();
+        _response.Dispose();
+        _client.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Posts session events the way the hook will: the hook payload plus repo and branch, no browser headers.</summary>
+internal static class SessionEvents
+{
+    public const string EventsPath = "/api/ops/events";
+
+    /// <summary>Mike sends a prompt: the hook's UserPromptSubmit payload.</summary>
+    public static object Prompt(string sessionId, string repo, string branch) => new Dictionary<string, object>
+    {
+        ["session_id"] = sessionId,
+        ["transcript_path"] = $@"C:\Users\mike\.claude\projects\x\{sessionId}.jsonl",
+        ["cwd"] = @"D:\Development\Repos\x",
+        ["permission_mode"] = "default",
+        ["hook_event_name"] = "UserPromptSubmit",
+        ["prompt"] = "Implement issue 11",
+        ["repo"] = repo,
+        ["branch"] = branch,
+    };
+
+    /// <summary>Claude finishes its turn: the hook's Stop payload.</summary>
+    public static object Stop(string sessionId, string repo, string branch) => new Dictionary<string, object>
+    {
+        ["session_id"] = sessionId,
+        ["transcript_path"] = $@"C:\Users\mike\.claude\projects\x\{sessionId}.jsonl",
+        ["cwd"] = @"D:\Development\Repos\x",
+        ["permission_mode"] = "default",
+        ["hook_event_name"] = "Stop",
+        ["stop_hook_active"] = false,
+        ["last_assistant_message"] = "Done.",
+        ["repo"] = repo,
+        ["branch"] = branch,
+    };
+
+    /// <summary>Posts one event; <paramref name="configure"/> can add headers a browser would send.</summary>
+    public static async Task<HttpResponseMessage> PostAsync(RunningServer server, object payload, Action<HttpRequestMessage>? configure = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}{EventsPath}")
+        {
+            Content = JsonContent.Create(payload),
+        };
+        configure?.Invoke(request);
+        return await server.SendAsync(request);
+    }
+}

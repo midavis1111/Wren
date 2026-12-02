@@ -6,6 +6,7 @@ import { useServerStatus, type ServerStatus } from './serverStatus';
 import { formatAge, formatClock } from './time';
 import { AreaIcon, SearchIcon, StaleIcon } from './icons';
 import { useDialogFocus } from './dialogFocus';
+import { OpsBoard } from './OpsBoard';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
 const toolPages: Record<string, () => ReactNode> = {};
@@ -29,7 +30,8 @@ export function Shell({ registry, page }: ShellProps) {
   const toolEntry = registry.find((candidate) => candidate.id === area?.id)?.tools.find((candidate) => candidate.id === tool?.id);
 
   // App sends every address without a page to one that has one, so there is no "Not found" here.
-  const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : null;
+  // Ops's own address, with no section open, is the session board.
+  const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : area?.id === 'ops' ? <OpsBoard /> : null;
 
   // The Settings button goes to Settings' first built tool, and isn't shown while it has none.
   const settingsHref = nav.find((candidate) => candidate.id === 'settings')?.href;

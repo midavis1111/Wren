@@ -763,3 +763,91 @@ kbd {
 .jump-results li.jump-empty {
   cursor: default;
 }
+
+/*
+ * Ops: the session board. A plain, working layout; Design reshapes it later. The strip sizes rows for
+ * arm's-length reading.
+ */
+.ops-board {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ops-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ops-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
+.ops-repo {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--area-color);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+
+.ops-repo-name {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ops-sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-session {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+
+.ops-branch {
+  font-family: var(--font-mono);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-state {
+  font-weight: 600;
+}
+
+.ops-session[data-state='working'] .ops-state {
+  color: var(--status-running);
+}
+
+.ops-age {
+  color: var(--muted);
+  min-width: 6em;
+  text-align: right;
+}
+
+.shell[data-layout='strip'] .ops-title {
+  font-size: 24px;
+}
+
+.shell[data-layout='strip'] .ops-repo-name {
+  font-size: 20px;
+}
+
+.shell[data-layout='strip'] .ops-session {
+  min-height: 48px;
+  align-items: center;
+  font-size: 20px;
+}

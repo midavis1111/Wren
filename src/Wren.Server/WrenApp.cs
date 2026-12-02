@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Wren.Server;
 
@@ -20,6 +21,10 @@ public static class WrenApp
         var builder = WebApplication.CreateBuilder(args);
         var port = builder.Configuration.GetValue("Wren:Port", DefaultPort);
         configure?.Invoke(builder);
+
+        // TryAdd, so a test's clock set in configure wins.
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<SessionBoard>();
 
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>

@@ -11,7 +11,6 @@ type Answer = (url: string, init?: RequestInit) => Response | Promise<Response>;
 function stubServer({ health = () => Response.json({ status: 'ok' }) }: { health?: Answer } = {}) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/health') return health(url, init);
-    if (url === '/api/ops') return Response.json({ title: 'Ops', message: 'Pipelines will show here.' });
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -433,7 +432,7 @@ test('Ctrl K does nothing while another dialog is open, so it cannot take the pa
   other.remove();
 });
 
-test('opening /ops with no hash shows the shell with Ops current, an empty Ops area, and the page title and icon', () => {
+test('opening /ops with no hash shows the shell with Ops current, the session board, and the page title and icon', () => {
   document.title = 'Wren';
   const icon = document.createElement('link');
   icon.rel = 'icon';
@@ -447,7 +446,7 @@ test('opening /ops with no hash shows the shell with Ops current, an empty Ops a
   expect(window.location.pathname).toBe('/ops');
   const areas = screen.getByRole('navigation', { name: 'Areas' });
   expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
-  expect(screen.getByRole('main').textContent).toBe('');
+  expect(within(screen.getByRole('main')).getByRole('heading', { name: 'Claude sessions' })).toBeTruthy();
   // No sections built: no pill row, so the content starts right under the top bar.
   expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
   expect(document.querySelector('.section-bar')).toBeNull();

@@ -12,6 +12,12 @@ public sealed class RunningServer : IAsyncLifetime
 {
     private WebApplication? _app;
 
+    /// <summary>
+    /// Adjusts the builder before the host is built, through the same hook Program leaves open:
+    /// a test swaps the clock here, say.
+    /// </summary>
+    public Action<WebApplicationBuilder>? Configure { get; init; }
+
     /// <summary>The port Wren was configured to listen on.</summary>
     public int Port { get; private set; }
 
@@ -47,7 +53,7 @@ public sealed class RunningServer : IAsyncLifetime
     public async Task InitializeAsync()
     {
         Port = findFreePort();
-        _app = WrenApp.Create([$"--Wren:Port={Port}"]);
+        _app = WrenApp.Create([$"--Wren:Port={Port}"], Configure);
         await _app.StartAsync();
     }
 
