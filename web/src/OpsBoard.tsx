@@ -22,6 +22,7 @@ import {
   ActionsSection,
   NeedLine,
   PipelineSection,
+  PointerLine,
   RequestBlock,
   SectionHead,
   SessionRow,
@@ -34,6 +35,8 @@ import {
   sessionAnchor,
 } from './OpsParts';
 import { RepoPage } from './OpsRepo';
+import { useSettings } from './settingsApi';
+import { opsPointer, type OpsPointer } from './settingsModel';
 
 export { sessionAnchor };
 
@@ -45,8 +48,11 @@ export function OpsBoard({ board, streamDown = false }: { board: Board | null; s
   const now = useNow();
   const layout = useLayout();
   const lostSince = useLostSince(streamDown);
+  // Settings answers 404 until its server side exists, which reads as nothing broken: no pointer.
+  const { settings } = useSettings();
+  const pointer = settings ? opsPointer(settings, now) : null;
   const repo = new URLSearchParams(window.location.search).get('repo');
-  return <OpsView board={board} now={now} layout={layout} repo={repo} streamDown={streamDown} lostSince={lostSince} feeds={NOT_CONNECTED} />;
+  return <OpsView board={board} now={now} layout={layout} repo={repo} streamDown={streamDown} lostSince={lostSince} feeds={NOT_CONNECTED} pointer={pointer} />;
 }
 
 export interface OpsViewProps {
@@ -60,12 +66,14 @@ export interface OpsViewProps {
   /** When the board stream went down, while it is down. */
   lostSince?: Date | null;
   feeds?: OpsFeeds;
+  /** How Ops points to Settings while an account is broken; none by default. */
+  pointer?: OpsPointer | null;
 }
 
-export function OpsView({ board, now, layout, repo, streamDown = false, lostSince = null, feeds = NOT_CONNECTED }: OpsViewProps) {
+export function OpsView({ board, now, layout, repo, streamDown = false, lostSince = null, feeds = NOT_CONNECTED, pointer = null }: OpsViewProps) {
   const linkedRepo = useLinkedSession(board);
   if (board === null) return <p className="ops-connecting">Connecting to the session board…</p>;
-  const shared = { board, now, streamDown, lostSince, feeds };
+  const shared = { board, now, streamDown, lostSince, feeds, pointer };
   const drilled = repo ?? linkedRepo;
   if (drilled) return <RepoPage {...shared} repo={drilled} layout={layout} />;
   return layout === 'strip' ? <StripDashboard {...shared} /> : <NormalDashboard {...shared} />;
@@ -77,6 +85,7 @@ interface DashboardProps {
   streamDown: boolean;
   lostSince: Date | null;
   feeds: OpsFeeds;
+  pointer: OpsPointer | null;
 }
 
 function Headline({ board, size }: { board: Board; size: 'large' | 'small' }) {
@@ -120,7 +129,7 @@ function NothingActive() {
   );
 }
 
-function StripDashboard({ board, now, streamDown, lostSince, feeds }: DashboardProps) {
+function StripDashboard({ board, now, streamDown, lostSince, feeds, pointer }: DashboardProps) {
   const { active, quiet } = planOps(board);
   return (
     <div className="ops" data-layout="strip">
@@ -138,17 +147,17 @@ function StripDashboard({ board, now, streamDown, lostSince, feeds }: DashboardP
         <div className="spacer" />
         <QuietLine quiet={quiet} />
         <span className="ops-clock">{formatClock(now)}</span>
-        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} />
+        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} pointer={pointer} />
       </aside>
       <div className="ops-stage-area">
         <SourceNotices source={board.source} streamDown={streamDown} />
-        {active.length === 0 ? <NothingActive /> : <StripColumns active={active} {...{ board, now, lostSince, feeds }} />}
+        {active.length === 0 ? <NothingActive /> : <StripColumns active={active} {...{ board, now, lostSince, feeds, pointer }} />}
       </div>
     </div>
   );
 }
 
-function NormalDashboard({ board, now, streamDown, lostSince, feeds }: DashboardProps) {
+function NormalDashboard({ board, now, streamDown, lostSince, feeds, pointer }: DashboardProps) {
   const { active, quiet } = planOps(board);
   return (
     <div className="ops" data-layout="normal">
@@ -156,13 +165,14 @@ function NormalDashboard({ board, now, streamDown, lostSince, feeds }: Dashboard
         <h2 className="visually-hidden">Ops</h2>
         <Headline board={board} size="small" />
         <div className="spacer" />
-        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} />
+        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} pointer={pointer} />
       </div>
+      <PointerLine pointer={pointer} now={now} />
       <div className="ops-cards">
         <SourceNotices source={board.source} streamDown={streamDown} />
         {active.length === 0 && <NothingActive />}
         {active.map((activity) => (
-          <RepoCard key={activity.repo} activity={activity} wide {...{ board, now, lostSince, feeds }} />
+          <RepoCard key={activity.repo} activity={activity} wide {...{ board, now, lostSince, feeds, pointer }} />
         ))}
         <QuietLine quiet={quiet} />
       </div>
@@ -176,13 +186,15 @@ interface CardProps {
   now: Date;
   lostSince: Date | null;
   feeds: OpsFeeds;
+  pointer: OpsPointer | null;
   wide?: boolean;
   width?: number;
 }
 
 /** A repo with something happening: what it needs, its work, its sessions, its CI and its pipeline. */
-function RepoCard({ activity, board, now, lostSince, feeds, wide = false, width }: CardProps) {
+function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = false, width }: CardProps) {
   const { repo } = activity;
+  const cantRead = pointer?.repos.get(repo);
   return (
     <section className="ops-repo" data-need={activity.need} data-wide={wide || undefined} aria-label={repo} style={width ? { width } : undefined}>
       <header className="ops-repo-head">
@@ -211,8 +223,8 @@ function RepoCard({ activity, board, now, lostSince, feeds, wide = false, width 
             ))}
           </ul>
         </section>
-        <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} />
-        <PipelineSection feed={feedFor(feeds.aws, repo, [])} now={now} />
+        <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} cantRead={cantRead?.github} />
+        <PipelineSection feed={feedFor(feeds.aws, repo, [])} now={now} cantRead={cantRead?.aws} />
       </div>
     </section>
   );
@@ -274,7 +286,7 @@ function SlimCard({ activity, now, feeds, width }: CardProps) {
  * put; slim ones that don't fit beside them sit in their own area, and "+N more" scrolls only that area, one
  * column per tap, then reads Back. With more full columns than fit, the least urgent go slim (planStrip).
  */
-function StripColumns({ active, board, now, lostSince, feeds }: { active: RepoActivity[]; board: Board; now: Date; lostSince: Date | null; feeds: OpsFeeds }) {
+function StripColumns({ active, board, now, lostSince, feeds, pointer }: { active: RepoActivity[]; board: Board; now: Date; lostSince: Date | null; feeds: OpsFeeds; pointer: OpsPointer | null }) {
   const area = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState<number | null>(null);
@@ -320,7 +332,7 @@ function StripColumns({ active, board, now, lostSince, feeds }: { active: RepoAc
   };
 
   const column = (activity: RepoActivity, index: number) => {
-    const props = { activity, board, now, lostSince, feeds };
+    const props = { activity, board, now, lostSince, feeds, pointer };
     return plan.kinds[index] === 'slim' ? (
       <SlimCard key={activity.repo} {...props} width={SLIM_WIDTH} />
     ) : (

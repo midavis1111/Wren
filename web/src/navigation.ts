@@ -10,9 +10,9 @@ export interface NavArea {
   id: AreaId;
   name: string;
   sections: Sections;
-  /** True once the area has a built tool. An area with none shows dimmed and can't be clicked. */
+  /** True once the area has a built tool or a home page. An area with neither shows dimmed and can't be clicked. */
   built: boolean;
-  /** Where clicking the area goes: its first built tool. None while nothing is built. */
+  /** Where clicking the area goes: its own page ('page' areas and a home), else its first built tool. None while nothing is built. */
   href: string | undefined;
   /** Only built tools. */
   tools: NavTool[];
@@ -38,7 +38,10 @@ export function buildNavigation(areas: Area[]): NavArea[] {
     const tools = area.tools
       .filter((tool) => tool.built)
       .map((tool) => ({ id: tool.id, name: tool.name, href: toolHref(area.id, tool.id) }));
-    return { id: area.id, name: area.name, sections: area.sections, built: tools.length > 0, href: tools[0]?.href, tools };
+    const built = tools.length > 0 || area.home === true;
+    const ownPage = area.home === true || area.sections === 'page';
+    const href = !built ? undefined : ownPage ? `/${area.id}` : tools[0].href;
+    return { id: area.id, name: area.name, sections: area.sections, built, href, tools };
   });
 }
 

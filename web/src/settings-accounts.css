@@ -1,0 +1,401 @@
+/*
+ * The add-account dialog and an account's own page (AddAccountDialog.tsx, AccountPage.tsx), from Design's boards
+ * set-add-A-* and set-acc-A-*. Shared pieces are in settings.css; colors are styles.css tokens.
+ */
+
+/* ---------- Add an account ---------- */
+
+.sa-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.sa-choices {
+  display: flex;
+  gap: 10px;
+}
+
+.sa-choice {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sa-choice[aria-pressed='true'] {
+  border-color: var(--text);
+  background: var(--raised);
+}
+
+.sa-choice:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.sa-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sa-choice-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sa-choice-sub {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.sa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sa-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sa-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.sa-mono {
+  font-family: var(--font-mono);
+}
+
+.sa-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.sa-input.sa-mono {
+  font-family: var(--font-mono);
+}
+
+.sa-input:focus {
+  border-color: var(--text);
+}
+
+.sa-input:disabled {
+  opacity: 0.7;
+}
+
+.sa-box,
+.sa-steps,
+.sa-fail,
+.sa-ok-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.sa-steps ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sa-steps .set-step {
+  font-size: 14px;
+}
+
+.sa-box-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sa-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sa-chip {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.sa-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sa-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.sa-note svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.sa-profiles {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sa-profiles li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.sa-fail {
+  box-shadow: inset 4px 0 0 var(--status-failed);
+}
+
+.sa-fail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.sa-fail-title svg {
+  color: var(--status-failed);
+}
+
+.sa-fail .set-command {
+  align-self: flex-start;
+}
+
+.sa-ok-box {
+  gap: 10px;
+  padding: 14px 16px;
+  box-shadow: inset 4px 0 0 var(--status-ok);
+}
+
+.sa-ok-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.sa-ok-title svg {
+  color: var(--status-ok);
+}
+
+.sa-ok-box .set-facts {
+  grid-template-columns: 140px 1fr;
+  gap: 6px 12px;
+}
+
+/* ---------- An account's page ---------- */
+
+.sa-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.sa-name {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.sa-rename {
+  height: 40px;
+  width: 320px;
+  max-width: 100%;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+/* The badge by the name: the boards draw it at 26px and 14px, a tint (red) or solid (amber). */
+.sa-badge .set-pill,
+.sa-badge .set-ok {
+  height: 26px;
+  font-size: 14px;
+}
+
+.sa-badge .set-ok .set-dot {
+  width: 9px;
+  height: 9px;
+}
+
+.sa-spacer {
+  flex: 1;
+}
+
+.sa-columns {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 28px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .sa-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sa-facts-panel {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sa-facts-panel .set-facts dd {
+  overflow-wrap: anywhere;
+}
+
+.sa-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sa-list-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.sa-list-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.sa-empty {
+  padding: 14px 16px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.sa-pipeline {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 52px;
+  padding: 0 14px;
+  color: var(--text);
+}
+
+.sa-pipeline-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sa-pipeline-repo {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.sa-notice-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.set-button.sa-danger {
+  background: color-mix(in srgb, var(--status-failed) 14%, transparent);
+  color: var(--status-failed);
+  border-color: var(--status-failed);
+}
+
+/* ---------- Remove an account ---------- */
+
+.sa-remove-text {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.sa-remove-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.sa-remove-box strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sa-remove-box span {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.sa-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.sa-check input {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--text);
+}

@@ -1,0 +1,502 @@
+/*
+ * Settings' shared pieces (SettingsParts.tsx), from Design's round 3 boards. Colors are styles.css tokens;
+ * tints are mixed from them. Each Settings page keeps its own layout in its own stylesheet.
+ */
+
+.set-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px 32px 32px;
+  min-height: 100%;
+}
+
+/* Account and repo pages: centered, at most 1200px. */
+.set-page[data-narrow] {
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+  padding-top: 24px;
+}
+
+.set-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.set-muted {
+  color: var(--muted);
+}
+
+.set-faint {
+  color: var(--faint);
+}
+
+/* ---------- Buttons ---------- */
+
+.set-button {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text);
+  border: 1.5px solid var(--line);
+}
+
+.set-button[data-size='small'] {
+  height: 34px;
+}
+
+/* The strip's buttons: 48px, its smallest tap target. */
+.set-button[data-size='large'] {
+  height: 48px;
+  padding: 0 18px;
+  font-size: 16px;
+}
+
+.set-button[data-kind='primary'] {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+
+.set-button[data-kind='amber'] {
+  background: var(--waiting);
+  color: var(--bg);
+  border-color: var(--waiting);
+}
+
+.set-button[data-kind='ghost'] {
+  color: var(--muted);
+  border-color: transparent;
+}
+
+.set-button:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.set-button[data-kind='primary']:hover:not(:disabled) {
+  border-color: var(--text);
+  background: color-mix(in srgb, var(--text) 88%, var(--bg));
+}
+
+.set-button[data-kind='ghost']:hover:not(:disabled) {
+  color: var(--text);
+  border-color: transparent;
+}
+
+.set-button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* Keyboard focus on the light button: a light ring outside it still reads on the dark page. */
+.set-button:focus-visible {
+  outline-offset: 2px;
+}
+
+.set-back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.set-back:hover {
+  color: var(--text);
+}
+
+/* ---------- Tiles, pills, dots ---------- */
+
+.set-tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--track);
+  color: var(--text);
+}
+
+.set-tile[data-size='47'] {
+  width: 47px;
+  height: 47px;
+  border-radius: 12px;
+}
+
+.set-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.set-pill[data-tone='failed'] {
+  background: color-mix(in srgb, var(--status-failed) 18%, transparent);
+  color: var(--status-failed);
+}
+
+.set-pill[data-tone='waiting'] {
+  background: color-mix(in srgb, var(--waiting) 18%, transparent);
+  color: var(--waiting);
+}
+
+.set-pill[data-tone='neutral'] {
+  font-weight: 600;
+  color: var(--muted);
+  border: 1.5px dashed var(--faint);
+}
+
+/* The heading badge on an account's own page: solid, dark text. */
+.set-pill[data-solid] {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 14px;
+  color: var(--bg);
+}
+
+.set-pill[data-solid][data-tone='failed'] {
+  background: var(--status-failed);
+}
+
+.set-pill[data-solid][data-tone='waiting'] {
+  background: var(--waiting);
+}
+
+.set-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.set-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--faint);
+}
+
+.set-dot[data-tone='ok'] {
+  background: var(--status-ok);
+}
+
+.set-dot[data-tone='failed'] {
+  background: var(--status-failed);
+}
+
+.set-dot[data-tone='waiting'] {
+  background: var(--waiting);
+}
+
+/* ---------- Notices: a colored bar on the left edge ---------- */
+
+.set-notice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  --notice-bar: var(--faint);
+  box-shadow: inset 4px 0 0 var(--notice-bar);
+}
+
+.set-notice[data-tone='failed'] { --notice-bar: var(--status-failed); }
+.set-notice[data-tone='waiting'] { --notice-bar: var(--waiting); }
+.set-notice[data-tone='ok'] { --notice-bar: var(--status-ok); }
+
+.set-notice-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-notice-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.set-notice-detail {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.set-notice-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.set-command {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  user-select: all;
+  white-space: nowrap;
+}
+
+/* ---------- Panels and sections ---------- */
+
+.set-panel {
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+}
+
+.set-section-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.set-section-title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.set-count {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.set-chain {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.set-chain-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--faint);
+}
+
+.set-row-chevron {
+  display: flex;
+  color: var(--muted);
+}
+
+/* ---------- Facts: label and value ---------- */
+
+.set-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 10px 14px;
+  font-size: 14px;
+}
+
+.set-fact {
+  display: contents;
+}
+
+.set-fact dt {
+  color: var(--muted);
+}
+
+.set-fact dd {
+  margin: 0;
+}
+
+/* ---------- A check's steps ---------- */
+
+.set-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.set-step[data-state='done'] {
+  color: var(--text);
+}
+
+.set-step-icon {
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.set-step[data-state='done'] .set-step-icon {
+  color: var(--status-ok);
+}
+
+.set-hollow {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--faint);
+  box-sizing: border-box;
+}
+
+.set-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--text) 25%, transparent);
+  border-top-color: var(--text);
+  box-sizing: border-box;
+  animation: set-spin 0.8s linear infinite;
+}
+
+@keyframes set-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .set-spinner {
+    animation: none;
+  }
+}
+
+/* ---------- Dialogs ---------- */
+
+.set-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim);
+}
+
+.set-dialog {
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 60%);
+}
+
+.set-dialog-body {
+  overflow: auto;
+  padding: 22px 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.set-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--line);
+}
+
+.set-loading {
+  padding: 22px 32px;
+  color: var(--muted);
+}
+
+/* ---------- A watched repo in a list ---------- */
+
+.set-repo-list {
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.set-repo-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  box-sizing: border-box;
+  text-decoration: none;
+  color: var(--text);
+}
+
+.set-repo-row:hover {
+  background: var(--raised);
+}
+
+.set-repo-row-name {
+  flex: 1.3 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A long name wraps onto a second line, never ending in "…". */
+.set-repo-row-title {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.set-repo-row-sub {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.set-repo-row-branches {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/*
+ * Wide enough for the longest pill ("Pipeline can't be read"), and no wider, so the branch path has room to
+ * stay on one line; the name and branch columns share the rest by fixed parts, so they line up row to row.
+ */
+.set-repo-row-status {
+  flex: 0 0 170px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* The dialog itself takes focus on open; the ring belongs to the fields and buttons inside it. */
+.set-dialog:focus {
+  outline: none;
+}

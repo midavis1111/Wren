@@ -51,6 +51,23 @@ test('marking a tool built is the only change needed to put it in the navigation
   expect(utilities.tools.map((tool) => tool.href)).toEqual(['/utilities/json', '/utilities/jwt']);
 });
 
+test('an area that draws its own page links to /<area id>, not its first tool', () => {
+  const withPage = sample.map((area) => (area.id === 'settings' ? { ...area, sections: 'page' as const } : area));
+
+  const settings = buildNavigation(withPage).find((area) => area.id === 'settings')!;
+
+  expect(settings.href).toBe('/settings');
+  expect(settings.tools.map((tool) => tool.href)).toEqual(['/settings/theme']);
+});
+
+test('an area with a home page of its own is built, and links there, before any tool is built', () => {
+  const withHome = sample.map((area) => (area.id === 'ops' ? { ...area, home: true as const } : area));
+
+  const ops = buildNavigation(withHome).find((area) => area.id === 'ops')!;
+
+  expect(ops).toEqual({ id: 'ops', name: 'Ops', sections: 'pills', built: true, href: '/ops', tools: [] });
+});
+
 test('a page address finds its area and, for a built tool, the tool', () => {
   expect(findPage(sample, '/utilities/json')).toEqual({ areaId: 'utilities', toolId: 'json' });
   expect(findPage(sample, '/ops')).toEqual({ areaId: 'ops' });

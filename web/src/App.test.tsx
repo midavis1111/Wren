@@ -71,13 +71,31 @@ test('areas with nothing built show dimmed in the navigation and cannot be click
   render(<App />);
 
   const areas = screen.getByRole('navigation', { name: 'Areas' });
-  for (const name of ['Ops', 'Payments', 'Work']) {
+  for (const name of ['Payments', 'Work']) {
     const item = within(areas).getByRole('button', { name });
     expect((item as HTMLButtonElement).disabled).toBe(true);
     expect(item.getAttribute('title')).toBe('Nothing built yet');
     expect(within(areas).queryByRole('link', { name })).toBeNull();
   }
 });
+
+for (const [layout, height] of [
+  ['normal', 1000],
+  ['strip', 720],
+] as const) {
+  test(`${layout} layout: Ops is built, so it is a link to its board from every area, Settings included, never dimmed`, () => {
+    stubServer();
+    setWindowHeight(height);
+    for (const path of ['/utilities/json', '/settings']) {
+      openAt(path);
+      const { unmount } = render(<App />);
+      const areas = screen.getByRole('navigation', { name: 'Areas' });
+      expect(within(areas).getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/ops');
+      expect(within(areas).queryByRole('button', { name: 'Ops' })).toBeNull();
+      unmount();
+    }
+  });
+}
 
 test('below about 760px tall the strip layout shows a rail with the areas and no top bar', () => {
   stubServer();
@@ -177,7 +195,7 @@ test('opening Wren lands on the last tool used', async () => {
   expect(await screen.findByRole('heading', { level: 1, name: 'JWT decoder' })).toBeTruthy();
 });
 
-for (const path of ['/payments', '/payments/transactions', '/work', '/work/specs', '/utilities/jwt', '/utilities/json/extra', '/settings', '/settings/nope', '/settings/glance-links', '/nowhere']) {
+for (const path of ['/payments', '/payments/transactions', '/work', '/work/specs', '/utilities/jwt', '/utilities/json/extra', '/nowhere']) {
   test(`${path} has no page of its own, so it goes to the landing tool`, () => {
     stubServer();
     openAt(path);
@@ -219,8 +237,24 @@ test('an unbuilt Ops section address is /ops, shown in the shell', () => {
 
   expect(window.location.pathname).toBe('/ops');
   const areas = screen.getByRole('navigation', { name: 'Areas' });
-  expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
+  expect(within(areas).getByRole('link', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
 });
+
+for (const path of ['/settings/nope', '/settings/glance-links', '/settings/accounts/extra']) {
+  test(`${path} has no page of its own in Settings, so it goes to the Settings page`, () => {
+    stubServer();
+    openAt(path);
+
+    render(<App />);
+
+    expect(window.location.pathname).toBe('/settings');
+  });
+}
+
+/** The real registry with Settings' tools taken away, as before Settings was built. */
+function withoutSettings(): Area[] {
+  return realAreas.map((area) => (area.id === 'settings' ? { ...area, tools: [] } : area));
+}
 
 for (const [layout, height] of [
   ['normal', 1000],
@@ -231,46 +265,71 @@ for (const [layout, height] of [
     setWindowHeight(height);
     openAt('/utilities/json');
 
-    render(<App />);
+    render(<App registry={withoutSettings()} />);
 
     expect(screen.queryByRole('link', { name: 'Settings' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
   });
 
-  test(`on the ${layout} layout, the Settings button shows once Settings has a built tool, current on its page`, () => {
+  test(`on the ${layout} layout, the Settings button goes to the Settings page, current there`, () => {
     stubServer();
     setWindowHeight(height);
-    openAt('/settings/theme');
+    openAt('/settings');
 
-    render(<App registry={withBuilt('settings', 'theme', 'Theme')} />);
+    render(<App />);
 
+    expect(window.location.pathname).toBe('/settings');
     const settings = screen.getByRole('link', { name: 'Settings' });
-    expect(settings.getAttribute('href')).toBe('/settings/theme');
+    expect(settings.getAttribute('href')).toBe('/settings');
     expect(settings.getAttribute('aria-current')).toBe('page');
+  });
+
+  test(`on the ${layout} layout, a Settings tool address opens the Settings page, Settings current`, () => {
+    stubServer();
+    setWindowHeight(height);
+    openAt('/settings/watched-repos');
+
+    render(<App />);
+
+    expect(window.location.pathname).toBe('/settings/watched-repos');
+    expect(screen.getByRole('link', { name: 'Settings' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  test(`on the ${layout} layout, Settings draws its own page: no tool list, pills or shell header`, () => {
+    stubServer();
+    setWindowHeight(height);
+    openAt('/settings');
+
+    const { container } = render(<App />);
+
+    expect(screen.queryByRole('navigation', { name: 'Settings tools' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
+    expect(container.querySelector('.page-header, .strip-header')).toBeNull();
   });
 }
 
-test('on the normal layout, a Settings tool gets the shell header and tool list like any other tool', () => {
+test('on the normal layout, the Settings button is an icon elsewhere and shows its name in Settings', () => {
   stubServer();
-  openAt('/settings/theme');
+  openAt('/utilities/json');
+  const first = render(<App />);
+  expect(screen.getByRole('link', { name: 'Settings' }).textContent).toBe('');
+  first.unmount();
 
-  render(<App registry={withBuilt('settings', 'theme', 'Theme')} />);
-
-  expect(screen.getByRole('heading', { level: 1, name: 'Theme' })).toBeTruthy();
-  const tools = screen.getByRole('navigation', { name: 'Settings tools' });
-  expect(within(tools).getByRole('link', { name: 'Theme' }).getAttribute('aria-current')).toBe('page');
+  openAt('/settings');
+  render(<App />);
+  expect(screen.getByRole('link', { name: 'Settings' }).textContent).toBe('Settings');
 });
 
-test('on the strip layout, a Settings tool gets the shell header with its area and tool name', () => {
+test('Jump to a tool finds Settings’ sections', () => {
   stubServer();
-  setWindowHeight(720);
-  openAt('/settings/theme');
+  openAt('/utilities/json');
 
-  render(<App registry={withBuilt('settings', 'theme', 'Theme')} />);
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: /Jump to a tool/ }));
 
-  const heading = screen.getByRole('heading', { level: 1 });
-  expect(heading.textContent).toContain('Settings');
-  expect(heading.textContent).toContain('Theme');
+  const results = screen.getByRole('listbox', { name: 'Tools' });
+  expect(within(results).getByRole('option', { name: /Accounts/ })).toBeTruthy();
+  expect(within(results).getByRole('option', { name: /Watched repos/ })).toBeTruthy();
 });
 
 test('when the server stops answering, the normal layout shows a banner with the exact time it was last heard', async () => {
@@ -445,7 +504,7 @@ test('opening /ops with no hash shows the shell with Ops current, the session bo
 
   expect(window.location.pathname).toBe('/ops');
   const areas = screen.getByRole('navigation', { name: 'Areas' });
-  expect(within(areas).getByRole('button', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
+  expect(within(areas).getByRole('link', { name: 'Ops' }).getAttribute('aria-current')).toBe('page');
   expect(within(screen.getByRole('main')).getByText('Connecting to the session board…')).toBeTruthy();
   // No sections built: no pill row, so the content starts right under the top bar.
   expect(screen.queryByRole('navigation', { name: 'Sections' })).toBeNull();
@@ -509,7 +568,7 @@ for (const [layout, height] of [
     openAt('/utilities/json');
     render(<App />);
     const areas = screen.getByRole('navigation', { name: 'Areas' });
-    expect(within(areas).getByRole('button', { name: 'Ops' })).toBeTruthy();
+    expect(within(areas).getByRole('link', { name: 'Ops' })).toBeTruthy();
 
     streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('1', 'needsYou'), liveSession('2', 'yourTurn'), liveSession('3', 'working')] }] });
 
@@ -519,7 +578,7 @@ for (const [layout, height] of [
     streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('3', 'working'), liveSession('4', 'ended')] }] });
 
     expect(within(areas).queryByText(/waiting/)).toBeNull();
-    expect((within(areas).getByRole('button', { name: 'Ops' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(within(areas).getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/ops');
   });
 
   test(`${layout} layout: a failure pop-up shows in any area, links to its session on Ops, and dismissing it tells the server`, () => {

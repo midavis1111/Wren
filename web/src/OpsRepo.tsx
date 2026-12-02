@@ -1,6 +1,7 @@
 import { AreaIcon, BackIcon, CheckIcon, RunningIcon } from './icons';
 import { taskProgress, type Board, type TaskStep } from './sessionBoard';
 import type { Layout } from './layout';
+import type { OpsPointer } from './settingsModel';
 import {
   SHOWN_LABELS,
   feedFor,
@@ -34,6 +35,7 @@ interface RepoPageProps {
   streamDown: boolean;
   lostSince: Date | null;
   feeds: OpsFeeds;
+  pointer: OpsPointer | null;
 }
 
 interface BranchGroup {
@@ -66,7 +68,7 @@ function countsLine(sessions: ShownSession[]): string {
 }
 
 /** One repo, everything Ops knows about it: from Design's "a page of its own" boards, normal and strip. */
-export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feeds }: RepoPageProps) {
+export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feeds, pointer }: RepoPageProps) {
   const plan = planOps(board);
   const activity = plan.active.find((candidate) => candidate.repo === repo) ?? null;
   const row = board.repos.find((candidate) => candidate.repo === repo);
@@ -97,8 +99,9 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
     </section>
   );
 
-  const actions = <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} />;
-  const pipeline = <PipelineSection feed={feedFor(feeds.aws, repo, [])} now={now} />;
+  const cantRead = pointer?.repos.get(repo);
+  const actions = <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} cantRead={cantRead?.github} />;
+  const pipeline = <PipelineSection feed={feedFor(feeds.aws, repo, [])} now={now} cantRead={cantRead?.aws} />;
   const inFlight = <WorkInFlight groups={groups} repo={repo} compact={layout === 'strip'} />;
 
   if (layout === 'strip') {
@@ -148,7 +151,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
         {activity && <StateBadge shown={activity.need} />}
         <span className="ops-repo-counts">{countsLine(sessions)}</span>
         <div className="spacer" />
-        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} />
+        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} pointer={pointer} />
       </div>
       <div className="ops-repo-grid">
         <div className="ops-repo-col">

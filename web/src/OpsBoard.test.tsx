@@ -1,10 +1,13 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { OpsView } from './OpsBoard';
 import type { Layout } from './layout';
 import type { OpsFeeds } from './opsModel';
 import type { Board, FailureView, RepoRow, SessionView } from './sessionBoard';
 import { formatClock } from './time';
+import { POINTER_HIDDEN_KEY } from './OpsParts';
+import { busySettings } from './settingsFixtures';
+import { opsPointer, type OpsPointer } from './settingsModel';
 
 afterEach(cleanup);
 
@@ -36,8 +39,8 @@ function failure(sessionId: string, repo: string, minutes = 2): FailureView {
   return { sessionId, repo, branch: 'main', error: 'rate_limit', message: 'Rate limit reached. The turn stopped.', at: minutesAgo(minutes) };
 }
 
-function show(value: Board | null, { layout = 'normal', repo = null, feeds }: { layout?: Layout; repo?: string | null; feeds?: OpsFeeds } = {}) {
-  return render(<OpsView board={value} now={now} layout={layout} repo={repo} feeds={feeds} />);
+function show(value: Board | null, { layout = 'normal', repo = null, feeds, pointer }: { layout?: Layout; repo?: string | null; feeds?: OpsFeeds; pointer?: OpsPointer } = {}) {
+  return render(<OpsView board={value} now={now} layout={layout} repo={repo} feeds={feeds} pointer={pointer} />);
 }
 
 const sessionItems = () => [...document.querySelectorAll<HTMLElement>('.ops-session')];
@@ -468,4 +471,96 @@ test('a degraded source says so', () => {
   show(board([], { source: { status: 'degraded', since: minutesAgo(3) } }));
 
   expect(screen.getByRole('status').textContent).toContain('Session source degraded');
+});
+
+// ---------- How Ops points to Settings ----------
+
+const brokenPointer = () => opsPointer(busySettings(now), now);
+const pointerBoard = () =>
+  board([
+    { repo: 'laurens-hope-inventory', sessions: [session({ id: 'inv', state: 'working' })] },
+    { repo: 'midavis1111/MorningWord', sessions: [session({ id: 'mw', state: 'working' })] },
+    { repo: 'a/unwatched', sessions: [session({ id: 'un', state: 'working' })] },
+  ]);
+const card = (name: string) => screen.getByRole('region', { name });
+const pillTexts = () => within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem').map((item) => item.textContent);
+
+test('with no pointer, the source pills and cards are as they were', () => {
+  localStorage.removeItem(POINTER_HIDDEN_KEY);
+  show(pointerBoard());
+
+  expect(pillTexts()).toContain('GitHub · not connected yet');
+  expect(document.querySelector('.ops-pointer')).toBeNull();
+  expect(document.querySelector('.ops-cant-read')).toBeNull();
+});
+
+test('a broken account replaces its provider pill with a red pill linking to the account', () => {
+  show(pointerBoard(), { pointer: brokenPointer() });
+
+  expect(pillTexts()).toEqual(['Sessions · live', 'Local git · not connected yet', 'GitHub · work expired', 'AWS · personal signed out']);
+  expect(screen.getByRole('link', { name: 'GitHub · work expired' }).getAttribute('href')).toBe('/settings?account=gh-work');
+  expect(screen.getByRole('link', { name: 'AWS · personal signed out' }).getAttribute('href')).toBe('/settings?account=aws-personal');
+});
+
+test('the strip gets the pills and no line', () => {
+  localStorage.removeItem(POINTER_HIDDEN_KEY);
+  show(pointerBoard(), { layout: 'strip', pointer: brokenPointer() });
+
+  expect(screen.getByRole('link', { name: 'GitHub · work expired' })).toBeTruthy();
+  expect(document.querySelector('.ops-pointer')).toBeNull();
+});
+
+test('the dashboard says what is missing under the summary bar, with Open Settings', () => {
+  localStorage.removeItem(POINTER_HIDDEN_KEY);
+  show(pointerBoard(), { pointer: brokenPointer() });
+
+  const line = document.querySelector('.ops-pointer')!;
+  expect(line.textContent).toContain('5 repos have no GitHub work since Nov 29: GitHub · work expired 2 days ago.');
+  expect(within(line as HTMLElement).getByRole('link', { name: 'Open Settings' }).getAttribute('href')).toBe('/settings?account=gh-work');
+});
+
+test('Hide for today hides the line, remembers it for the rest of the day in Central, and brings it back tomorrow', () => {
+  localStorage.removeItem(POINTER_HIDDEN_KEY);
+  const view = show(pointerBoard(), { pointer: brokenPointer() });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hide for today' }));
+  expect(document.querySelector('.ops-pointer')).toBeNull();
+  expect(localStorage.getItem(POINTER_HIDDEN_KEY)).toBe('2026-12-01');
+
+  // Later the same Central day (9 PM CT is Dec 2, 3:00 UTC): still hidden. The next Central day: back.
+  view.unmount();
+  render(<OpsView board={pointerBoard()} now={new Date(Date.UTC(2026, 11, 2, 3, 0, 0))} layout="normal" repo={null} pointer={brokenPointer()} />);
+  expect(document.querySelector('.ops-pointer')).toBeNull();
+  cleanup();
+  render(<OpsView board={pointerBoard()} now={new Date(Date.UTC(2026, 11, 2, 7, 0, 0))} layout="normal" repo={null} pointer={brokenPointer()} />);
+  expect(document.querySelector('.ops-pointer')).toBeTruthy();
+  localStorage.removeItem(POINTER_HIDDEN_KEY);
+});
+
+test('a watched repo on a broken account says it can not be read, in both sections; others are untouched', () => {
+  localStorage.removeItem(POINTER_HIDDEN_KEY);
+  show(pointerBoard(), { pointer: brokenPointer() });
+
+  const inventory = card('laurens-hope-inventory');
+  const actions = within(inventory).getByRole('region', { name: 'GitHub Actions' });
+  expect(actions.textContent).toContain('Can’t read · token expired');
+  expect(actions.textContent).toContain('Replace the GitHub · work token in Settings.');
+  // Inventory's AWS account is fine: its pipeline section is as before.
+  expect(within(inventory).getByRole('region', { name: 'Pipeline' }).textContent).toContain('Not connected yet');
+
+  const morning = within(card('midavis1111/MorningWord'));
+  expect(morning.getByRole('region', { name: 'Pipeline' }).textContent).toContain('Can’t read · signed out');
+  expect(morning.getByRole('region', { name: 'Pipeline' }).textContent).toContain('Run aws sso login --profile personal, or open Settings.');
+  expect(morning.getByRole('region', { name: 'GitHub Actions' }).textContent).toContain('Not connected yet');
+
+  expect(within(card('a/unwatched')).queryByText(/Can’t read/)).toBeNull();
+});
+
+test('the repo drill-down shows the same, in both layouts', () => {
+  for (const layout of ['normal', 'strip'] as const) {
+    show(pointerBoard(), { layout, repo: 'laurens-hope-inventory', pointer: brokenPointer() });
+    expect(within(screen.getByRole('region', { name: 'GitHub Actions' })).getByText('Can’t read · token expired')).toBeTruthy();
+    expect(screen.getByText('Replace the GitHub · work token in Settings.', { exact: false })).toBeTruthy();
+    cleanup();
+  }
 });

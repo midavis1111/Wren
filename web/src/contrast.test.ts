@@ -32,6 +32,7 @@ const foregrounds = [
   'area-ops',
   'area-payments',
   'area-work',
+  'area-settings',
   'status-failed',
   'status-running',
   'status-ok',

@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { CheckIcon, CrossIcon, ExternalIcon, RunningIcon, StaleIcon } from './icons';
+import { useState, type ReactNode } from 'react';
+import { CheckIcon, ChevronIcon, CrossIcon, ExternalIcon, InfoIcon, RunningIcon, StaleIcon } from './icons';
 import {
   SHOWN_LABELS,
   STAGES,
@@ -19,7 +19,8 @@ import {
   type WorkItem,
 } from './opsModel';
 import { taskProgress, type Board, type SourceView } from './sessionBoard';
-import { formatAge, formatClock } from './time';
+import { accountHref, type OpsCantRead, type OpsPointer, type Provider } from './settingsModel';
+import { TIME_ZONE, formatAge, formatClock } from './time';
 
 /** The anchor a failure pop-up links to: /ops#session-<id>. */
 export function sessionAnchor(sessionId: string): string {
@@ -220,7 +221,27 @@ function ActionsRunRow({ run, now }: { run: ActionsRun; now: Date }) {
   );
 }
 
-export function ActionsSection({ feed, now }: { feed: Feed<ActionsData>; now: Date }) {
+/** The red status a section shows in its head when its account is broken, so Ops can't read it. */
+function CantReadHead({ cantRead }: { cantRead: OpsCantRead }) {
+  return (
+    <span className="ops-cant-read">
+      <CrossIcon size={12} />
+      {cantRead.status}
+    </span>
+  );
+}
+
+export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData>; now: Date; cantRead?: OpsCantRead }) {
+  if (cantRead) {
+    return (
+      <section className="ops-section" aria-label="GitHub Actions">
+        <SectionHead label="GitHub Actions">
+          <CantReadHead cantRead={cantRead} />
+        </SectionHead>
+        <p className="ops-cant-read-detail">{cantRead.detail}</p>
+      </section>
+    );
+  }
   return (
     <section className="ops-section" aria-label="GitHub Actions">
       <SectionHead label="GitHub Actions">
@@ -299,7 +320,17 @@ export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
   );
 }
 
-export function PipelineSection({ feed, now }: { feed: Feed<PipelineRun[]>; now: Date }) {
+export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineRun[]>; now: Date; cantRead?: OpsCantRead }) {
+  if (cantRead) {
+    return (
+      <section className="ops-section" aria-label="Pipeline">
+        <SectionHead label="Pipeline">
+          <CantReadHead cantRead={cantRead} />
+        </SectionHead>
+        <p className="ops-cant-read-detail">{cantRead.detail}</p>
+      </section>
+    );
+  }
   return (
     <section className="ops-section" aria-label="Pipeline">
       <SectionHead label="Pipeline">
@@ -317,7 +348,7 @@ export function PipelineSection({ feed, now }: { feed: Feed<PipelineRun[]>; now:
 }
 
 /** One pill per source and how fresh it is; a stale one is drawn dashed with the clock. */
-export function SourcePills({ board, lostSince, feeds, now }: { board: Board; lostSince: Date | null; feeds: OpsFeeds; now: Date }) {
+export function SourcePills({ board, lostSince, feeds, now, pointer }: { board: Board; lostSince: Date | null; feeds: OpsFeeds; now: Date; pointer?: OpsPointer | null }) {
   const sessionsOff = lostSince !== null || board.source.status !== 'ok';
   const sessionsText = lostSince ? `lost at ${formatClock(lostSince)}` : board.source.status === 'ok' ? 'live' : board.source.status;
   const pills: { name: string; text: string; tone: 'live' | 'stale' | 'none' }[] = [
@@ -335,14 +366,34 @@ export function SourcePills({ board, lostSince, feeds, now }: { board: Board; lo
     }),
   ];
 
+  const brokenPills = (name: string) => {
+    const provider: Provider | null = name === 'GitHub' ? 'github' : name === 'AWS' ? 'aws' : null;
+    return provider ? (pointer?.pills.filter((pill) => pill.provider === provider) ?? []) : [];
+  };
+
   return (
     <ul className="ops-sources" aria-label="Sources">
-      {pills.map((pill) => (
-        <li key={pill.name} className="ops-source" data-tone={pill.tone}>
-          {pill.tone === 'stale' ? <StaleIcon size={13} /> : <span className="ops-source-dot" />}
-          {pill.name} · {pill.text}
-        </li>
-      ))}
+      {pills.flatMap((pill) => {
+        const broken = brokenPills(pill.name);
+        // A provider with a broken account has no freshness to show: one red pill per broken account, linking to it.
+        if (broken.length > 0) {
+          return broken.map((item) => (
+            <li key={item.accountId} className="ops-source" data-tone="broken">
+              <a href={accountHref(item.accountId)}>
+                <CrossIcon size={13} />
+                {item.text}
+                <ChevronIcon size={13} />
+              </a>
+            </li>
+          ));
+        }
+        return [
+          <li key={pill.name} className="ops-source" data-tone={pill.tone}>
+            {pill.tone === 'stale' ? <StaleIcon size={13} /> : <span className="ops-source-dot" />}
+            {pill.name} · {pill.text}
+          </li>,
+        ];
+      })}
     </ul>
   );
 }
@@ -370,5 +421,56 @@ export function SourceNotices({ source, streamDown }: { source: SourceView; stre
         </p>
       )}
     </>
+  );
+}
+
+/** Where "Hide for today" is remembered, in this browser only: the Central day it was pressed. */
+export const POINTER_HIDDEN_KEY = 'wren:ops-pointer-hidden';
+
+const centralDay = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: TIME_ZONE });
+
+// Storage can be missing or blocked (a private window, cleared site data); the line then just comes back.
+function hiddenToday(now: Date): boolean {
+  try {
+    return localStorage.getItem(POINTER_HIDDEN_KEY) === centralDay.format(now);
+  } catch {
+    return false;
+  }
+}
+
+function hideForToday(now: Date) {
+  try {
+    localStorage.setItem(POINTER_HIDDEN_KEY, centralDay.format(now));
+  } catch {
+    // Nothing to do: it is hidden until the page is read again.
+  }
+}
+
+/**
+ * One line under the summary bar when an account is broken: what Ops can't show and where to fix it. "Hide for
+ * today" holds until midnight in Central, so a broken account is mentioned again tomorrow.
+ */
+export function PointerLine({ pointer, now }: { pointer: OpsPointer | null; now: Date }) {
+  const [hidden, setHidden] = useState(() => hiddenToday(now));
+  if (!pointer?.line || hidden) return null;
+  return (
+    <div className="ops-pointer" role="status">
+      <InfoIcon size={16} />
+      <span className="ops-pointer-text">{pointer.line.text}</span>
+      <div className="spacer" />
+      <a href={accountHref(pointer.line.accountId)} className="ops-pointer-open">
+        Open Settings
+      </a>
+      <button
+        type="button"
+        className="ops-pointer-hide"
+        onClick={() => {
+          hideForToday(now);
+          setHidden(true);
+        }}
+      >
+        Hide for today
+      </button>
+    </div>
   );
 }

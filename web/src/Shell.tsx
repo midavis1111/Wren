@@ -7,6 +7,7 @@ import { formatAge, formatClock } from './time';
 import { AreaIcon, SearchIcon, StaleIcon } from './icons';
 import { useDialogFocus } from './dialogFocus';
 import { OpsBoard, sessionAnchor } from './OpsBoard';
+import { SettingsPage } from './Settings';
 import { dismissFailure, useBoard, waitingCount, type FailureView } from './sessionBoard';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
@@ -33,10 +34,18 @@ export function Shell({ registry, page }: ShellProps) {
   const toolEntry = registry.find((candidate) => candidate.id === area?.id)?.tools.find((candidate) => candidate.id === tool?.id);
 
   // App sends every address without a page to one that has one, so there is no "Not found" here.
-  // Ops's own address, with no section open, is the session board.
-  const content = area && tool ? toolPages[`${area.id}/${tool.id}`]?.() : area?.id === 'ops' ? <OpsBoard board={board} streamDown={streamDown} /> : null;
+  // Ops's own address, with no section open, is the session board. Settings draws its own page, a tool's
+  // address opening it at that section.
+  const content =
+    area?.id === 'settings' ? (
+      <SettingsPage section={tool?.id} />
+    ) : area && tool ? (
+      toolPages[`${area.id}/${tool.id}`]?.()
+    ) : area?.id === 'ops' ? (
+      <OpsBoard board={board} streamDown={streamDown} />
+    ) : null;
 
-  // The Settings button goes to Settings' first built tool, and isn't shown while it has none.
+  // The Settings button goes to Settings' page, and isn't shown while it has no built tool.
   const settingsHref = nav.find((candidate) => candidate.id === 'settings')?.href;
   const shared = { nav, activeAreaId: area?.id, status, settingsHref, waiting: waitingCount(board) };
 
@@ -99,8 +108,10 @@ function NormalLayout({ nav, activeAreaId, status, settingsHref, waiting, area, 
           <kbd>Ctrl K</kbd>
         </button>
         {settingsHref && (
-          <a href={settingsHref} className="settings-button" aria-label="Settings" aria-current={inSettings ? 'page' : undefined}>
+          // Icon only elsewhere; icon and name, as a current tab, while in Settings.
+          <a href={settingsHref} className="settings-button" data-area="settings" aria-label="Settings" aria-current={inSettings ? 'page' : undefined}>
             <AreaIcon area="settings" size={20} />
+            {inSettings && <span className="settings-button-label">Settings</span>}
           </a>
         )}
       </header>
@@ -128,8 +139,8 @@ function NormalLayout({ nav, activeAreaId, status, settingsHref, waiting, area, 
 }
 
 function StripLayout({ nav, activeAreaId, status, settingsHref, waiting, area, tool, content }: LayoutProps) {
-  // Ops draws its own title in its summary panel.
-  const showHeader = area && area.id !== 'ops';
+  // Ops draws its own title in its summary panel, and Settings its own header.
+  const showHeader = area && area.id !== 'ops' && area.sections !== 'page';
   // Utilities works without the server, so it is never dimmed: a stopped server shows only the banner there.
   const bannerOnly = area?.id === 'utilities';
   const dimmed = status.stale && !bannerOnly;
@@ -176,8 +187,8 @@ function mainAreas(nav: NavArea[]) {
 }
 
 /**
- * One area in the top bar or rail: a link once it has a built tool, dimmed and not clickable until then. Ops
- * carries the Waiting count, and while anything is Waiting it links to its session board from every area.
+ * One area in the top bar or rail: a link once it is built (a built tool, or Ops' session board), in its color;
+ * dimmed and not clickable until then. Ops carries the Waiting count.
  */
 function AreaItem({ area, active, iconSize, waiting }: { area: NavArea; active: boolean; iconSize: number; waiting: number }) {
   const count = area.id === 'ops' && waiting > 0 ? waiting : 0;
@@ -198,7 +209,7 @@ function AreaItem({ area, active, iconSize, waiting }: { area: NavArea; active: 
     );
   }
   if (active) {
-    // Showing an area that isn't built yet (Ops, opened by its address): marked current, nowhere to go.
+    // Showing an area that isn't built yet, opened by its address: marked current, nowhere to go.
     return (
       <button type="button" className="area-item" data-area={area.id} aria-current="page">
         {inner}

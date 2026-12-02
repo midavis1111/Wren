@@ -1,0 +1,786 @@
+/*
+ * Pick repos (PickRepos.tsx) and a watched repo's page (WatchedRepoPage.tsx), from Design's set-pick-A and
+ * set-repo-A boards. Colors are styles.css tokens; the shared pieces are in settings.css.
+ */
+
+/* ---------- Pick repos ---------- */
+
+.pick-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.pick-title h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.pick-title span {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pick-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pick-bar .spacer,
+.repo-strip .set-section-title .spacer,
+.repo-header .spacer,
+.repo-section-head .spacer,
+.repo-strip-header .spacer,
+.pick-group-head .spacer {
+  flex: 1;
+}
+
+.pick-filter {
+  box-sizing: border-box;
+  height: 44px;
+  width: 420px;
+  max-width: 100%;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.pick-filter::placeholder {
+  color: var(--faint);
+}
+
+.pick-chip {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pick-chip[aria-pressed='true'] {
+  color: var(--bg);
+  background: var(--text);
+  border-color: var(--text);
+}
+
+.pick-count {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pick-error,
+.repo-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--status-failed);
+}
+
+.pick-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pick-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  flex-wrap: wrap;
+}
+
+.pick-group-name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.pick-group-sub {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.pick-link,
+.pick-more {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pick-link {
+  min-height: 32px;
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--text);
+  text-decoration: underline;
+}
+
+/* An outlined 36px button, so it reads as something to press. */
+.pick-more {
+  align-self: flex-start;
+  height: 36px;
+  margin: 6px 14px;
+  padding: 0 14px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.pick-more:hover {
+  border-color: var(--muted);
+  color: var(--text);
+}
+
+.pick-none {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--faint);
+}
+
+.pick-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 48px;
+  padding: 0 14px;
+  border-radius: 8px;
+  box-sizing: border-box;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.pick-row[data-ticked] {
+  background: var(--raised);
+}
+
+.pick-row:hover {
+  background: var(--raised);
+}
+
+/* The real checkbox sits over the drawn box, so it keeps its keyboard focus and its click. */
+.pick-input {
+  position: absolute;
+  left: 14px;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pick-box {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--muted);
+}
+
+.pick-row[data-ticked] .pick-box {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+
+.pick-input:focus-visible + .pick-box {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.pick-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.pick-row[data-ticked] .pick-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pick-pushed {
+  width: 150px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.pick-facts {
+  width: 220px;
+  flex-shrink: 0;
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pick-facts > span:not([data-on-pc]):first-child {
+  color: var(--faint);
+}
+
+@media (max-width: 720px) {
+  .pick-pushed,
+  .pick-facts {
+    display: none;
+  }
+}
+
+/* ---------- A watched repo ---------- */
+
+.repo-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.repo-header h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.repo-watched {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.repo-rule {
+  width: 100%;
+  height: 1px;
+  margin: 0;
+  border: 0;
+  background: var(--line);
+}
+
+.repo-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.6fr;
+  gap: 24px;
+}
+
+.repo-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.repo-fact-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.repo-fact-main {
+  font-size: 14px;
+}
+
+.repo-fact-sub,
+.repo-row-sub {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.repo-row-sub[data-warn],
+.repo-strip-fact[data-warn] {
+  color: var(--status-failed);
+}
+
+.repo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.repo-section-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.repo-section h2,
+.repo-eyebrow {
+  margin: 0;
+}
+
+.repo-section h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.repo-hint {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.repo-section:has(#repo-branches) .repo-hint {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.repo-eyebrow {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.repo-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--faint);
+}
+
+/* Path of work: boxes joined by arrows. */
+
+.repo-path {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.repo-step {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--line);
+  background: var(--raised);
+  position: relative;
+}
+
+.repo-step[data-kind='work'] {
+  border-style: dashed;
+  background: var(--bg);
+}
+
+/* The arrow hangs in the gap before its box, so the boxes keep equal widths. */
+.repo-step .repo-arrow {
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.repo-arrow {
+  display: flex;
+  align-items: center;
+  color: var(--faint);
+}
+
+.repo-step-name {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.repo-step-kind {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.repo-step[data-kind='work'] .repo-step-kind {
+  color: var(--muted);
+}
+
+.repo-step-sub {
+  font-size: 12px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+/* Deploy branches: one numbered row each. */
+
+.repo-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.repo-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+  border: 1.5px solid var(--line);
+}
+
+.repo-row[data-dragging] {
+  opacity: 0.5;
+}
+
+.repo-row[data-missing] {
+  border-color: color-mix(in srgb, var(--status-failed) 55%, var(--line));
+}
+
+.repo-grip {
+  width: 10px;
+  height: 18px;
+  flex-shrink: 0;
+  cursor: grab;
+  background-image: radial-gradient(circle, var(--faint) 1.4px, transparent 1.6px);
+  background-size: 5px 6px;
+}
+
+.repo-number {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.repo-number[data-large] {
+  width: 34px;
+  height: 34px;
+  font-size: 16px;
+}
+
+.repo-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.repo-branch-name {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.repo-row-pipeline {
+  flex: 1.4;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.repo-pipeline-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repo-pipeline-none {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.repo-row-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.repo-icon-button {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1.5px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.repo-icon-button[data-bare] {
+  border-color: transparent;
+}
+
+.repo-icon-button[data-large] {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+}
+
+.repo-icon-button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.repo-icon-button:disabled {
+  cursor: default;
+  color: var(--faint);
+  opacity: 0.6;
+}
+
+.repo-add {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.repo-add-input {
+  box-sizing: border-box;
+  height: 36px;
+  width: 320px;
+  max-width: 100%;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 14px;
+}
+
+.repo-add-input[data-size='large'] {
+  height: 56px;
+  font-size: 18px;
+}
+
+.repo-add-note {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.repo-workflows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.repo-workflow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.repo-workflow-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.repo-workflow-file {
+  width: 120px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.repo-workflow-name {
+  flex: 1;
+  font-size: 14px;
+}
+
+@media (max-width: 900px) {
+  .repo-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .repo-path,
+  .repo-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .repo-step .repo-arrow {
+    display: none;
+  }
+}
+
+/* ---------- The strip (2560x720): one screen, branches left to right, big targets ---------- */
+
+.repo-strip {
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px;
+  overflow: auto;
+}
+
+.repo-strip-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.repo-strip-header h1 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 700;
+}
+
+.repo-strip-back {
+  height: 56px;
+  padding: 0 18px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  color: var(--muted);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+.repo-strip-where {
+  font-size: 16px;
+  color: var(--faint);
+}
+
+.repo-strip-path {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.repo-strip-work {
+  width: 260px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 18px;
+  border-radius: 16px;
+  border: 1.5px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.repo-strip-mono {
+  font-family: var(--font-mono);
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+
+.repo-strip-muted {
+  margin: 0;
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.repo-strip-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+}
+
+.repo-strip-item > .repo-arrow {
+  flex-shrink: 0;
+}
+
+.repo-strip-card {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.repo-strip-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.repo-strip-fact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--faint);
+}
+
+.repo-strip-pipeline {
+  font-size: 18px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repo-strip-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.repo-strip .spacer {
+  flex: 1;
+}
