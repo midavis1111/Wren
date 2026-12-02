@@ -16,6 +16,16 @@ internal sealed class ManualClock(DateTimeOffset start) : TimeProvider
     public void Advance(TimeSpan by) => Now += by;
 }
 
+/// <summary>A process check the test sets by hand, swapped in for Claude Code's session files.</summary>
+internal sealed class FakeLiveness : ISessionLiveness
+{
+    /// <summary>What the next check reports: no session alive until the test says otherwise.</summary>
+    public LivenessReport Report { get; set; } = LivenessReport.Of([]);
+
+    /// <inheritdoc />
+    public LivenessReport Check() => Report;
+}
+
 /// <summary>
 /// One open board stream, read the way a page's EventSource reads it: each event's data is the whole board.
 /// </summary>
@@ -75,6 +85,30 @@ internal sealed class BoardStream : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Reads boards until one matches, for changes the server makes on its own (a sweep), failing the test if
+    /// none does within a few seconds.
+    /// </summary>
+    public async Task<JsonElement> BoardWhereAsync(Func<JsonElement, bool> matches)
+    {
+        var deadline = DateTime.UtcNow + Wait;
+        while (DateTime.UtcNow < deadline)
+        {
+            var board = await NextBoardAsync();
+            if (matches(board))
+                return board;
+        }
+        throw new TimeoutException("No board matched.");
+    }
+
+    /// <summary>The sessions on a board, across every repo row.</summary>
+    public static IReadOnlyList<JsonElement> Sessions(JsonElement board) =>
+        board.GetProperty("repos").EnumerateArray().SelectMany(repo => repo.GetProperty("sessions").EnumerateArray()).ToList();
+
+    /// <summary>One session on a board by id, or null when it isn't there.</summary>
+    public static JsonElement? Session(JsonElement board, string id) =>
+        Sessions(board).Where(session => session.GetProperty("id").GetString() == id).Select(session => (JsonElement?)session).FirstOrDefault();
+
     /// <inheritdoc />
     public ValueTask DisposeAsync()
     {
@@ -116,6 +150,27 @@ internal static class SessionEvents
         ["repo"] = repo,
         ["branch"] = branch,
     };
+
+    /// <summary>Any hook event: the common fields, plus <paramref name="fields"/> for the event's own.</summary>
+    public static Dictionary<string, object?> Event(string hookEventName, string sessionId, string repo = "midavis1111/Wren", string branch = "ops-sessions", object? fields = null)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["session_id"] = sessionId,
+            ["transcript_path"] = $@"C:\Users\mike\.claude\projects\x\{sessionId}.jsonl",
+            ["cwd"] = @"D:\Development\Repos\x",
+            ["permission_mode"] = "default",
+            ["hook_event_name"] = hookEventName,
+            ["repo"] = repo,
+            ["branch"] = branch,
+        };
+        if (fields is not null)
+        {
+            foreach (var property in JsonSerializer.SerializeToElement(fields).EnumerateObject())
+                payload[property.Name] = property.Value;
+        }
+        return payload;
+    }
 
     /// <summary>Posts one event; <paramref name="configure"/> can add headers a browser would send.</summary>
     public static async Task<HttpResponseMessage> PostAsync(RunningServer server, object payload, Action<HttpRequestMessage>? configure = null)

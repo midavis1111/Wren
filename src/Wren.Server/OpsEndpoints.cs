@@ -20,11 +20,15 @@ public static class OpsEndpoints
     private static readonly JsonSerializerOptions EventJson = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private static readonly JsonSerializerOptions BoardJson = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Where a page dismisses a failure pop-up, for every open page. A data API under the same-origin guard.</summary>
+    public const string DismissPath = "/api/ops/failures/dismiss";
+
     /// <summary>Maps the Ops API.</summary>
     public static void MapOps(this IEndpointRouteBuilder app)
     {
         app.MapPost(EventsPath, receiveEventAsync);
         app.MapGet(BoardPath, streamBoardAsync);
+        app.MapPost(DismissPath, dismissAsync);
     }
 
     private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board)
@@ -36,17 +40,44 @@ public static class OpsEndpoints
         }
         catch (JsonException)
         {
+            sessionEvent = null;
+        }
+
+        // An event Wren can't read means the hook format may have changed: Ops says its source is broken rather
+        // than quietly showing fewer sessions.
+        if (sessionEvent is null || string.IsNullOrWhiteSpace(sessionEvent.SessionId)
+            || string.IsNullOrWhiteSpace(sessionEvent.HookEventName) || string.IsNullOrWhiteSpace(sessionEvent.Repo))
+        {
+            board.MarkNotUnderstood();
             return Results.BadRequest();
         }
 
-        if (sessionEvent is null || string.IsNullOrWhiteSpace(sessionEvent.SessionId)
-            || string.IsNullOrWhiteSpace(sessionEvent.HookEventName) || string.IsNullOrWhiteSpace(sessionEvent.Repo))
-            return Results.BadRequest();
-
-        // An event Ops doesn't use yet is still a success, so the hook never sees an error.
+        // An event Ops doesn't use is still a success, so the hook never sees an error.
         board.Apply(sessionEvent);
         return Results.NoContent();
     }
+
+    private static async Task<IResult> dismissAsync(HttpRequest request, SessionBoard board)
+    {
+        DismissRequest? dismiss;
+        try
+        {
+            dismiss = await JsonSerializer.DeserializeAsync<DismissRequest>(request.Body, BoardJson, request.HttpContext.RequestAborted);
+        }
+        catch (JsonException)
+        {
+            return Results.BadRequest();
+        }
+
+        if (string.IsNullOrWhiteSpace(dismiss?.SessionId))
+            return Results.BadRequest();
+        board.Dismiss(dismiss.SessionId);
+        return Results.NoContent();
+    }
+
+    /// <summary>Which session's failure pop-up to dismiss.</summary>
+    /// <param name="SessionId">The session id the pop-up names.</param>
+    private sealed record DismissRequest(string? SessionId);
 
     private static async Task streamBoardAsync(HttpContext context, SessionBoard board, IHostApplicationLifetime lifetime)
     {

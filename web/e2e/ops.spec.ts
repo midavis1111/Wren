@@ -1,24 +1,8 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
-
-/**
- * Posts a session event the way the hook does: the hook payload plus repo and branch, from a program, so with
- * no Origin or Sec-Fetch-Site.
- */
-async function postEvent(request: APIRequestContext, hookEventName: string, sessionId: string, repo: string, branch: string) {
-  const response = await request.post('/api/ops/events', {
-    data: { session_id: sessionId, hook_event_name: hookEventName, cwd: 'D:\\x', permission_mode: 'default', repo, branch },
-  });
-  expect(response.status()).toBe(204);
-}
-
-/** A repo name no other test uses, since the browser tests share one server and run in parallel. */
-const uniqueRepo = (label: string) => `e2e/${label}-${Math.random().toString(36).slice(2, 8)}`;
+import { expect, test } from '@playwright/test';
+import { LAYOUTS, postEvent, uniqueRepo } from './opsEvents';
 
 // Ops has no lock (ADR 0001): it opens in every window, in the shell, with no key.
-for (const [layout, size] of [
-  ['normal', { width: 1600, height: 1000 }],
-  ['strip', { width: 2560, height: 720 }],
-] as const) {
+for (const [layout, size] of LAYOUTS) {
   test(`${layout} layout: /ops opens in the shell with no key, Ops current, showing the session board`, async ({ page }) => {
     await page.setViewportSize(size);
     await page.goto('/ops');
@@ -111,4 +95,54 @@ test('on /ops, nothing loads from any host but Wren itself', async ({ page, base
   await page.evaluate(() => document.fonts.ready);
 
   expect(outside).toEqual([]);
+});
+
+for (const [layout, size] of LAYOUTS) {
+  test(`${layout} layout: a session that Needs you shows the tool and command it asks to run`, async ({ page, request }) => {
+    await page.setViewportSize(size);
+    await page.goto('/ops');
+    const repo = uniqueRepo(`needs-${layout}`);
+
+    await postEvent(request, 'UserPromptSubmit', `${repo}-s`, repo, 'issue-13-detail', { prompt: 'Ship the detail' });
+    await postEvent(request, 'PermissionRequest', `${repo}-s`, repo, 'issue-13-detail', {
+      tool_name: 'Bash',
+      tool_input: { command: 'git push origin issue-13-detail', description: 'Push' },
+    });
+
+    const session = page.getByRole('region', { name: repo }).getByRole('listitem');
+    await expect(session).toContainText('Needs you');
+    await expect(session).toContainText('Asks to run Bash');
+    await expect(session).toContainText('git push origin issue-13-detail');
+    await expect(session).toContainText('#13');
+    await expect(session).toContainText('Ship the detail');
+  });
+
+  test(`${layout} layout: an ended session looks ended`, async ({ page, request }) => {
+    await page.setViewportSize(size);
+    await page.goto('/ops');
+    const repo = uniqueRepo(`ended-${layout}`);
+
+    await postEvent(request, 'UserPromptSubmit', `${repo}-s`, repo, 'main');
+    await postEvent(request, 'SessionEnd', `${repo}-s`, repo, 'main', { reason: 'prompt_input_exit' });
+
+    const session = page.getByRole('region', { name: repo }).getByRole('listitem');
+    await expect(session).toContainText('Ended');
+    await expect(session).toHaveAttribute('data-state', 'ended');
+    expect(Number(await session.evaluate((element) => getComputedStyle(element).opacity))).toBeLessThan(1);
+  });
+}
+
+test('a session shows its task list progress and running subagents', async ({ page, request }) => {
+  await page.goto('/ops');
+  const repo = uniqueRepo('tasks');
+  const plan = (input: object) => ({ tool_name: 'mcp__ccd_turn__update_plan', tool_input: input });
+
+  await postEvent(request, 'PostToolUse', `${repo}-s`, repo, 'main', plan({ items: [{ content: 'Read', status: 'in_progress' }, { content: 'Build', status: 'pending' }, { content: 'Test', status: 'pending' }] }));
+  await postEvent(request, 'PostToolUse', `${repo}-s`, repo, 'main', plan({ advance: true }));
+  await postEvent(request, 'SubagentStart', `${repo}-s`, repo, 'main', { agent_id: 'a1', agent_type: 'Explore' });
+
+  const session = page.getByRole('region', { name: repo }).getByRole('listitem');
+  await expect(session).toContainText('1 of 3');
+  await expect(session).toContainText('Build');
+  await expect(session).toContainText('1 subagent');
 });
