@@ -34,6 +34,22 @@ public static class WrenApp
         builder.Services.AddSingleton<SessionBoard>();
         builder.Services.AddHostedService<OpsSweeper>();
 
+        // Settings: accounts, and the GitHub client they read with (tests point it at a fake).
+        var github = GitHubOptions.From(builder.Configuration);
+        builder.Services.AddHttpClient(GitHubOptions.ClientName, client =>
+        {
+            client.BaseAddress = github.ApiUrl;
+            client.Timeout = TimeSpan.FromSeconds(20);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Wren");
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            client.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
+        });
+        builder.Services.AddSingleton<AccountStore>();
+        builder.Services.AddSingleton<GitHubClients>();
+        builder.Services.AddSingleton<GitHubCheck>();
+        builder.Services.AddSingleton<IGitHubCredentials, GitHubCredentials>();
+        builder.Services.AddSingleton<SettingsChecks>();
+
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>
         {
@@ -50,6 +66,7 @@ public static class WrenApp
 
         app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
         app.MapOps();
+        app.MapSettings();
         // Unknown API paths are 404s; only non-API paths fall back to the front end.
         app.Map("/api/{**rest}", () => Results.NotFound());
         app.MapFallbackToFile("index.html");

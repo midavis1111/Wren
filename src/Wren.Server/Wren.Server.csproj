@@ -4,4 +4,9 @@
     <RootNamespace>Wren.Server</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- DPAPI, for GitHub tokens in accounts.json. -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+  </ItemGroup>
+
 </Project>

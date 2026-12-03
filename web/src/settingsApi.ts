@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type CheckResult, type Settings } from './settingsModel';
 
 /**
- * The Settings API, front end only this round: the server side is tickets #22 to #26. Until then the real
- * server answers 404 to GET /api/settings, which means nothing is connected (day one); tests and the walk fake
- * every call with Playwright's page.route (web/e2e/settingsFake.ts).
+ * The Settings API. The server has GET /api/settings and the GitHub account calls (#22); the rest are tickets #23
+ * to #26 and answer 404 until then. A 404 from GET /api/settings still means nothing is connected (day one). Tests
+ * and the walk fake every call with Playwright's page.route (web/e2e/settingsFake.ts).
  *
  * The contract (shapes in settingsModel.ts; no answer ever carries a token):
  *

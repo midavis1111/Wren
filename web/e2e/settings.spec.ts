@@ -145,7 +145,7 @@ test('Ops points to Settings while an account is broken', async ({ page }) => {
   await expect(page.getByRole('main').getByText(/5 repos have no GitHub work since/)).toBeVisible();
 });
 
-test('with no Settings server side yet (404), Settings is day one and Ops shows no pointer', async ({ page }) => {
+test('on the real server with nothing connected, Settings is day one and Ops shows no pointer', async ({ page }) => {
   await page.setViewportSize(NORMAL);
   await page.goto('/settings');
   await expect(page.getByRole('main').getByText('Ops is empty because nothing is connected yet.')).toBeVisible();
