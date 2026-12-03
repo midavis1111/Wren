@@ -841,7 +841,55 @@
   margin-top: 8px;
 }
 
-.repo-workflow-list li[data-left-out] .repo-workflow-file {
+/* The pipelines a check found: the name on a line of its own, never cut; what it builds, Left out and the button under it. */
+.repo-found-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.repo-found-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.repo-found-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.repo-found-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.repo-found-line .repo-link-button {
+  align-self: center;
+}
+
+.repo-found-list li[data-left-out] .repo-found-name {
   text-decoration: line-through;
   color: var(--faint);
+}
+
+/* "You left out <pipeline>": the name in full, wrapping wherever it must. */
+.repo-left-out-line {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.repo-strip .repo-found-name {
+  font-size: 16px;
+}
+
+.repo-strip .repo-found-line .repo-row-sub {
+  font-size: 14px;
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { WatchedRepoPage, reorder } from './WatchedRepoPage';
+import { WatchedRepoPage, pipelinesInPathOrder, reorder } from './WatchedRepoPage';
 import { pageNav } from './PickRepos';
 import { NOW, busySettings } from './settingsFixtures';
 import type { Settings, WatchedRepo } from './settingsModel';
@@ -335,4 +335,11 @@ test('the strip carries the same notice for a broken account', () => {
   show(INVENTORY, { layout: 'strip' });
 
   expect(screen.getByRole('alert').textContent).toContain('GitHub · work expired 2 days ago');
+});
+
+test('item 10: pipelines list in path order, left-out ones in place, off-path ones last by name', () => {
+  const p = (name: string, branch: string, leftOut = false) => ({ name, branch, leftOut, stages: 3, approval: false });
+  const found = [p('app-staging', 'staging'), p('app-production', 'production', true), p('zeta-preview', 'preview'), p('app-master', 'master'), p('alpha-qa', 'qa')];
+  const names = pipelinesInPathOrder(found, ['master', 'staging', 'production']).map((pipeline) => pipeline.name);
+  expect(names).toEqual(['app-master', 'app-staging', 'app-production', 'alpha-qa', 'zeta-preview']);
 });

@@ -158,7 +158,10 @@ public sealed class FolderTests : SettingsTestKit
         Assert.True(Same(main, PathOf((await RepoAsync("laurenshope/repo-001")).GetProperty("folder"))));
 
         await ReadAsync("POST", $"/watched/{Uri.EscapeDataString("laurenshope/repo-001")}/folders/clear", new { path = main }, HttpStatusCode.NoContent);
-        Assert.Equal(JsonValueKind.Null, (await RepoAsync("laurenshope/repo-001")).GetProperty("folder").ValueKind);
+        var cleared = await RepoAsync("laurenshope/repo-001");
+        Assert.Equal(JsonValueKind.Null, cleared.GetProperty("folder").ValueKind);
+        // The page says Mike cleared it, not that Wren couldn't find it.
+        Assert.True(Same(main, Assert.Single(cleared.GetProperty("clearedFolders").EnumerateArray()).GetString()!));
 
         await RestartAsync();
         Assert.Equal(JsonValueKind.Null, (await RepoAsync("laurenshope/repo-001")).GetProperty("folder").ValueKind);

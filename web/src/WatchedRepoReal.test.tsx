@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { WatchedRepoPage } from './WatchedRepoPage';
 import { pageNav } from './PickRepos';
 import { NOW, busySettings } from './settingsFixtures';
-import type { WatchedRepo } from './settingsModel';
+import type { Settings, WatchedRepo } from './settingsModel';
 
 // The watched repo page on the real API (#28): AWS account, left-out pipelines, folders and check results.
 
@@ -11,7 +11,7 @@ const now = new Date(NOW);
 const INVENTORY = 'laurens-hope/laurens-hope-inventory';
 const REAL = `/api/settings/watched/${encodeURIComponent(INVENTORY)}`;
 
-function show(fullName: string, edit: (repo: WatchedRepo) => void = () => {}) {
+function show(fullName: string, edit: (repo: WatchedRepo, settings: Settings) => void = () => {}) {
   const calls: { method: string; url: string; body: unknown }[] = [];
   vi.stubGlobal(
     'fetch',
@@ -22,7 +22,7 @@ function show(fullName: string, edit: (repo: WatchedRepo) => void = () => {}) {
   );
   const settings = busySettings(now);
   const repo = settings.watched.find((watched) => watched.fullName === fullName)!;
-  edit(repo);
+  edit(repo, settings);
   render(<WatchedRepoPage settings={settings} now={now} layout="normal" repo={repo} />);
   return calls;
 }
@@ -82,14 +82,106 @@ test('a repo whose pipelines are all left out is not told that no pipeline build
   expect(screen.getAllByText('Left out')).toHaveLength(2);
 });
 
-test('a failed pipeline check says so, and that the pipelines are from the last check that passed', () => {
+test('a failed pipeline check says why in plain words, naming the AWS action only for a refused permission', () => {
   show(INVENTORY, (repo) => {
     repo.pipelines = pipelinesFor();
     repo.pipelineCheckFailed = { reason: 'accessDenied', action: 'codepipeline:GetPipeline', at: new Date(now.getTime() - 5 * 60_000).toISOString() };
   });
 
   const section = screen.getByRole('region', { name: 'Pipelines' });
-  expect(section.textContent).toContain('The last check failed 5 min ago: access denied on codepipeline:GetPipeline. These are from the last check that passed.');
+  expect(section.textContent).toContain(
+    'The last check failed 5 min ago: not allowed to read pipelines (codepipeline:GetPipeline). These are from the last check that passed.',
+  );
+});
+
+test('a pipeline check that failed because AWS signed out names the account and no action', () => {
+  show(INVENTORY, (repo) => {
+    repo.pipelines = pipelinesFor();
+    repo.pipelineCheckFailed = { reason: 'signedOut', action: 'codepipeline:GetPipeline', at: new Date(now.getTime() - 10 * 60_000).toISOString() };
+  });
+
+  const section = screen.getByRole('region', { name: 'Pipelines' });
+  expect(section.textContent).toContain('The last check failed 10 min ago: AWS · work is signed out. These are from the last check that passed.');
+  expect(section.textContent).not.toContain('codepipeline');
+});
+
+test('choosing None says so, not that Wren looked and found no pipeline', () => {
+  show(INVENTORY, (repo) => {
+    repo.awsAccountId = null;
+    repo.awsChosen = true;
+    repo.pipelines = [];
+    for (const branch of repo.deployBranches) branch.pipeline = null;
+  });
+
+  expect(screen.getByText('You chose no AWS account for this repo')).toBeTruthy();
+  expect(screen.getByText('No AWS account chosen')).toBeTruthy();
+  expect(screen.getByText('Wren doesn’t look for pipelines for this repo. Ops leaves out its Pipeline section.')).toBeTruthy();
+  expect(screen.queryByText(/No pipeline in/)).toBeNull();
+  expect(screen.queryByText(/^Checked AWS/)).toBeNull();
+});
+
+test('a repo Wren looked for and found no pipeline keeps saying where it looked', () => {
+  show(INVENTORY, (repo) => {
+    repo.awsAccountId = null;
+    repo.pipelines = [];
+    for (const branch of repo.deployBranches) branch.pipeline = null;
+  });
+
+  expect(screen.getByText('No pipeline in either AWS account')).toBeTruthy();
+  expect(screen.getByText('No pipeline builds this repo')).toBeTruthy();
+});
+
+test('a left-out pipeline is named on its branch’s path box and deploy row', () => {
+  show(INVENTORY, (repo) => {
+    repo.pipelines = pipelinesFor(['inventory-deploy-production']);
+    repo.deployBranches.find((branch) => branch.name === 'production')!.pipeline = null;
+  });
+
+  expect(screen.getByText('Left out: inventory-deploy-production')).toBeTruthy();
+  expect(screen.getByText('You left out inventory-deploy-production')).toBeTruthy();
+  // A branch that never had a pipeline keeps its words.
+  expect(screen.queryByText('Left out: inventory-deploy-staging')).toBeNull();
+});
+
+test('every folder cleared says Mike cleared them, not that Wren couldn’t find it', () => {
+  const folders = ['C:\\a\\inventory', 'D:\\dev\\inventory-issue-150', 'D:\\dev\\inventory-issue-151'];
+  show(INVENTORY, (repo, settings) => {
+    repo.folder = null;
+    repo.worktrees = [];
+    repo.clearedFolders = folders;
+    // A healthy GitHub account, so the folder's notice is the one on top.
+    for (const account of settings.accounts) account.health = { state: 'ok' };
+  });
+
+  expect(screen.getByText('Cleared')).toBeTruthy();
+  expect(screen.getByText('You cleared 3 folders. Wren won’t match them again.')).toBeTruthy();
+  expect(screen.getByText('No folder on this PC')).toBeTruthy();
+  expect(screen.getByText(/^You cleared this repo’s folders\. Ops shows its GitHub work and pipelines, but not Claude sessions\./)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Look again' })).toBeTruthy();
+  expect(screen.queryByText(/^Wren looked in/)).toBeNull();
+});
+
+test('one folder cleared names it', () => {
+  show(INVENTORY, (repo) => {
+    repo.folder = null;
+    repo.clearedFolders = ['C:\\a\\inventory'];
+  });
+
+  expect(screen.getByText('You cleared C:\\a\\inventory.')).toBeTruthy();
+});
+
+test('on the strip, Leave out and Include are 48px buttons', () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+  const settings = busySettings(now);
+  const repo = settings.watched.find((watched) => watched.fullName === INVENTORY)!;
+  repo.pipelines = pipelinesFor(['inventory-deploy-production']);
+  render(<WatchedRepoPage settings={settings} now={now} layout="strip" repo={repo} />);
+
+  for (const name of ['Leave out inventory-deploy-staging', 'Include inventory-deploy-production']) {
+    const button = screen.getByRole('button', { name });
+    expect(button.className).toContain('set-button');
+    expect(button.getAttribute('data-size')).toBe('large');
+  }
 });
 
 test('the folder and its worktrees are listed, and each can be cleared', async () => {

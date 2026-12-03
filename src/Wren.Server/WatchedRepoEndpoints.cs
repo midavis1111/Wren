@@ -79,11 +79,14 @@ public sealed class RepoReader(AccountStore accounts, RepoStore repos, IGitHubCr
 /// <param name="PipelineCheckFailed">Why the last pipeline check failed, and when; null when it passed (#26).</param>
 /// <param name="NoCi">Its workflows were listed and it has none (#26).</param>
 /// <param name="Worktrees">Its other folders on this PC: worktrees of the main clone (#25).</param>
+/// <param name="AwsChosen">Mike set its AWS account, or chose None: with none, Wren doesn't look for its pipelines.</param>
+/// <param name="ClearedFolders">The folders Mike cleared, which Wren never matches again.</param>
 public sealed record WatchedRepoView(
     string Repo, string FullName, [property: System.Text.Json.Serialization.JsonPropertyName("githubAccountId")] string GitHubAccountId, string? AwsAccountId, string WorkBranches,
     IReadOnlyList<DeployBranchView> DeployBranches, IReadOnlyList<WorkflowView> Workflows, DateTimeOffset? PipelinesCheckedAt,
     object? Folder, DateTimeOffset? ReadAt, bool CantRead,
-    IReadOnlyList<FoundPipelineView> Pipelines, PipelineCheckFailure? PipelineCheckFailed, bool NoCi, IReadOnlyList<FolderView>? Worktrees = null);
+    IReadOnlyList<FoundPipelineView> Pipelines, PipelineCheckFailure? PipelineCheckFailed, bool NoCi, IReadOnlyList<FolderView>? Worktrees = null,
+    bool AwsChosen = false, IReadOnlyList<string>? ClearedFolders = null);
 
 /// <summary>A deploy branch as Settings lists it (<c>DeployBranch</c> in settingsModel.ts).</summary>
 /// <param name="Name">The branch's name.</param>
@@ -190,14 +193,17 @@ public static partial class SettingsEndpoints
         return Results.NoContent();
     }
 
-    private static IResult setRepoAws(HttpContext context, SetRepoAwsRequest body, RepoStore repos, AccountStore accounts)
+    // A new AWS account drops the old one's pipelines (None leaves it with none) and is checked at once.
+    private static IResult setRepoAws(HttpContext context, SetRepoAwsRequest body, RepoStore repos, AccountStore accounts, RepoChecks checks)
     {
         var fullName = repoNamed(context);
-        if (repos.Find(fullName) is null)
+        if (repos.Find(fullName) is not { } before)
             return Results.NotFound();
         if (body.AwsAccountId is { } id && accounts.Find(id)?.Aws is null)
             return Results.BadRequest();
-        repos.Update(fullName, repo => repo with { AwsAccountId = body.AwsAccountId, AwsChosen = true });
+        repos.Update(fullName, repo => repo.OnAwsAccount(body.AwsAccountId, chosen: true));
+        if (body.AwsAccountId is not null && body.AwsAccountId != before.AwsAccountId)
+            checks.Start([fullName]);
         return Results.NoContent();
     }
 
@@ -223,7 +229,7 @@ public static partial class SettingsEndpoints
     private static WatchedRepoView view(StoredRepo repo, IReadOnlySet<string> accountIds, (FolderView? Main, FolderView[] Worktrees) folders) => new(
         repo.FullName[(repo.FullName.IndexOf('/') + 1)..], repo.FullName, repo.GitHubAccountId, repo.AwsAccountId, DefaultWorkBranches,
         deployBranchViews(repo), workflowViews(repo), repo.PipelinesCheckedAt, folders.Main, repo.ReadAt, repo.CantRead || !accountIds.Contains(repo.GitHubAccountId),
-        foundPipelineViews(repo), repo.PipelineCheckFailed, noCi(repo), folders.Worktrees);
+        foundPipelineViews(repo), repo.PipelineCheckFailed, noCi(repo), folders.Worktrees, repo.AwsChosen, repo.ClearedFolders ?? []);
 
     /// <summary>The watched repos that use an account, as owner/name.</summary>
     private static string[] usedBy(StoredAccount account, RepoStore repos) =>

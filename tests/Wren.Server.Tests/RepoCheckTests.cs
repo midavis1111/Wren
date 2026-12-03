@@ -96,6 +96,65 @@ public sealed class RepoCheckTests : SettingsTestKit
         Assert.Equal(JsonValueKind.Null, (await watchedAsync(Repo)).GetProperty("awsAccountId").ValueKind);
     }
 
+    /// <summary>Choosing None clears the pipelines the old account had, and a later check doesn't bring them back.</summary>
+    [Fact]
+    public async Task Choosing_no_aws_account_clears_the_pipelines_it_had()
+    {
+        await setUpAsync();
+        await watchAsync(Repo);
+
+        Assert.False((await watchedAsync(Repo)).GetProperty("awsChosen").GetBoolean());
+
+        await ReadAsync("PUT", $"/watched/{Uri.EscapeDataString(Repo)}/aws", new { awsAccountId = (string?)null }, HttpStatusCode.NoContent);
+
+        assertNoPipelines(await watchedAsync(Repo));
+        await restartAsync();
+        var repo = await watchedAsync(Repo);
+        assertNoPipelines(repo);
+        // The page says None was chosen, not that Wren looked and found nothing.
+        Assert.True(repo.GetProperty("awsChosen").GetBoolean());
+    }
+
+    /// <summary>Choosing another AWS account clears the old account's pipelines and checks the new one at once.</summary>
+    [Fact]
+    public async Task Choosing_another_aws_account_swaps_in_its_pipelines()
+    {
+        await setUpAsync();
+        await watchAsync(Repo);
+        Aws.Accounts["wren-morningword"] = new FakeAwsAccount("511122233344", "arn:aws:iam::511122233344:user/wren-morningword", 1);
+        Aws.Pipelines["wren-morningword"] = [new("other-repo-001-production", Repo, "production")];
+        var other = (await AddAwsAsync("wren-morningword", "us-east-1")).GetProperty("account").GetProperty("id").GetString()!;
+
+        await ReadAsync("PUT", $"/watched/{Uri.EscapeDataString(Repo)}/aws", new { awsAccountId = other }, HttpStatusCode.NoContent);
+        await idleAsync();
+
+        var repo = await watchedAsync(Repo);
+        Assert.Equal(other, repo.GetProperty("awsAccountId").GetString());
+        Assert.Equal(["other-repo-001-production"], repo.GetProperty("pipelines").EnumerateArray().Select(pipeline => pipeline.GetProperty("name").GetString()));
+        Assert.Equal("other-repo-001-production", boundPipelines(repo)["production"]);
+        Assert.Null(boundPipelines(repo)["staging"]);
+    }
+
+    /// <summary>Removing the AWS account a repo used clears the pipelines that came from it.</summary>
+    [Fact]
+    public async Task Removing_the_aws_account_clears_the_pipelines_it_had()
+    {
+        var aws = await setUpAsync();
+        await watchAsync(Repo);
+
+        await ReadAsync("DELETE", $"/accounts/{aws}?unwatch=false");
+
+        assertNoPipelines(await watchedAsync(Repo));
+    }
+
+    private static void assertNoPipelines(JsonElement repo)
+    {
+        Assert.Empty(repo.GetProperty("pipelines").EnumerateArray());
+        Assert.All(boundPipelines(repo).Values, Assert.Null);
+        Assert.Equal(JsonValueKind.Null, repo.GetProperty("pipelinesCheckedAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, repo.GetProperty("pipelineCheckFailed").ValueKind);
+    }
+
     /// <summary>A pipeline left out stays out after a restart's check, which still ran (it picks up a changed pipeline).</summary>
     [Fact]
     public async Task A_left_out_pipeline_stays_out_after_a_restarts_check()

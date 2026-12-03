@@ -104,6 +104,8 @@ export interface WatchedRepo {
   fullName: string;
   githubAccountId: string;
   awsAccountId: string | null;
+  /** Mike set its AWS account, or chose None: with none, Wren doesn't look for its pipelines. Absent: false. */
+  awsChosen?: boolean;
   /** The pattern work branches match, "issue-*". */
   workBranches: string;
   /** In order: work moves left to right. */
@@ -123,6 +125,8 @@ export interface WatchedRepo {
   folder: { path: string; branch: string } | null;
   /** Its other folders on this PC: worktrees of the main clone. */
   worktrees?: { path: string; branch: string }[];
+  /** The folders Mike cleared, which Wren never matches again. */
+  clearedFolders?: string[];
   readAt: string | null;
 }
 

@@ -257,7 +257,16 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         return done();
       }
       if (method === 'PUT' && third === 'aws') {
-        repo.awsAccountId = (body as { awsAccountId: string | null }).awsAccountId;
+        const awsAccountId = (body as { awsAccountId: string | null }).awsAccountId;
+        // As the host does: another account (or none) drops the old one's pipelines; a real one is then checked.
+        if (awsAccountId !== repo.awsAccountId) {
+          repo.pipelines = [];
+          repo.pipelineCheckFailed = null;
+          repo.pipelinesCheckedAt = null;
+          for (const branch of repo.deployBranches) branch.pipeline = null;
+        }
+        repo.awsAccountId = awsAccountId;
+        repo.awsChosen = true;
         return done();
       }
       if (method === 'DELETE' && !third) {
@@ -266,6 +275,7 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
       }
       if (method === 'POST' && third === 'folders' && segments[3] === 'clear') {
         const path = (body as { path: string }).path;
+        repo.clearedFolders = [...(repo.clearedFolders ?? []), path];
         if (repo.folder?.path === path) repo.folder = repo.worktrees?.shift() ?? null;
         else repo.worktrees = repo.worktrees?.filter((tree) => tree.path !== path);
         return done();

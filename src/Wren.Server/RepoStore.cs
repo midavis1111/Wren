@@ -38,7 +38,17 @@ public sealed record StoredRepo(
     List<StoredPipeline>? Pipelines = null,
     PipelineCheckFailure? PipelineCheckFailed = null,
     DateTimeOffset? WorkflowsCheckedAt = null,
-    bool AwsChosen = false);
+    bool AwsChosen = false)
+{
+    /// <summary>
+    /// The repo on another AWS account (or none), without the pipelines the old one had: they no longer describe it.
+    /// Left-out names are kept, so a pipeline left out stays out if its account comes back.
+    /// </summary>
+    public StoredRepo OnAwsAccount(string? awsAccountId, bool chosen) =>
+        AwsAccountId == awsAccountId
+            ? this with { AwsChosen = chosen || AwsChosen }
+            : this with { AwsAccountId = awsAccountId, AwsChosen = chosen || AwsChosen, Pipelines = null, PipelinesCheckedAt = null, PipelineCheckFailed = null };
+}
 
 /// <summary>Saves the watched repos to <c>repos.json</c> in the data folder (<c>Wren:Ops:DataFolder</c>), in the order they were watched.</summary>
 public sealed class RepoStore

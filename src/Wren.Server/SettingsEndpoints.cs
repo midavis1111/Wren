@@ -265,7 +265,7 @@ public static partial class SettingsEndpoints
     }
 
     // Answers the watched repos that used the account. With unwatch they stop being watched; without, a GitHub
-    // account's repos stay flagged "can't be read" and an AWS account's lose their AWS account.
+    // account's repos stay flagged "can't be read" and an AWS account's lose their AWS account and its pipelines.
     private static IResult remove(string id, bool? unwatch, AccountStore store, RepoStore repos)
     {
         var account = store.Find(id);
@@ -277,7 +277,7 @@ public static partial class SettingsEndpoints
         if (unwatch == true)
             repos.RemoveWhere(repo => broken.Contains(repo.FullName));
         else if (account.Aws is not null)
-            repos.UpdateAll(repo => repo.AwsAccountId == id ? repo with { AwsAccountId = null } : repo);
+            repos.UpdateAll(repo => repo.AwsAccountId == id ? repo.OnAwsAccount(null, chosen: false) : repo);
         else
             repos.UpdateAll(repo => repo.GitHubAccountId == id ? repo with { CantRead = true } : repo);
         return Results.Json(new { broken });
