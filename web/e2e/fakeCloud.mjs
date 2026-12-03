@@ -21,8 +21,15 @@ function github(request, response, url) {
   const headers = { 'github-authentication-token-expiration': '2030-01-01 00:00:00 UTC' };
   if (url.pathname === '/user') return send(response, 200, { login: 'e2e-user' }, 'application/json', headers);
   if (url.pathname === '/user/repos') {
-    const repos = REPOS.map((name) => ({ name, full_name: `e2e-org/${name}`, owner: { login: 'e2e-org' } }));
+    // Pushed an hour ago: older repos collapse behind "+ N more" on Pick repos.
+    const pushed = new Date(Date.now() - 3_600_000).toISOString();
+    const repos = REPOS.map((name) => ({ name, full_name: `e2e-org/${name}`, owner: { login: 'e2e-org' }, pushed_at: pushed }));
     return send(response, 200, repos, 'application/json', headers);
+  }
+  // Every repo has main and production (so a new one starts with two deploy branches) and one workflow.
+  if (url.pathname.endsWith('/branches')) return send(response, 200, [{ name: 'main' }, { name: 'production' }], 'application/json', headers);
+  if (url.pathname.endsWith('/actions/workflows')) {
+    return send(response, 200, { total_count: 1, workflows: [{ path: '.github/workflows/ci.yml', name: 'CI' }] }, 'application/json', headers);
   }
   if (url.pathname.endsWith('/actions/runs')) return send(response, 200, { total_count: 0, workflow_runs: [] }, 'application/json', headers);
   if (url.pathname.endsWith('/commits')) return send(response, 200, [], 'application/json', headers);

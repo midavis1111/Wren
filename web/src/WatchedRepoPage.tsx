@@ -20,6 +20,7 @@ import {
   signInCommand,
   type Account,
   type DeployBranch,
+  type FailingReason,
   type Settings,
   type WatchedRepo,
 } from './settingsModel';
@@ -62,6 +63,12 @@ interface RepoView {
   aws: Account | undefined;
   /** Saves a new list of deploy branch names, in order. */
   save: (names: string[]) => void;
+  /** The repo's AWS account, or none. */
+  setAws: (awsAccountId: string | null) => void;
+  /** Stops matching a folder on this PC to the repo. */
+  clearFolder: (path: string) => void;
+  /** Saves every pipeline left out of the repo, by name. */
+  setLeftOut: (names: string[]) => void;
 }
 
 // ---------- The notice at the top, by status ----------
@@ -69,6 +76,23 @@ interface RepoView {
 function RepoNotice({ view, onLookAgain, size = 'normal' }: { view: RepoView; onLookAgain: () => void; size?: 'normal' | 'large' }) {
   const { repo, settings, now, github, aws } = view;
   const status = repoStatus(repo, settings);
+
+  if (status === 'cantRead' && github && !isBroken(github)) {
+    return (
+      <Notice
+        tone="failed"
+        role="alert"
+        title={`${github.name} no longer lists this repo`}
+        actions={
+          <LinkButton href={accountHref(github.id)} kind="primary" size={size}>
+            Open the account
+          </LinkButton>
+        }
+      >
+        {repo.readAt ? `Branches, pushes and workflows below are from ${formatDay(repo.readAt, now)}, the last time Wren could read them.` : 'Wren has not been able to read it.'}
+      </Notice>
+    );
+  }
 
   if (status === 'cantRead' && github) {
     const since = brokenSince(github)!;
@@ -153,8 +177,46 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+function ClearFolder({ path, clear }: { path: string; clear: (path: string) => void }) {
+  return (
+    <button type="button" className="repo-link-button" aria-label={`Clear ${path}`} onClick={() => clear(path)}>
+      Clear
+    </button>
+  );
+}
+
+function ChangeAws({ view }: { view: RepoView }) {
+  const { repo, settings, setAws } = view;
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <button type="button" className="repo-link-button" onClick={() => setOpen(true)}>
+        Change AWS account
+      </button>
+    );
+  }
+  return (
+    <select
+      className="repo-select"
+      aria-label="AWS account"
+      value={repo.awsAccountId ?? ''}
+      onChange={(event) => {
+        setAws(event.target.value || null);
+        setOpen(false);
+      }}
+    >
+      <option value="">None</option>
+      {awsAccounts(settings).map((account) => (
+        <option key={account.id} value={account.id}>
+          {account.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function RepoFacts({ view }: { view: RepoView }) {
-  const { repo, settings, github, aws } = view;
+  const { repo, settings, github, aws, clearFolder } = view;
   const pipelines = pipelineCount(repo);
   const roots = settings.onThisPc.roots;
   return (
@@ -166,12 +228,21 @@ function RepoFacts({ view }: { view: RepoView }) {
       <Fact label="AWS">
         <span className="repo-fact-main">{aws?.name ?? 'None'}</span>
         <span className="repo-fact-sub">{aws ? `${plural(pipelines, 'pipeline')} on this repo` : noPipelineIn(awsAccounts(settings))}</span>
+        {awsAccounts(settings).length > 0 && <ChangeAws view={view} />}
       </Fact>
       <Fact label="On this PC">
         {repo.folder ? (
           <>
             <span className="repo-fact-main">{repo.folder.path}</span>
             <span className="repo-fact-sub">Found by Wren · on branch {repo.folder.branch}</span>
+            <ClearFolder path={repo.folder.path} clear={clearFolder} />
+            {(repo.worktrees ?? []).map((tree) => (
+              <span key={tree.path} className="repo-worktree">
+                <span className="repo-fact-main">{tree.path}</span>
+                <span className="repo-fact-sub">Worktree · on branch {tree.branch}</span>
+                <ClearFolder path={tree.path} clear={clearFolder} />
+              </span>
+            ))}
           </>
         ) : (
           <>
@@ -379,7 +450,7 @@ function EmptyBox({ title, children }: { title: string; children: ReactNode }) {
 
 /** set-repo-A-no-ci: when no AWS account has a pipeline for this repo, say where Wren looked. */
 function NoPipelines({ view, idPrefix = '' }: { view: RepoView; idPrefix?: string }) {
-  if (pipelineCount(view.repo) > 0) return null;
+  if (pipelineCount(view.repo) > 0 || foundPipelines(view.repo).length > 0) return null;
   const accounts = awsAccounts(view.settings);
   return (
     <section className="repo-workflows" aria-labelledby={`${idPrefix}repo-pipelines`}>
@@ -391,6 +462,56 @@ function NoPipelines({ view, idPrefix = '' }: { view: RepoView; idPrefix?: strin
           ? `Checked ${joinAnd(accounts.map((account) => account.name))}. That’s fine for a repo that runs only on this PC; Ops leaves out its Pipeline section.`
           : 'No AWS account is connected, so Wren had nowhere to look. Ops leaves out its Pipeline section.'}
       </EmptyBox>
+    </section>
+  );
+}
+
+const foundPipelines = (repo: WatchedRepo) => repo.pipelines ?? [];
+
+const CHECK_FAILED_WORDS: Record<FailingReason, string> = {
+  signedOut: 'signed out',
+  unreachable: 'not answering',
+  accessDenied: 'access denied',
+  badToken: 'token not accepted',
+  profileNotFound: 'profile not found',
+};
+
+/** The pipelines the last check found, each of which can be left out (it then binds to no deploy branch). */
+function Pipelines({ view, idPrefix = '' }: { view: RepoView; idPrefix?: string }) {
+  const { repo, now, setLeftOut } = view;
+  const found = foundPipelines(repo);
+  if (found.length === 0) return null;
+  const leftOut = found.filter((pipeline) => pipeline.leftOut).map((pipeline) => pipeline.name);
+  const failed = repo.pipelineCheckFailed;
+  return (
+    <section className="repo-workflows" aria-labelledby={`${idPrefix}repo-pipelines`}>
+      <h2 id={`${idPrefix}repo-pipelines`} className="repo-eyebrow">
+        Pipelines
+      </h2>
+      <p className="repo-row-sub">
+        {repo.pipelinesCheckedAt ? `Checked ${ageOf(repo.pipelinesCheckedAt, now)} ago` : 'Not checked yet'}
+        {failed &&
+          ` · The last check failed ${ageOf(failed.at, now)} ago: ${CHECK_FAILED_WORDS[failed.reason]}${failed.action ? ` on ${failed.action}` : ''}. These are from the last check that passed.`}
+      </p>
+      <ul className="repo-workflow-list">
+        {found.map((pipeline) => (
+          <li key={pipeline.name} data-left-out={pipeline.leftOut || undefined}>
+            <span className="repo-workflow-file">{pipeline.name}</span>
+            <span className="repo-row-sub">
+              {`Builds ${pipeline.branch} · ${plural(pipeline.stages, 'stage')}${pipeline.approval ? ', one waits for your approval' : ''}`}
+            </span>
+            {pipeline.leftOut && <StatusPill tone="neutral">Left out</StatusPill>}
+            <button
+              type="button"
+              className="repo-link-button"
+              aria-label={`${pipeline.leftOut ? 'Include' : 'Leave out'} ${pipeline.name}`}
+              onClick={() => setLeftOut(pipeline.leftOut ? leftOut.filter((name) => name !== pipeline.name) : [...leftOut, pipeline.name])}
+            >
+              {pipeline.leftOut ? 'Include' : 'Leave out'}
+            </button>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -446,6 +567,9 @@ function useRepoActions(repo: WatchedRepo) {
     busy,
     error,
     save: (names: string[]) => void run(() => settingsApi.setBranches(repo.fullName, names), 'Wren couldn’t save the branches. Try again.'),
+    setAws: (awsAccountId: string | null) => void run(() => settingsApi.setRepoAws(repo.fullName, awsAccountId), 'Wren couldn’t change the AWS account. Try again.'),
+    clearFolder: (path: string) => void run(() => settingsApi.clearFolder(repo.fullName, path), 'Wren couldn’t clear that folder. Try again.'),
+    setLeftOut: (names: string[]) => void run(() => settingsApi.setLeftOut(repo.fullName, names), 'Wren couldn’t save the pipelines left out. Try again.'),
     check: async () => {
       setBusy('check');
       await run(() => settingsApi.checkRepo(repo.fullName), 'Wren couldn’t check this repo. Try again.');
@@ -473,6 +597,9 @@ export function WatchedRepoPage({ settings, now, layout, repo }: SettingsPagePro
     github: findAccount(settings, repo.githubAccountId),
     aws: findAccount(settings, repo.awsAccountId),
     save: actions.save,
+    setAws: actions.setAws,
+    clearFolder: actions.clearFolder,
+    setLeftOut: actions.setLeftOut,
   };
   return layout === 'strip' ? <StripRepo view={view} actions={actions} /> : <NormalRepo view={view} actions={actions} />;
 }
@@ -506,8 +633,9 @@ function NormalRepo({ view, actions }: { view: RepoView; actions: Actions }) {
       <hr className="repo-rule" />
       <PathOfWork repo={repo} />
       <DeployBranches view={view} />
-      <div className="repo-bottom" data-two={pipelineCount(repo) === 0 || undefined}>
+      <div className="repo-bottom" data-two={pipelineCount(repo) === 0 || foundPipelines(repo).length > 0 || undefined}>
         <NoPipelines view={view} />
+        <Pipelines view={view} />
         <Workflows repo={repo} />
       </div>
     </SettingsFrame>
@@ -600,6 +728,7 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
       </div>
       {repo.deployBranches.length === 0 && <p className="repo-empty">No deploy branches. Add one, such as production.</p>}
       <NoPipelines view={view} idPrefix="strip-" />
+      <Pipelines view={view} idPrefix="strip-" />
       {/* Item 31: the same small label head as Pipelines above it. */}
       <section className="repo-workflows" aria-labelledby="strip-repo-workflows">
         <h2 id="strip-repo-workflows" className="repo-eyebrow">
