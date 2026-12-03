@@ -47,6 +47,10 @@ public static class WrenApp
         builder.Services.AddSingleton<AccountStore>();
         builder.Services.AddSingleton<RepoStore>();
         builder.Services.AddSingleton<RepoReader>();
+        // Where watched repos are on this PC: looked for under these roots as Wren starts.
+        builder.Services.TryAddSingleton(FolderOptions.From(builder.Configuration));
+        builder.Services.AddSingleton<FolderDiscovery>();
+        builder.Services.AddHostedService<FolderScanner>();
         builder.Services.AddSingleton<GitHubClients>();
         builder.Services.AddSingleton<GitHubCheck>();
         builder.Services.AddSingleton<IGitHubCredentials, GitHubCredentials>();

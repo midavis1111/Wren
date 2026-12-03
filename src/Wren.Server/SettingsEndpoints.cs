@@ -86,6 +86,7 @@ public static partial class SettingsEndpoints
         settings.MapPost("/check", checkEverythingAsync);
         settings.MapDelete("/accounts/{id}", remove);
         mapWatched(settings);
+        mapFolders(settings);
     }
 
     /// <summary>The body of an add: a name (empty to name it from the check) and the token.</summary>
@@ -116,7 +117,7 @@ public static partial class SettingsEndpoints
     [System.Text.RegularExpressions.GeneratedRegex("^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$")]
     private static partial System.Text.RegularExpressions.Regex regionShape();
 
-    private static IResult getSettings(AccountStore store, RepoStore repos, TimeProvider clock)
+    private static IResult getSettings(AccountStore store, RepoStore repos, FolderOptions folders, TimeProvider clock)
     {
         var now = clock.GetUtcNow();
         var accounts = store.All();
@@ -126,7 +127,7 @@ public static partial class SettingsEndpoints
             checkedAt = accounts.Count == 0 ? (DateTimeOffset?)null : accounts.Max(account => account.CheckedAt),
             accounts = accounts.Select(account => view(account, now)).ToArray(),
             watched = repos.All().Select(repo => view(repo, accountIds)).ToArray(),
-            onThisPc = new { sessions = new { hookInstalledAt = (DateTimeOffset?)null }, roots = Array.Empty<string>() },
+            onThisPc = new { sessions = new { hookInstalledAt = (DateTimeOffset?)null }, roots = folders.Roots },
             candidateCount = accounts.Sum(account => account.GitHub?.RepoCount ?? 0),
         });
     }

@@ -27,6 +27,7 @@ import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type
  *   DELETE /api/settings/watched/{fullName}               → stop watching
  *   POST   /api/settings/watched/{fullName}/check         → check it now
  *   POST   /api/settings/folders/look-again               → look for repos on this PC again
+ *   POST   /api/settings/watched/{fullName}/folders/clear {path}  → stop matching a folder to the repo (it stays cleared)
  *
  * Checks run on the server, so closing the dialog doesn't stop one: Settings shows the result when it lands.
  * A new account's name may be empty: the server then names it from what the check found (nameFromCheck).
@@ -92,6 +93,7 @@ export const settingsApi = {
   stopWatching: (fullName: string) => change<void>('DELETE', repoPath(fullName)),
   checkRepo: (fullName: string) => change<void>('POST', `${repoPath(fullName)}/check`),
   lookAgain: () => change<void>('POST', '/folders/look-again'),
+  clearFolder: (fullName: string, path: string) => change<void>('POST', `${repoPath(fullName)}/folders/clear`, { path }),
 };
 
 /** How often a running check is asked again. */
