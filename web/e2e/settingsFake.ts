@@ -249,6 +249,12 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         );
         return done();
       }
+      if (method === 'PUT' && third === 'left-out') {
+        const names = (body as { pipelines: string[] }).pipelines;
+        repo.pipelines = (repo.pipelines ?? []).map((pipeline) => ({ ...pipeline, leftOut: names.includes(pipeline.name) }));
+        for (const branch of repo.deployBranches) if (branch.pipeline && names.includes(branch.pipeline.name)) branch.pipeline = null;
+        return done();
+      }
       if (method === 'PUT' && third === 'aws') {
         repo.awsAccountId = (body as { awsAccountId: string | null }).awsAccountId;
         return done();

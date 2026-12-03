@@ -86,6 +86,7 @@ public static partial class SettingsEndpoints
         settings.MapPost("/check", checkEverythingAsync);
         settings.MapDelete("/accounts/{id}", remove);
         mapWatched(settings);
+        mapRepoChecks(settings);
         mapFolders(settings);
     }
 

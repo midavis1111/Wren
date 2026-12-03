@@ -36,6 +36,9 @@ public sealed class RunningServer : IAsyncLifetime
     /// <summary>Wren's own origin, as a browser on one of its pages would send it.</summary>
     public string Origin => $"http://localhost:{Port}";
 
+    /// <summary>The host's services, for a test that waits on a background check.</summary>
+    public IServiceProvider Services => _app!.Services;
+
     /// <summary>The addresses Kestrel reports it is listening on.</summary>
     public IReadOnlyCollection<string> Urls => _app?.Urls.ToArray() ?? [];
 

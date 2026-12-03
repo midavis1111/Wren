@@ -71,7 +71,25 @@ public interface IAwsReader
 
     /// <summary>CodePipeline ListPipelines, every page: how many pipelines the region has.</summary>
     Task<int> CountPipelinesAsync(CancellationToken cancellationToken);
+
+    /// <summary>CodePipeline ListPipelines, every page: every pipeline's name.</summary>
+    Task<IReadOnlyList<string>> ListPipelineNamesAsync(CancellationToken cancellationToken);
+
+    /// <summary>CodePipeline GetPipeline: one pipeline's stages and where its source actions read from.</summary>
+    Task<AwsPipeline> GetPipelineAsync(string name, CancellationToken cancellationToken);
 }
+
+/// <summary>A pipeline as GetPipeline describes it.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Stages">How many stages it has.</param>
+/// <param name="Approval">One of its stages waits for a manual approval.</param>
+/// <param name="Sources">Where its source actions read from.</param>
+public sealed record AwsPipeline(string Name, int Stages, bool Approval, IReadOnlyList<AwsPipelineSource> Sources);
+
+/// <summary>A pipeline source action's repo and branch.</summary>
+/// <param name="Repo">owner/name.</param>
+/// <param name="Branch">The branch it builds.</param>
+public sealed record AwsPipelineSource(string Repo, string Branch);
 
 /// <summary>
 /// How Wren signs in to AWS: the one swappable piece. Today it is named profiles on this PC, through the AWS SDK's
@@ -146,26 +164,64 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
 
     /// <inheritdoc />
     public Task<int> CountPipelinesAsync(CancellationToken cancellationToken) =>
-        readAsync("codepipeline:ListPipelines", async () =>
+        readAsync("codepipeline:ListPipelines", async () => (await listPipelineNamesAsync(cancellationToken)).Count, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<string>> ListPipelineNamesAsync(CancellationToken cancellationToken) =>
+        readAsync("codepipeline:ListPipelines", () => listPipelineNamesAsync(cancellationToken), cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AwsPipeline> GetPipelineAsync(string name, CancellationToken cancellationToken) =>
+        readAsync("codepipeline:GetPipeline", async () =>
         {
-            var config = new AmazonCodePipelineConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 };
-            if (serviceUrl is not null)
-            {
-                config.ServiceURL = serviceUrl.ToString();
-                config.AuthenticationRegion = region.SystemName;
-            }
-            using var pipelines = new AmazonCodePipelineClient(credentials, config);
-            var count = 0;
-            string? next = null;
-            do
-            {
-                var page = await pipelines.ListPipelinesAsync(new ListPipelinesRequest { NextToken = next }, cancellationToken);
-                count += page.Pipelines?.Count ?? 0;
-                next = page.NextToken;
-            }
-            while (!string.IsNullOrEmpty(next));
-            return count;
+            using var pipelines = codePipeline();
+            var answer = await pipelines.GetPipelineAsync(new GetPipelineRequest { Name = name }, cancellationToken);
+            var stages = answer.Pipeline?.Stages ?? [];
+            var actions = stages.SelectMany(stage => stage.Actions ?? []).ToList();
+            var sources = actions
+                .Where(action => action.ActionTypeId?.Category == ActionCategory.Source)
+                .Select(action => source(action.Configuration ?? []))
+                .OfType<AwsPipelineSource>()
+                .ToList();
+            var approval = actions.Any(action => action.ActionTypeId?.Category == ActionCategory.Approval);
+            return new AwsPipeline(name, stages.Count, approval, sources);
         }, cancellationToken);
+
+    // A CodeStar connection names the repo as FullRepositoryId and BranchName; the old GitHub (v1) action as Owner, Repo and Branch.
+    private static AwsPipelineSource? source(Dictionary<string, string> configuration)
+    {
+        if (configuration.TryGetValue("FullRepositoryId", out var repo) && configuration.TryGetValue("BranchName", out var branch))
+            return new AwsPipelineSource(repo, branch);
+        if (configuration.TryGetValue("Owner", out var owner) && configuration.TryGetValue("Repo", out var name) && configuration.TryGetValue("Branch", out var oldBranch))
+            return new AwsPipelineSource($"{owner}/{name}", oldBranch);
+        return null;
+    }
+
+    private async Task<IReadOnlyList<string>> listPipelineNamesAsync(CancellationToken cancellationToken)
+    {
+        using var pipelines = codePipeline();
+        var names = new List<string>();
+        string? next = null;
+        do
+        {
+            var page = await pipelines.ListPipelinesAsync(new ListPipelinesRequest { NextToken = next }, cancellationToken);
+            names.AddRange((page.Pipelines ?? []).Select(pipeline => pipeline.Name));
+            next = page.NextToken;
+        }
+        while (!string.IsNullOrEmpty(next));
+        return names;
+    }
+
+    private AmazonCodePipelineClient codePipeline()
+    {
+        var config = new AmazonCodePipelineConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 };
+        if (serviceUrl is not null)
+        {
+            config.ServiceURL = serviceUrl.ToString();
+            config.AuthenticationRegion = region.SystemName;
+        }
+        return new AmazonCodePipelineClient(credentials, config);
+    }
 
     /// <summary>What a failed AWS call means to Settings. Read, not run against real AWS: the tests fake the reader.</summary>
     public static AwsReadException Name(Exception exception, string action)

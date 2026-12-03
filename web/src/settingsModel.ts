@@ -75,6 +75,21 @@ export interface DeployBranch {
   pipeline: PipelineInfo | null;
 }
 
+/** A pipeline the check found for a watched repo. */
+export interface FoundPipeline extends PipelineInfo {
+  /** The branch its source action builds. */
+  branch: string;
+  /** Mike left it out: it binds to no deploy branch, and stays out across checks. */
+  leftOut: boolean;
+}
+
+export interface PipelineCheckFailure {
+  reason: FailingReason;
+  /** The AWS action that failed, "codepipeline:GetPipeline"; null when none was reached. */
+  action: string | null;
+  at: string;
+}
+
 export interface Workflow {
   file: string;
   name: string;
@@ -94,7 +109,14 @@ export interface WatchedRepo {
   /** In order: work moves left to right. */
   deployBranches: DeployBranch[];
   workflows: Workflow[];
+  /** Its workflows were listed and there are none ("no CI"); false until they have been listed. */
+  noCi?: boolean;
+  /** When the last pipeline check that passed ran. */
   pipelinesCheckedAt: string | null;
+  /** Every pipeline whose source is this repo, left out ones included; each binds to the deploy branch it builds. */
+  pipelines?: FoundPipeline[];
+  /** The last pipeline check failed: the pipelines above are from the last one that passed. Null when it passed. */
+  pipelineCheckFailed?: PipelineCheckFailure | null;
   /** Its GitHub account no longer lists it (or is gone): flagged "can't be read", not dropped. */
   cantRead?: boolean;
   /** Where it is on this PC; null when Wren didn't find it. */

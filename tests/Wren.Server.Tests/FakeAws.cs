@@ -10,6 +10,14 @@ namespace Wren.Server.Tests;
 /// <param name="Unreachable">AWS doesn't answer at all.</param>
 public sealed record FakeAwsAccount(string Account, string Arn, int Pipelines, string? DeniedAction = null, bool Unreachable = false);
 
+/// <summary>A pipeline in a fake AWS account, sourcing one repo and branch.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Repo">The repo its source action reads, owner/name.</param>
+/// <param name="Branch">The branch it builds.</param>
+/// <param name="Stages">How many stages it has.</param>
+/// <param name="Approval">One stage waits for approval.</param>
+public sealed record FakePipeline(string Name, string Repo, string Branch, int Stages = 3, bool Approval = false);
+
 /// <summary>
 /// AWS faked behind the credentials piece. Profiles are read for real, by Wren's own
 /// <see cref="ProfileAwsCredentials"/> from the test's AWS files, so a profile that isn't there is not found; only
@@ -21,6 +29,9 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
 
     /// <summary>How AWS answers each profile; a profile not here answers as unreachable.</summary>
     public ConcurrentDictionary<string, FakeAwsAccount> Accounts { get; } = new();
+
+    /// <summary>The pipelines each profile's account has, for ListPipelines and GetPipeline; none for a profile not here.</summary>
+    public ConcurrentDictionary<string, FakePipeline[]> Pipelines { get; } = new();
 
     /// <summary>Every call made to AWS: "profile region action".</summary>
     public ConcurrentQueue<string> Calls { get; } = new();
@@ -42,6 +53,21 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
 
         public Task<int> CountPipelinesAsync(CancellationToken cancellationToken) =>
             Task.FromResult(answer("codepipeline:ListPipelines").Pipelines);
+
+        public Task<IReadOnlyList<string>> ListPipelineNamesAsync(CancellationToken cancellationToken)
+        {
+            answer("codepipeline:ListPipelines");
+            return Task.FromResult<IReadOnlyList<string>>([.. definitions().Select(pipeline => pipeline.Name)]);
+        }
+
+        public Task<AwsPipeline> GetPipelineAsync(string name, CancellationToken cancellationToken)
+        {
+            answer("codepipeline:GetPipeline");
+            var pipeline = definitions().Single(candidate => candidate.Name == name);
+            return Task.FromResult(new AwsPipeline(pipeline.Name, pipeline.Stages, pipeline.Approval, [new AwsPipelineSource(pipeline.Repo, pipeline.Branch)]));
+        }
+
+        private IReadOnlyList<FakePipeline> definitions() => aws.Pipelines.TryGetValue(profile, out var found) ? found : [];
 
         private FakeAwsAccount answer(string action)
         {
