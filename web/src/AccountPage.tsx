@@ -46,7 +46,7 @@ import './settings-accounts.css';
  * what to do about it, the facts Wren holds (never the token), and what it feeds. Replace and Remove open dialogs.
  */
 
-const REASON_BADGES = { signedOut: 'Sign-in ended', unreachable: 'Not answering', accessDenied: 'Access denied', badToken: 'Token not accepted' };
+const REASON_BADGES = { signedOut: 'Sign-in ended', unreachable: 'Not answering', accessDenied: 'Access denied', badToken: 'Token not accepted', profileNotFound: 'Profile not found' };
 
 /** The badge by the name. A broken account is a tinted red pill, an expiring token a solid amber one. */
 function Badge({ account, state, now }: { account: Account; state: AccountState; now: Date }) {

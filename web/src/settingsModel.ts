@@ -11,7 +11,7 @@ export type Provider = 'github' | 'aws';
 export const PROVIDER_NAMES: Record<Provider, string> = { github: 'GitHub', aws: 'AWS' };
 
 /** Why a failing account fails. */
-export type FailingReason = 'signedOut' | 'unreachable' | 'accessDenied' | 'badToken';
+export type FailingReason = 'signedOut' | 'unreachable' | 'accessDenied' | 'badToken' | 'profileNotFound';
 
 export type Health =
   | { state: 'ok' }
@@ -153,6 +153,8 @@ export type GitHubFailure =
 
 export type AwsFailure =
   | { kind: 'noProfiles' }
+  /** The chosen profile isn't in the AWS config on this PC (#23). */
+  | { kind: 'profileNotFound'; profile: string }
   | { kind: 'signedOut'; profile: string; since: string }
   | { kind: 'accessDenied'; action: string }
   | { kind: 'noPipelines'; region: string; other?: { region: string; count: number } }
@@ -373,7 +375,7 @@ export function brokenWord(account: Account): string {
   const health = account.health;
   if (health.state === 'expired') return account.provider === 'aws' ? 'signed out' : 'expired';
   if (health.state !== 'failing') return 'fine';
-  return { signedOut: 'signed out', unreachable: 'not answering', accessDenied: 'access denied', badToken: 'token not accepted' }[health.reason];
+  return { signedOut: 'signed out', unreachable: 'not answering', accessDenied: 'access denied', badToken: 'token not accepted', profileNotFound: 'profile not found' }[health.reason];
 }
 
 /** The command that signs an AWS profile in again. */

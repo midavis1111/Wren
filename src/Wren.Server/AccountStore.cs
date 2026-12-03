@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace Wren.Server;
 
 /// <summary>Why an account's last check failed, and since when it has been failing that way.</summary>
-/// <param name="Kind">badToken, expired, unreachable or accessDenied.</param>
+/// <param name="Kind">badToken, expired, unreachable or accessDenied; for AWS also profileNotFound or signedOut.</param>
 /// <param name="Since">The first failed check of this kind in a row.</param>
 public sealed record AccountFailure(string Kind, DateTimeOffset Since);
 
@@ -20,16 +20,29 @@ public sealed record AccountFailure(string Kind, DateTimeOffset Since);
 public sealed record StoredGitHub(
     string Login, string Owner, string TokenLast4, string ProtectedToken, IReadOnlyList<string> Permissions, DateTimeOffset? ExpiresAt, int RepoCount);
 
-/// <summary>One account as saved in <c>accounts.json</c>. AWS accounts (#23) add their own half beside GitHub's.</summary>
+/// <summary>
+/// An AWS account's saved half: the profile and region it signs in with, and what its last good check found. No
+/// keys: those stay in the AWS CLI's own files.
+/// </summary>
+/// <param name="Profile">The profile's name in the AWS config.</param>
+/// <param name="Region">The region it reads.</param>
+/// <param name="ProfileKind">sso or keys.</param>
+/// <param name="AccountNumber">The twelve-digit account it signs in to.</param>
+/// <param name="SignedInAs">The user or role it signs in as.</param>
+/// <param name="PipelineCount">How many pipelines the region has.</param>
+public sealed record StoredAws(string Profile, string Region, string ProfileKind, string AccountNumber, string SignedInAs, int PipelineCount);
+
+/// <summary>One account as saved in <c>accounts.json</c>: a GitHub half or an AWS half.</summary>
 /// <param name="Id">Wren's id for it, used in every address.</param>
-/// <param name="Provider">github.</param>
+/// <param name="Provider">github or aws.</param>
 /// <param name="Name">What Settings calls it.</param>
 /// <param name="CheckedAt">The last check, passed or not.</param>
 /// <param name="LastGoodAt">The last check that passed.</param>
 /// <param name="Failure">Why the last check failed; null when it passed.</param>
 /// <param name="GitHub">The GitHub half, for a GitHub account.</param>
+/// <param name="Aws">The AWS half, for an AWS account.</param>
 public sealed record StoredAccount(
-    string Id, string Provider, string Name, DateTimeOffset CheckedAt, DateTimeOffset? LastGoodAt, AccountFailure? Failure, StoredGitHub? GitHub);
+    string Id, string Provider, string Name, DateTimeOffset CheckedAt, DateTimeOffset? LastGoodAt, AccountFailure? Failure, StoredGitHub? GitHub, StoredAws? Aws = null);
 
 /// <summary>
 /// Saves accounts to <c>accounts.json</c> in the data folder (<c>Wren:Ops:DataFolder</c>), outside every repo. Tokens

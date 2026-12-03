@@ -12,16 +12,23 @@ namespace Wren.Server;
 public sealed record GitHubFound(string Login, string Owner, int RepoCount, IReadOnlyList<string> Permissions, DateTimeOffset? ExpiresAt);
 
 /// <summary>
-/// Why a check failed, as the Settings pages name it: badToken, expired (with <see cref="EndedAt"/>),
-/// missingPermissions (with <see cref="Missing"/>) or unreachable.
+/// Why a check failed, as the Settings pages name it. GitHub: badToken, expired (with <see cref="EndedAt"/>),
+/// missingPermissions (with <see cref="Missing"/>) or unreachable. AWS: profileNotFound (with <see cref="Profile"/>),
+/// accessDenied (with <see cref="Action"/>), signedOut (with <see cref="Profile"/> and <see cref="Since"/>) or unreachable.
 /// </summary>
 /// <param name="Kind">The failure's name.</param>
 /// <param name="EndedAt">When an expired token ended.</param>
 /// <param name="Missing">The read permissions a token lacks.</param>
+/// <param name="Profile">The AWS profile that isn't on this PC, or whose sign-in ended.</param>
+/// <param name="Action">The AWS action that was refused, "codepipeline:ListPipelines".</param>
+/// <param name="Since">When an AWS sign-in was found ended.</param>
 public sealed record CheckFailure(
     string Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? EndedAt = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Missing = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Missing = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Profile = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Action = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? Since = null);
 
 /// <summary>How a GitHub check ended: <see cref="Found"/> or <see cref="Failure"/>, never both.</summary>
 /// <param name="Found">What a passing check found.</param>
@@ -45,7 +52,7 @@ public sealed class GitHubCheck(GitHubClients clients, TimeProvider clock)
     /// </summary>
     public async Task<GitHubCheckResult> RunAsync(string token, DateTimeOffset? knownExpiry, Action<IReadOnlyList<CheckStep>> progress, CancellationToken cancellationToken)
     {
-        var steps = new Steps(progress, "Asking GitHub about the token", "Reading which repos it can see", "Checking it can read Actions and contents", "Checking when it expires");
+        var steps = new CheckSteps(progress,"Asking GitHub about the token", "Reading which repos it can see", "Checking it can read Actions and contents", "Checking when it expires");
         var client = clients.For(token);
         try
         {
@@ -102,32 +109,33 @@ public sealed class GitHubCheck(GitHubClients clients, TimeProvider clock)
     }
 
     private static GitHubCheckResult failed(CheckFailure failure) => new(null, failure);
+}
 
-    /// <summary>The check's steps: each is pending, then running, then done with what it found.</summary>
-    private sealed class Steps
+/// <summary>A check's steps, as the Add account dialog draws them: each is pending, then running, then done with what it found.</summary>
+public sealed class CheckSteps
+{
+    private readonly Action<IReadOnlyList<CheckStep>> _progress;
+    private readonly string[] _texts;
+
+    /// <summary>Starts the first step and reports them all.</summary>
+    public CheckSteps(Action<IReadOnlyList<CheckStep>> progress, params string[] texts)
     {
-        private readonly Action<IReadOnlyList<CheckStep>> _progress;
-        private readonly string[] _texts;
-
-        public Steps(Action<IReadOnlyList<CheckStep>> progress, params string[] texts)
-        {
-            _progress = progress;
-            _texts = texts;
-            report();
-        }
-
-        /// <summary>The step running now.</summary>
-        public int Current { get; private set; }
-
-        /// <summary>Ends the running step, saying what it found, and starts the next.</summary>
-        public void Done(string found)
-        {
-            _texts[Current] = found;
-            Current++;
-            report();
-        }
-
-        private void report() =>
-            _progress(_texts.Select((text, index) => new CheckStep(text, index < Current ? "done" : index == Current ? "running" : "pending")).ToList());
+        _progress = progress;
+        _texts = texts;
+        report();
     }
+
+    /// <summary>The step running now.</summary>
+    public int Current { get; private set; }
+
+    /// <summary>Ends the running step, saying what it found, and starts the next.</summary>
+    public void Done(string found)
+    {
+        _texts[Current] = found;
+        Current++;
+        report();
+    }
+
+    private void report() =>
+        _progress(_texts.Select((text, index) => new CheckStep(text, index < Current ? "done" : index == Current ? "running" : "pending")).ToList());
 }

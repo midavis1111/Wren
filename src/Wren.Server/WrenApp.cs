@@ -48,6 +48,10 @@ public static class WrenApp
         builder.Services.AddSingleton<GitHubClients>();
         builder.Services.AddSingleton<GitHubCheck>();
         builder.Services.AddSingleton<IGitHubCredentials, GitHubCredentials>();
+        // AWS signs in through one swappable piece: profiles on this PC today. TryAdd, so a test's fake wins.
+        builder.Services.TryAddSingleton(AwsOptions.From(builder.Configuration));
+        builder.Services.TryAddSingleton<IAwsCredentials, ProfileAwsCredentials>();
+        builder.Services.AddSingleton<AwsCheck>();
         builder.Services.AddSingleton<SettingsChecks>();
 
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.

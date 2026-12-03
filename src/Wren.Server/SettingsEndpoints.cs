@@ -34,11 +34,38 @@ public sealed record GitHubAccountView(
     public string Provider => "github";
 }
 
+/// <summary>An AWS account as Settings lists it: its profile and region, and what its last good check found. Never a key.</summary>
+/// <param name="Id">Wren's id for it.</param>
+/// <param name="Name">What Settings calls it.</param>
+/// <param name="Health">How it is now.</param>
+/// <param name="CheckedAt">The last check.</param>
+/// <param name="LastGoodAt">The last check that passed.</param>
+/// <param name="Profile">The profile it signs in with.</param>
+/// <param name="ProfileKind">sso or keys.</param>
+/// <param name="Region">The region it reads.</param>
+/// <param name="AccountNumber">The twelve-digit account.</param>
+/// <param name="SignedInAs">The user or role it signs in as.</param>
+/// <param name="PipelineCount">How many pipelines the region has.</param>
+public sealed record AwsAccountView(
+    string Id, string Name, Health Health, DateTimeOffset CheckedAt, DateTimeOffset? LastGoodAt,
+    string Profile, string ProfileKind, string Region, string AccountNumber, string SignedInAs, int PipelineCount)
+{
+    /// <summary>Always aws.</summary>
+    public string Provider => "aws";
+
+    /// <summary>Pipelines that build a watched repo: none until watched repos (#24, #26).</summary>
+    public int PipelinesOnWatched => 0;
+
+    /// <summary>When an SSO sign-in ends: not read yet, so null.</summary>
+    public DateTimeOffset? SignInEndsAt => null;
+}
+
 /// <summary>
-/// The Settings API under <c>/api/settings</c>, as <c>web/src/settingsApi.ts</c> calls it: GitHub accounts so far
-/// (#22). Every endpoint sits behind <see cref="SameOriginGuard"/>, reads included, and no answer carries a token.
+/// The Settings API under <c>/api/settings</c>, as <c>web/src/settingsApi.ts</c> calls it: GitHub accounts (#22) and
+/// AWS accounts (#23). Every endpoint sits behind <see cref="SameOriginGuard"/>, reads included, and no answer
+/// carries a token or an AWS key.
 /// </summary>
-public static class SettingsEndpoints
+public static partial class SettingsEndpoints
 {
     /// <summary>A GitHub token this close to its end is expiring soon (spec #20, changed from 14 after the Settings walk).</summary>
     public static readonly TimeSpan ExpiringSoonWithin = TimeSpan.FromDays(7);
@@ -48,8 +75,11 @@ public static class SettingsEndpoints
     {
         var settings = app.MapGroup("/api/settings");
         settings.MapGet("", getSettings);
+        settings.MapGet("/aws/profiles", (IAwsCredentials aws) => Results.Json(aws.Profiles()));
         settings.MapPost("/accounts/github", addGitHub);
+        settings.MapPost("/accounts/aws", addAws);
         settings.MapPut("/accounts/{id}/token", replaceToken);
+        settings.MapPut("/accounts/{id}/aws", changeAws);
         settings.MapGet("/checks/{checkId}", getCheck);
         settings.MapPut("/accounts/{id}", rename);
         settings.MapPost("/accounts/{id}/check", checkAccountAsync);
@@ -69,6 +99,21 @@ public static class SettingsEndpoints
     /// <summary>The body of a rename.</summary>
     /// <param name="Name">The new name.</param>
     public sealed record RenameRequest(string? Name);
+
+    /// <summary>The body of an AWS add: a name (empty to name it from the check), a profile and a region.</summary>
+    /// <param name="Name">What Settings calls it; empty for Wren to name it.</param>
+    /// <param name="Profile">A profile in the AWS config.</param>
+    /// <param name="Region">The region to read, "us-west-2".</param>
+    public sealed record AddAwsRequest(string? Name, string? Profile, string? Region);
+
+    /// <summary>The body of an AWS profile change.</summary>
+    /// <param name="Profile">A profile in the AWS config.</param>
+    /// <param name="Region">The region to read.</param>
+    public sealed record ChangeAwsRequest(string? Profile, string? Region);
+
+    // us-west-2, eu-central-1, us-gov-west-1, ap-southeast-5: and nothing that could reach past the region in a host name.
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$")]
+    private static partial System.Text.RegularExpressions.Regex regionShape();
 
     private static IResult getSettings(AccountStore store, TimeProvider clock)
     {
@@ -100,12 +145,67 @@ public static class SettingsEndpoints
 
             var now = clock.GetUtcNow();
             var account = new StoredAccount(
-                $"gh-{Guid.NewGuid():N}"[..15], "github", name.Length > 0 ? name : nameFromCheck(found, store.All()),
+                $"gh-{Guid.NewGuid():N}"[..15], "github", name.Length > 0 ? name : nameFromCheck($"GitHub · {found.Login}", found.Owner, store.All()),
                 now, now, null, stored(found, token, AccountStore.Protect(token)));
             store.Put(account);
             return new OkAnswer(view(account, now));
         });
         return Results.Accepted(value: new { checkId });
+    }
+
+    // Checked first; saved only if the check passes. The profile and region are saved, never a key.
+    private static IResult addAws(AddAwsRequest body, SettingsChecks checks, AwsCheck check, AccountStore store, TimeProvider clock)
+    {
+        if (awsTarget(body.Profile, body.Region) is not (string profile, string region))
+            return Results.BadRequest();
+        var name = body.Name?.Trim() ?? "";
+
+        var checkId = checks.Start(async (progress, cancellationToken) =>
+        {
+            var result = await check.RunAsync(profile, region, progress, cancellationToken);
+            if (result.Found is not { } found)
+                return new FailedAnswer(result.Failure!);
+
+            var now = clock.GetUtcNow();
+            var account = new StoredAccount(
+                $"aws-{Guid.NewGuid():N}"[..16], "aws", name.Length > 0 ? name : nameFromCheck($"AWS · {profile}", region, store.All()),
+                now, now, null, null, stored(profile, region, found));
+            store.Put(account);
+            return new OkAnswer(view(account, now));
+        });
+        return Results.Accepted(value: new { checkId });
+    }
+
+    // The new profile and region are checked first; a failed check leaves the old ones in place.
+    private static IResult changeAws(string id, ChangeAwsRequest body, SettingsChecks checks, AwsCheck check, AccountStore store, TimeProvider clock)
+    {
+        if (awsTarget(body.Profile, body.Region) is not (string profile, string region))
+            return Results.BadRequest();
+        if (store.Find(id)?.Aws is null)
+            return Results.NotFound();
+
+        var checkId = checks.Start(async (progress, cancellationToken) =>
+        {
+            var result = await check.RunAsync(profile, region, progress, cancellationToken);
+            if (result.Found is not { } found)
+                return new FailedAnswer(result.Failure!);
+
+            var now = clock.GetUtcNow();
+            if (!store.Update(id, current => current with { CheckedAt = now, LastGoodAt = now, Failure = null, Aws = stored(profile, region, found) }))
+                return new FailedAnswer(new CheckFailure("removed"));
+            return new OkAnswer(view(store.Find(id)!, now));
+        });
+        return Results.Accepted(value: new { checkId });
+    }
+
+    /// <summary>A trimmed profile and region, or null when either is missing or the region isn't a region's shape.</summary>
+    private static (string Profile, string Region)? awsTarget(string? profile, string? region)
+    {
+        var trimmedProfile = profile?.Trim();
+        var trimmedRegion = region?.Trim();
+        if (string.IsNullOrEmpty(trimmedProfile) || string.IsNullOrEmpty(trimmedRegion) || !regionShape().IsMatch(trimmedRegion))
+            return null;
+        return (trimmedProfile, trimmedRegion);
     }
 
     // The new token is checked first; a failed check leaves the old one in place.
@@ -143,18 +243,18 @@ public static class SettingsEndpoints
         return store.Update(id, current => current with { Name = name }) ? Results.NoContent() : Results.NotFound();
     }
 
-    private static async Task<IResult> checkAccountAsync(string id, AccountStore store, GitHubCheck check, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<IResult> checkAccountAsync(string id, AccountStore store, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken)
     {
         var account = store.Find(id);
-        if (account?.GitHub is null)
+        if (account?.GitHub is null && account?.Aws is null)
             return Results.NotFound();
-        await recheckAsync(account, store, check, clock, cancellationToken);
+        await recheckAsync(account, store, github, aws, clock, cancellationToken);
         return Results.NoContent();
     }
 
-    private static async Task<IResult> checkEverythingAsync(AccountStore store, GitHubCheck check, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<IResult> checkEverythingAsync(AccountStore store, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken)
     {
-        await Task.WhenAll(store.All().Where(account => account.GitHub is not null).Select(account => recheckAsync(account, store, check, clock, cancellationToken)));
+        await Task.WhenAll(store.All().Select(account => recheckAsync(account, store, github, aws, clock, cancellationToken)));
         return Results.NoContent();
     }
 
@@ -162,8 +262,36 @@ public static class SettingsEndpoints
     private static IResult remove(string id, AccountStore store) =>
         store.Remove(id) ? Results.NoContent() : Results.NotFound();
 
-    /// <summary>Checks a saved account again and records how it went: its health comes from this.</summary>
-    private static async Task recheckAsync(StoredAccount account, AccountStore store, GitHubCheck check, TimeProvider clock, CancellationToken cancellationToken)
+    /// <summary>Checks a saved account again, whichever kind it is, and records how it went: its health comes from this.</summary>
+    private static Task recheckAsync(StoredAccount account, AccountStore store, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken) =>
+        account.Aws is not null
+            ? recheckAwsAsync(account, store, aws, clock, cancellationToken)
+            : account.GitHub is not null
+                ? recheckGitHubAsync(account, store, github, clock, cancellationToken)
+                : Task.CompletedTask;
+
+    private static async Task recheckAwsAsync(StoredAccount account, AccountStore store, AwsCheck check, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var aws = account.Aws!;
+        var result = await check.RunAsync(aws.Profile, aws.Region, _ => { }, cancellationToken);
+
+        var now = clock.GetUtcNow();
+        store.Update(account.Id, current =>
+        {
+            // A profile or region changed while this check ran is newer than what was checked: keep it.
+            if (current.Aws is not { } saved || saved.Profile != aws.Profile || saved.Region != aws.Region)
+                return current;
+            if (result.Found is { } found)
+                return current with { CheckedAt = now, LastGoodAt = now, Failure = null, Aws = stored(aws.Profile, aws.Region, found) };
+            return failing(current, result.Failure!.Kind, now);
+        });
+    }
+
+    /// <summary>A failed check on a saved account: failing since the first failure of this kind in a row.</summary>
+    private static StoredAccount failing(StoredAccount current, string kind, DateTimeOffset now) =>
+        current with { CheckedAt = now, Failure = new AccountFailure(kind, current.Failure?.Kind == kind ? current.Failure.Since : now) };
+
+    private static async Task recheckGitHubAsync(StoredAccount account, AccountStore store, GitHubCheck check, TimeProvider clock, CancellationToken cancellationToken)
     {
         var github = account.GitHub!;
         GitHubCheckResult result;
@@ -188,29 +316,34 @@ public static class SettingsEndpoints
 
             var failure = result.Failure!;
             var kind = failure.Kind == "missingPermissions" ? "accessDenied" : failure.Kind;
-            // Failing since the first failure of this kind in a row.
-            var since = current.Failure?.Kind == kind ? current.Failure.Since : now;
             var expiresAt = failure.Kind == "expired" ? failure.EndedAt : current.GitHub?.ExpiresAt;
-            return current with { CheckedAt = now, Failure = new AccountFailure(kind, since), GitHub = current.GitHub! with { ExpiresAt = expiresAt } };
+            return failing(current, kind, now) with { GitHub = current.GitHub! with { ExpiresAt = expiresAt } };
         });
     }
 
     /// <summary>
     /// The name for an account added with Name left empty (as <c>nameFromCheck</c> in settingsModel.ts):
-    /// "GitHub · login", or with " in owner" after it when that is in use.
+    /// "GitHub · login" or "AWS · profile", with " in " and the owner or region after it when that is in use.
     /// </summary>
-    private static string nameFromCheck(GitHubFound found, IReadOnlyList<StoredAccount> accounts)
-    {
-        var name = $"GitHub · {found.Login}";
-        return accounts.Any(account => account.Name == name) ? $"{name} in {found.Owner}" : name;
-    }
+    private static string nameFromCheck(string name, string where, IReadOnlyList<StoredAccount> accounts) =>
+        accounts.Any(account => account.Name == name) ? $"{name} in {where}" : name;
+
+    private static StoredAws stored(string profile, string region, AwsFound found) =>
+        new(profile, region, found.ProfileKind, found.AccountNumber, found.SignedInAs, found.PipelineCount);
 
     // tokenOrLast4: the token, or a saved account's last four when re-checking it.
     private static StoredGitHub stored(GitHubFound found, string tokenOrLast4, string protectedToken) =>
         new(found.Login, found.Owner, tokenOrLast4[^Math.Min(4, tokenOrLast4.Length)..], protectedToken, found.Permissions, found.ExpiresAt, found.RepoCount);
 
-    private static GitHubAccountView view(StoredAccount account, DateTimeOffset now)
+    /// <summary>An account as Settings lists it: a <see cref="GitHubAccountView"/> or an <see cref="AwsAccountView"/>.</summary>
+    private static object view(StoredAccount account, DateTimeOffset now)
     {
+        if (account.Aws is { } aws)
+        {
+            return new AwsAccountView(
+                account.Id, account.Name, health(account, now), account.CheckedAt, account.LastGoodAt,
+                aws.Profile, aws.ProfileKind, aws.Region, aws.AccountNumber, aws.SignedInAs, aws.PipelineCount);
+        }
         var github = account.GitHub!;
         return new GitHubAccountView(
             account.Id, account.Name, health(account, now), account.CheckedAt, account.LastGoodAt,
