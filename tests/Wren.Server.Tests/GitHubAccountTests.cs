@@ -183,7 +183,7 @@ public sealed class GitHubAccountTests : SettingsTestKit
         GitHub.Tokens[Token] = new FakeToken("mdavis-lh", "laurenshope", 12, InNinetyDays);
         var id = (await AddGitHubAsync(Token)).GetProperty("account").GetProperty("id").GetString();
 
-        await ReadAsync("DELETE", $"/accounts/{id}?unwatch=false", expected: HttpStatusCode.NoContent);
+        await ReadAsync("DELETE", $"/accounts/{id}?unwatch=false");
 
         Assert.Empty(await AccountsAsync());
         Assert.DoesNotContain(id!, AccountsFile);

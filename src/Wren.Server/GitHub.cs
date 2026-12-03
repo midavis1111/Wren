@@ -36,7 +36,12 @@ public sealed class GitHubStatusException(HttpStatusCode status, string? message
 /// <summary>A repo a token can see.</summary>
 /// <param name="FullName">owner/name.</param>
 /// <param name="Owner">The owner's login.</param>
-public sealed record GitHubRepo(string FullName, string Owner);
+/// <param name="PushedAt">When it was last pushed to; null for none.</param>
+public sealed record GitHubRepo(string FullName, string Owner, DateTimeOffset? PushedAt = null)
+{
+    /// <summary>The repo's name without its owner.</summary>
+    public string Name => FullName[(FullName.IndexOf('/') + 1)..];
+}
 
 /// <summary>
 /// Reads GitHub's REST API with one token. Every call is a GET: Wren never writes to GitHub. Errors come back as
@@ -69,7 +74,7 @@ public sealed class GitHubClient(HttpClient http, string token)
         {
             using var response = await sendAsync(next, cancellationToken);
             var page = await response.Content.ReadFromJsonAsync<List<RepoAnswer>>(cancellationToken) ?? [];
-            repos.AddRange(page.Where(repo => repo.FullName is not null).Select(repo => new GitHubRepo(repo.FullName!, repo.Owner?.Login ?? "")));
+            repos.AddRange(page.Where(repo => repo.FullName is not null).Select(repo => new GitHubRepo(repo.FullName!, repo.Owner?.Login ?? "", repo.PushedAt)));
             next = nextPage(response);
         }
         return repos;
@@ -163,7 +168,7 @@ public sealed class GitHubClient(HttpClient http, string token)
 
     private sealed record OwnerAnswer(string? Login);
 
-    private sealed record RepoAnswer([property: JsonPropertyName("full_name")] string? FullName, OwnerAnswer? Owner);
+    private sealed record RepoAnswer([property: JsonPropertyName("full_name")] string? FullName, OwnerAnswer? Owner, [property: JsonPropertyName("pushed_at")] DateTimeOffset? PushedAt = null);
 
     private sealed record ErrorAnswer(string? Message);
 }

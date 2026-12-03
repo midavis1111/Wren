@@ -45,6 +45,8 @@ public static class WrenApp
             client.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
         });
         builder.Services.AddSingleton<AccountStore>();
+        builder.Services.AddSingleton<RepoStore>();
+        builder.Services.AddSingleton<RepoReader>();
         builder.Services.AddSingleton<GitHubClients>();
         builder.Services.AddSingleton<GitHubCheck>();
         builder.Services.AddSingleton<IGitHubCredentials, GitHubCredentials>();

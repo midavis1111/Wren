@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type CheckResult, type Settings } from './settingsModel';
 
 /**
- * The Settings API. The server has GET /api/settings, the GitHub account calls (#22) and the AWS account calls
- * (#23); the rest are tickets #24 to #26 and answer 404 until then. A 404 from GET /api/settings still means nothing is connected (day one). Tests
+ * The Settings API. The server has GET /api/settings, the GitHub account calls (#22), the AWS account calls
+ * (#23) and the watched-repo calls (#24: candidates, watched list, watched/{repo}, its aws and its check); the
+ * rest are tickets #25 and #26 (branches, look-again) and answer 404 until then. A 404 from GET /api/settings still means nothing is connected (day one). Tests
  * and the walk fake every call with Playwright's page.route (web/e2e/settingsFake.ts).
  *
  * The contract (shapes in settingsModel.ts; no answer ever carries a token):
@@ -18,10 +19,11 @@ import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type
  *   GET    /api/settings/checks/{checkId}                 → CheckResult (poll about every 500 ms)
  *   PUT    /api/settings/accounts/{id}     {name}         → rename
  *   POST   /api/settings/accounts/{id}/check              → check it now
- *   DELETE /api/settings/accounts/{id}?unwatch=true|false → remove (and stop watching its repos)
+ *   DELETE /api/settings/accounts/{id}?unwatch=true|false → { broken: fullName[] }: remove, naming the watched repos that used it (and stop watching them if unwatch)
  *   POST   /api/settings/check                            → Check everything
  *   PUT    /api/settings/watched           {repos: fullName[]}     → the watched list
  *   PUT    /api/settings/watched/{fullName}/branches {branches: string[]} → deploy branches, in order
+ *   PUT    /api/settings/watched/{fullName}/aws    {awsAccountId: string | null} → the repo's AWS account, or none
  *   DELETE /api/settings/watched/{fullName}               → stop watching
  *   POST   /api/settings/watched/{fullName}/check         → check it now
  *   POST   /api/settings/folders/look-again               → look for repos on this PC again
@@ -82,10 +84,11 @@ export const settingsApi = {
   check: (checkId: string) => call<CheckResult>('GET', `/checks/${encodeURIComponent(checkId)}`),
   rename: (id: string, name: string) => change<void>('PUT', accountPath(id), { name }),
   checkAccount: (id: string) => change<void>('POST', `${accountPath(id)}/check`),
-  removeAccount: (id: string, unwatch: boolean) => change<void>('DELETE', `${accountPath(id)}?unwatch=${unwatch}`),
+  removeAccount: (id: string, unwatch: boolean) => change<{ broken: string[] } | void>('DELETE', `${accountPath(id)}?unwatch=${unwatch}`),
   checkEverything: () => change<void>('POST', '/check'),
   setWatched: (repos: string[]) => change<void>('PUT', '/watched', { repos }),
   setBranches: (fullName: string, branches: string[]) => change<void>('PUT', `${repoPath(fullName)}/branches`, { branches }),
+  setRepoAws: (fullName: string, awsAccountId: string | null) => change<void>('PUT', `${repoPath(fullName)}/aws`, { awsAccountId }),
   stopWatching: (fullName: string) => change<void>('DELETE', repoPath(fullName)),
   checkRepo: (fullName: string) => change<void>('POST', `${repoPath(fullName)}/check`),
   lookAgain: () => change<void>('POST', '/folders/look-again'),

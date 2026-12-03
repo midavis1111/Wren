@@ -219,13 +219,16 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
       }
       if (method === 'DELETE' && !third) {
         const unwatch = url.searchParams.get('unwatch') === 'true';
+        const broken = state.watched
+          .filter((repo) => (account.provider === 'github' ? repo.githubAccountId : repo.awsAccountId) === account.id)
+          .map((repo) => repo.fullName);
         state.accounts = state.accounts.filter((candidate) => candidate.id !== account.id);
         if (account.provider === 'github' && unwatch) state.watched = state.watched.filter((repo) => repo.githubAccountId !== account.id);
         if (account.provider === 'aws') {
           if (unwatch) state.watched = state.watched.filter((repo) => repo.awsAccountId !== account.id);
           else for (const repo of state.watched) if (repo.awsAccountId === account.id) repo.awsAccountId = null;
         }
-        return done();
+        return json({ broken });
       }
     }
 
@@ -244,6 +247,10 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         repo.deployBranches = names.map(
           (name) => repo.deployBranches.find((branch) => branch.name === name) ?? { name, exists: true, lastPushAt: null, workflows: [], pipeline: null },
         );
+        return done();
+      }
+      if (method === 'PUT' && third === 'aws') {
+        repo.awsAccountId = (body as { awsAccountId: string | null }).awsAccountId;
         return done();
       }
       if (method === 'DELETE' && !third) {
