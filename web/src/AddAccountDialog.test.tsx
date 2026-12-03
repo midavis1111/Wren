@@ -211,6 +211,7 @@ test.each([
   [{ kind: 'accessDenied', action: 'codepipeline:ListPipelines' }, 'Not allowed to read pipelines', /AccessDenied on codepipeline:ListPipelines\. The role needs read access to CodePipeline\./, null],
   [{ kind: 'noPipelines', region: 'us-east-2', other: { region: 'us-east-1', count: 9 } }, 'No pipelines in us-east-2', /The profile works, but this region has none\. us-east-1 has 9\./, null],
   [{ kind: 'unreachable' }, 'Can’t reach AWS', /No answer from AWS in 10 sec\. Wren will try again\./, null],
+  [{ kind: 'profileNotFound', profile: 'wren-gone' }, 'No profile wren-gone on this PC', /It isn’t in ~\/\.aws\/config\. Add it with the AWS CLI, then check again\./, 'aws configure --profile wren-gone'],
 ] as const)('an AWS check that fails shows only %j', async (failure, title, words, command) => {
   await fail(failure as unknown as CheckFailure, 'aws');
   const box = screen.getByRole('alert');

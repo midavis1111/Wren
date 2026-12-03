@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { WatchedRepoPage, reorder } from './WatchedRepoPage';
+import { WatchedRepoPage, pipelinesInPathOrder, reorder } from './WatchedRepoPage';
 import { pageNav } from './PickRepos';
 import { NOW, busySettings } from './settingsFixtures';
 import type { Settings, WatchedRepo } from './settingsModel';
@@ -335,4 +335,60 @@ test('the strip carries the same notice for a broken account', () => {
   show(INVENTORY, { layout: 'strip' });
 
   expect(screen.getByRole('alert').textContent).toContain('GitHub · work expired 2 days ago');
+});
+
+test('item 10: pipelines list in path order, left-out ones in place, off-path ones last by name', () => {
+  const p = (name: string, branch: string, leftOut = false) => ({ name, branch, leftOut, stages: 3, approval: false });
+  const found = [p('app-staging', 'staging'), p('app-production', 'production', true), p('zeta-preview', 'preview'), p('app-master', 'master'), p('alpha-qa', 'qa')];
+  const names = pipelinesInPathOrder(found, ['master', 'staging', 'production']).map((pipeline) => pipeline.name);
+  expect(names).toEqual(['app-master', 'app-staging', 'app-production', 'alpha-qa', 'zeta-preview']);
+});
+
+test('Rename turns a branch name into a field: Enter saves it in its place, Escape leaves it as it was', async () => {
+  const calls = show(INVENTORY);
+  const rows = () => screen.getByRole('region', { name: 'Deploy branches, in order' }).querySelectorAll('li');
+
+  fireEvent.click(within(rows()[1] as HTMLElement).getByRole('button', { name: 'Rename staging' }));
+  const field = screen.getByLabelText('New name for staging') as HTMLInputElement;
+  expect(field.value).toBe('staging');
+  fireEvent.change(field, { target: { value: 'stage' } });
+  fireEvent.keyDown(field, { key: 'Escape' });
+  expect(screen.queryByLabelText('New name for staging')).toBeNull();
+  expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+
+  fireEvent.click(within(rows()[1] as HTMLElement).getByRole('button', { name: 'Rename staging' }));
+  fireEvent.change(screen.getByLabelText('New name for staging'), { target: { value: ' release ' } });
+  fireEvent.keyDown(screen.getByLabelText('New name for staging'), { key: 'Enter' });
+
+  await waitFor(() => expect(lastCall(calls, 'PUT').body).toEqual({ branches: ['master', 'release', 'production'] }));
+  expect(screen.queryByLabelText('New name for staging')).toBeNull();
+});
+
+test('Rename refuses a name already on the list, and an unchanged or empty name saves nothing', () => {
+  const calls = show(INVENTORY);
+  const row = screen.getByRole('region', { name: 'Deploy branches, in order' }).querySelectorAll('li')[2] as HTMLElement;
+
+  fireEvent.click(within(row).getByRole('button', { name: 'Rename production' }));
+  const field = screen.getByLabelText('New name for production');
+  fireEvent.change(field, { target: { value: 'master' } });
+  expect(screen.getByText('Already on the list')).toBeTruthy();
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(screen.getByLabelText('New name for production')).toBeTruthy();
+
+  fireEvent.change(field, { target: { value: '  ' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  fireEvent.click(within(row).getByRole('button', { name: 'Rename production' }));
+  fireEvent.keyDown(screen.getByLabelText('New name for production'), { key: 'Enter' });
+
+  expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0);
+});
+
+test('the strip renames a branch card the same way', async () => {
+  const calls = show(INVENTORY, { layout: 'strip' });
+
+  fireEvent.click(within(screen.getByRole('article', { name: 'master' })).getByRole('button', { name: 'Rename master' }));
+  fireEvent.change(screen.getByLabelText('New name for master'), { target: { value: 'main' } });
+  fireEvent.keyDown(screen.getByLabelText('New name for master'), { key: 'Enter' });
+
+  await waitFor(() => expect(lastCall(calls, 'PUT').body).toEqual({ branches: ['main', 'staging', 'production'] }));
 });

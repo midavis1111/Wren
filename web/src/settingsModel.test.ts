@@ -126,6 +126,11 @@ test('repo status: can’t be read beats not on this PC, which beats pipeline ca
   expect(repoStatus(repo(busy, 'midavis1111/Wren'), busy)).toBe('ok');
 });
 
+test('a repo its account no longer lists reads can’t be read, even with a healthy account', () => {
+  const flagged = { ...repo(busy, 'midavis1111/Wren'), cantRead: true };
+  expect(repoStatus(flagged, busy)).toBe('cantRead');
+});
+
 test('short repo names drop the owner, and run together as possessives', () => {
   expect(shortRepo('midavis1111/MorningWord')).toBe('MorningWord');
   expect(shortRepo('laurens-hope-site')).toBe('laurens-hope-site');

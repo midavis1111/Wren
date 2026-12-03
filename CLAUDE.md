@@ -13,6 +13,9 @@ that listens only on loopback, serving a React + TypeScript (Vite) front end fro
 - `hooks/ops_hook.py`: the Claude Code hook that reports sessions to Ops; `hooks/README.md` has the global
   settings entries that install it. Ops saves its board to `%LOCALAPPDATA%\Wren\ops-board.json`
   (`Wren:Ops:DataFolder`).
+- Settings (`/api/settings`, contract in `web/src/settingsApi.ts`) saves accounts to `accounts.json` in the same
+  folder, GitHub tokens DPAPI-encrypted to the Windows user. `Wren:GitHub:ApiUrl` points the GitHub client (tests
+  use a fake on loopback). Making the tokens: `docs/setup/github-tokens.md`.
 - `tests/Wren.Server.Tests/`: xUnit, starting the real host on Kestrel (and running the hook script with Python).
 - `web/src/**/*.test.tsx`: Vitest. `web/e2e/`: Playwright, run in installed Edge (`channel: 'msedge'`)
   against the backend serving the built front end on port 5199.

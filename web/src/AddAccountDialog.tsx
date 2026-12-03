@@ -549,6 +549,8 @@ function Failure({ provider, failure, now, showMissing = false, onToggleMissing,
   switch (aws.kind) {
     case 'noProfiles':
       return box('No AWS profiles on this PC', <>{text('Wren reads ~/.aws/config and found none. Set one up with the AWS CLI first.')}<Command>aws configure sso</Command></>);
+    case 'profileNotFound':
+      return box(`No profile ${aws.profile} on this PC`, <>{text('It isn’t in ~/.aws/config. Add it with the AWS CLI, then check again.')}<Command>{`aws configure --profile ${aws.profile}`}</Command></>);
     case 'signedOut':
       return box(`Sign-in ended for ${aws.profile}`, <>{text(`The SSO session ended ${ageOf(aws.since, now)} ago. Sign in, then check again.`)}<Command>{signInCommand(aws.profile)}</Command></>);
     case 'accessDenied':

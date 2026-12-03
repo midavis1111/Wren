@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type CheckResult, type Settings } from './settingsModel';
 
 /**
- * The Settings API, front end only this round: the server side is tickets #22 to #26. Until then the real
- * server answers 404 to GET /api/settings, which means nothing is connected (day one); tests and the walk fake
- * every call with Playwright's page.route (web/e2e/settingsFake.ts).
+ * The Settings API. The server has GET /api/settings, the GitHub account calls (#22), the AWS account calls
+ * (#23), the watched-repo calls (#24: candidates, watched list, watched/{repo}, its aws and its check) and its
+ * deploy branches and left-out pipelines (#26); look-again is ticket #25 and answers 404 until then. A 404 from GET /api/settings still means nothing is connected (day one). Tests
+ * and the walk fake every call with Playwright's page.route (web/e2e/settingsFake.ts).
  *
  * The contract (shapes in settingsModel.ts; no answer ever carries a token):
  *
@@ -18,13 +19,16 @@ import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type
  *   GET    /api/settings/checks/{checkId}                 → CheckResult (poll about every 500 ms)
  *   PUT    /api/settings/accounts/{id}     {name}         → rename
  *   POST   /api/settings/accounts/{id}/check              → check it now
- *   DELETE /api/settings/accounts/{id}?unwatch=true|false → remove (and stop watching its repos)
+ *   DELETE /api/settings/accounts/{id}?unwatch=true|false → { broken: fullName[] }: remove, naming the watched repos that used it (and stop watching them if unwatch)
  *   POST   /api/settings/check                            → Check everything
  *   PUT    /api/settings/watched           {repos: fullName[]}     → the watched list
- *   PUT    /api/settings/watched/{fullName}/branches {branches: string[]} → deploy branches, in order
+ *   PUT    /api/settings/watched/{fullName}/branches {branches: string[]} → deploy branches, in order (400 for a blank, repeated or unsafe name)
+ *   PUT    /api/settings/watched/{fullName}/left-out {pipelines: string[]} → every pipeline left out of the repo, by name; kept across checks
+ *   PUT    /api/settings/watched/{fullName}/aws    {awsAccountId: string | null} → the repo's AWS account, or none
  *   DELETE /api/settings/watched/{fullName}               → stop watching
  *   POST   /api/settings/watched/{fullName}/check         → check it now
  *   POST   /api/settings/folders/look-again               → look for repos on this PC again
+ *   POST   /api/settings/watched/{fullName}/folders/clear {path}  → stop matching a folder to the repo (it stays cleared)
  *
  * Checks run on the server, so closing the dialog doesn't stop one: Settings shows the result when it lands.
  * A new account's name may be empty: the server then names it from what the check found (nameFromCheck).
@@ -82,13 +86,16 @@ export const settingsApi = {
   check: (checkId: string) => call<CheckResult>('GET', `/checks/${encodeURIComponent(checkId)}`),
   rename: (id: string, name: string) => change<void>('PUT', accountPath(id), { name }),
   checkAccount: (id: string) => change<void>('POST', `${accountPath(id)}/check`),
-  removeAccount: (id: string, unwatch: boolean) => change<void>('DELETE', `${accountPath(id)}?unwatch=${unwatch}`),
+  removeAccount: (id: string, unwatch: boolean) => change<{ broken: string[] } | void>('DELETE', `${accountPath(id)}?unwatch=${unwatch}`),
   checkEverything: () => change<void>('POST', '/check'),
   setWatched: (repos: string[]) => change<void>('PUT', '/watched', { repos }),
   setBranches: (fullName: string, branches: string[]) => change<void>('PUT', `${repoPath(fullName)}/branches`, { branches }),
+  setLeftOut: (fullName: string, pipelines: string[]) => change<void>('PUT', `${repoPath(fullName)}/left-out`, { pipelines }),
+  setRepoAws: (fullName: string, awsAccountId: string | null) => change<void>('PUT', `${repoPath(fullName)}/aws`, { awsAccountId }),
   stopWatching: (fullName: string) => change<void>('DELETE', repoPath(fullName)),
   checkRepo: (fullName: string) => change<void>('POST', `${repoPath(fullName)}/check`),
   lookAgain: () => change<void>('POST', '/folders/look-again'),
+  clearFolder: (fullName: string, path: string) => change<void>('POST', `${repoPath(fullName)}/folders/clear`, { path }),
 };
 
 /** How often a running check is asked again. */

@@ -36,6 +36,9 @@ public sealed class RunningServer : IAsyncLifetime
     /// <summary>Wren's own origin, as a browser on one of its pages would send it.</summary>
     public string Origin => $"http://localhost:{Port}";
 
+    /// <summary>The host's services, for a test that waits on a background check.</summary>
+    public IServiceProvider Services => _app!.Services;
+
     /// <summary>The addresses Kestrel reports it is listening on.</summary>
     public IReadOnlyCollection<string> Urls => _app?.Urls.ToArray() ?? [];
 
@@ -66,7 +69,7 @@ public sealed class RunningServer : IAsyncLifetime
     {
         Port = findFreePort();
         // No real process check: tests post made-up sessions, and a test that wants one swaps in its own.
-        _app = WrenApp.Create([$"--Wren:Port={Port}", $"--Wren:Ops:DataFolder={DataFolder}", "--Wren:Ops:CheckProcesses=false"], Configure);
+        _app = WrenApp.Create([$"--Wren:Port={Port}", $"--Wren:Ops:DataFolder={DataFolder}", "--Wren:Ops:CheckProcesses=false", $"--Wren:Folders:Roots:0={Path.Combine(DataFolder, "no-repos")}"], Configure);
         await _app.StartAsync();
     }
 

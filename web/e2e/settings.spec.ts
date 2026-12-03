@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fakeSettings } from './settingsFake';
 
-// Settings runs against an in-memory /api/settings (settingsFake.ts): the server side isn't built yet.
+// Settings runs against an in-memory /api/settings (settingsFake.ts) so every state can be shown. The real host,
+// with GitHub and AWS faked on loopback, is settings-real.spec.ts.
 
 const NORMAL = { width: 1600, height: 1000 };
 
@@ -145,7 +146,7 @@ test('Ops points to Settings while an account is broken', async ({ page }) => {
   await expect(page.getByRole('main').getByText(/5 repos have no GitHub work since/)).toBeVisible();
 });
 
-test('with no Settings server side yet (404), Settings is day one and Ops shows no pointer', async ({ page }) => {
+test('on the real server with nothing connected, Settings is day one and Ops shows no pointer', async ({ page }) => {
   await page.setViewportSize(NORMAL);
   await page.goto('/settings');
   await expect(page.getByRole('main').getByText('Ops is empty because nothing is connected yet.')).toBeVisible();

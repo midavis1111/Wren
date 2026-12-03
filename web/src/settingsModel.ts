@@ -11,7 +11,7 @@ export type Provider = 'github' | 'aws';
 export const PROVIDER_NAMES: Record<Provider, string> = { github: 'GitHub', aws: 'AWS' };
 
 /** Why a failing account fails. */
-export type FailingReason = 'signedOut' | 'unreachable' | 'accessDenied' | 'badToken';
+export type FailingReason = 'signedOut' | 'unreachable' | 'accessDenied' | 'badToken' | 'profileNotFound';
 
 export type Health =
   | { state: 'ok' }
@@ -75,6 +75,21 @@ export interface DeployBranch {
   pipeline: PipelineInfo | null;
 }
 
+/** A pipeline the check found for a watched repo. */
+export interface FoundPipeline extends PipelineInfo {
+  /** The branch its source action builds. */
+  branch: string;
+  /** Mike left it out: it binds to no deploy branch, and stays out across checks. */
+  leftOut: boolean;
+}
+
+export interface PipelineCheckFailure {
+  reason: FailingReason;
+  /** The AWS action that failed, "codepipeline:GetPipeline"; null when none was reached. */
+  action: string | null;
+  at: string;
+}
+
 export interface Workflow {
   file: string;
   name: string;
@@ -89,14 +104,29 @@ export interface WatchedRepo {
   fullName: string;
   githubAccountId: string;
   awsAccountId: string | null;
+  /** Mike set its AWS account, or chose None: with none, Wren doesn't look for its pipelines. Absent: false. */
+  awsChosen?: boolean;
   /** The pattern work branches match, "issue-*". */
   workBranches: string;
   /** In order: work moves left to right. */
   deployBranches: DeployBranch[];
   workflows: Workflow[];
+  /** Its workflows were listed and there are none ("no CI"); false until they have been listed. */
+  noCi?: boolean;
+  /** When the last pipeline check that passed ran. */
   pipelinesCheckedAt: string | null;
+  /** Every pipeline whose source is this repo, left out ones included; each binds to the deploy branch it builds. */
+  pipelines?: FoundPipeline[];
+  /** The last pipeline check failed: the pipelines above are from the last one that passed. Null when it passed. */
+  pipelineCheckFailed?: PipelineCheckFailure | null;
+  /** Its GitHub account no longer lists it (or is gone): flagged "can't be read", not dropped. */
+  cantRead?: boolean;
   /** Where it is on this PC; null when Wren didn't find it. */
   folder: { path: string; branch: string } | null;
+  /** Its other folders on this PC: worktrees of the main clone. */
+  worktrees?: { path: string; branch: string }[];
+  /** The folders Mike cleared, which Wren never matches again. */
+  clearedFolders?: string[];
   readAt: string | null;
 }
 
@@ -125,6 +155,8 @@ export interface Candidate {
   pushedAt: string;
   onThisPc: boolean;
   pipelines: number;
+  /** Already a watched repo. */
+  watched?: boolean;
 }
 
 export interface CandidateGroup {
@@ -153,6 +185,8 @@ export type GitHubFailure =
 
 export type AwsFailure =
   | { kind: 'noProfiles' }
+  /** The chosen profile isn't in the AWS config on this PC (#23). */
+  | { kind: 'profileNotFound'; profile: string }
   | { kind: 'signedOut'; profile: string; since: string }
   | { kind: 'accessDenied'; action: string }
   | { kind: 'noPipelines'; region: string; other?: { region: string; count: number } }
@@ -341,7 +375,7 @@ export const REPO_STATUS_LABELS: Record<RepoStatus, string> = {
 /** What a watched repo shows, most serious first: its GitHub account broken, not on this PC, its AWS account broken. */
 export function repoStatus(repo: WatchedRepo, settings: Settings): RepoStatus {
   const github = findAccount(settings, repo.githubAccountId);
-  if (github && isBroken(github)) return 'cantRead';
+  if (repo.cantRead || (github && isBroken(github))) return 'cantRead';
   if (repo.folder === null) return 'notOnPc';
   const aws = findAccount(settings, repo.awsAccountId);
   if (aws && isBroken(aws) && pipelineCount(repo) > 0) return 'pipelineCantRead';
@@ -373,7 +407,7 @@ export function brokenWord(account: Account): string {
   const health = account.health;
   if (health.state === 'expired') return account.provider === 'aws' ? 'signed out' : 'expired';
   if (health.state !== 'failing') return 'fine';
-  return { signedOut: 'signed out', unreachable: 'not answering', accessDenied: 'access denied', badToken: 'token not accepted' }[health.reason];
+  return { signedOut: 'signed out', unreachable: 'not answering', accessDenied: 'access denied', badToken: 'token not accepted', profileNotFound: 'profile not found' }[health.reason];
 }
 
 /** The command that signs an AWS profile in again. */

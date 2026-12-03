@@ -61,6 +61,7 @@ public enum SourceStatus
 /// <param name="NotificationType">Notification's kind; only permission_prompt means anything to Ops.</param>
 /// <param name="Message">Notification's text.</param>
 /// <param name="AgentId">Set when the hook fired inside a subagent.</param>
+/// <param name="Cwd">The hook payload's <c>cwd</c>: the folder the session works in.</param>
 public sealed record SessionEvent(
     string? SessionId,
     string? HookEventName,
@@ -75,7 +76,8 @@ public sealed record SessionEvent(
     JsonElement? ToolInput = null,
     string? NotificationType = null,
     string? Message = null,
-    string? AgentId = null);
+    string? AgentId = null,
+    string? Cwd = null);
 
 /// <summary>The whole board as a page gets it.</summary>
 /// <param name="Repos">One row per repo, sorted by repo name.</param>

@@ -141,6 +141,7 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         workBranches: 'issue-*',
         deployBranches: [{ name: 'main', exists: true, lastPushAt: candidate.pushedAt, workflows: ['ci.yml'], pipeline: null }],
         workflows: [{ file: 'ci.yml', name: 'CI', runsOn: 'every branch' }],
+        noCi: false,
         pipelinesCheckedAt: iso(),
         folder: candidate.onThisPc ? { path: `${state.onThisPc.roots[0]}\\${candidate.repo.slice(candidate.repo.lastIndexOf('/') + 1)}`, branch: 'main' } : null,
         readAt: iso(),
@@ -219,13 +220,16 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
       }
       if (method === 'DELETE' && !third) {
         const unwatch = url.searchParams.get('unwatch') === 'true';
+        const broken = state.watched
+          .filter((repo) => (account.provider === 'github' ? repo.githubAccountId : repo.awsAccountId) === account.id)
+          .map((repo) => repo.fullName);
         state.accounts = state.accounts.filter((candidate) => candidate.id !== account.id);
         if (account.provider === 'github' && unwatch) state.watched = state.watched.filter((repo) => repo.githubAccountId !== account.id);
         if (account.provider === 'aws') {
           if (unwatch) state.watched = state.watched.filter((repo) => repo.awsAccountId !== account.id);
           else for (const repo of state.watched) if (repo.awsAccountId === account.id) repo.awsAccountId = null;
         }
-        return done();
+        return json({ broken });
       }
     }
 
@@ -246,8 +250,34 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         );
         return done();
       }
+      if (method === 'PUT' && third === 'left-out') {
+        const names = (body as { pipelines: string[] }).pipelines;
+        repo.pipelines = (repo.pipelines ?? []).map((pipeline) => ({ ...pipeline, leftOut: names.includes(pipeline.name) }));
+        for (const branch of repo.deployBranches) if (branch.pipeline && names.includes(branch.pipeline.name)) branch.pipeline = null;
+        return done();
+      }
+      if (method === 'PUT' && third === 'aws') {
+        const awsAccountId = (body as { awsAccountId: string | null }).awsAccountId;
+        // As the host does: another account (or none) drops the old one's pipelines; a real one is then checked.
+        if (awsAccountId !== repo.awsAccountId) {
+          repo.pipelines = [];
+          repo.pipelineCheckFailed = null;
+          repo.pipelinesCheckedAt = null;
+          for (const branch of repo.deployBranches) branch.pipeline = null;
+        }
+        repo.awsAccountId = awsAccountId;
+        repo.awsChosen = true;
+        return done();
+      }
       if (method === 'DELETE' && !third) {
         state.watched = state.watched.filter((candidate) => candidate !== repo);
+        return done();
+      }
+      if (method === 'POST' && third === 'folders' && segments[3] === 'clear') {
+        const path = (body as { path: string }).path;
+        repo.clearedFolders = [...(repo.clearedFolders ?? []), path];
+        if (repo.folder?.path === path) repo.folder = repo.worktrees?.shift() ?? null;
+        else repo.worktrees = repo.worktrees?.filter((tree) => tree.path !== path);
         return done();
       }
       if (method === 'POST' && third === 'check') {

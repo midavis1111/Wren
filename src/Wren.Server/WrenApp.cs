@@ -34,6 +34,37 @@ public static class WrenApp
         builder.Services.AddSingleton<SessionBoard>();
         builder.Services.AddHostedService<OpsSweeper>();
 
+        // Settings: accounts, and the GitHub client they read with (tests point it at a fake).
+        var github = GitHubOptions.From(builder.Configuration);
+        builder.Services.AddHttpClient(GitHubOptions.ClientName, client =>
+        {
+            client.BaseAddress = github.ApiUrl;
+            client.Timeout = TimeSpan.FromSeconds(20);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Wren");
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            client.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
+        });
+        builder.Services.AddSingleton<AccountStore>();
+        builder.Services.AddSingleton<RepoStore>();
+        builder.Services.AddSingleton<RepoReader>();
+        // Where watched repos are on this PC: looked for under these roots as Wren starts.
+        builder.Services.TryAddSingleton(FolderOptions.From(builder.Configuration));
+        builder.Services.AddSingleton<FolderDiscovery>();
+        builder.Services.AddHostedService<FolderScanner>();
+        builder.Services.AddSingleton<GitHubClients>();
+        builder.Services.AddSingleton<GitHubCheck>();
+        builder.Services.AddSingleton<IGitHubCredentials, GitHubCredentials>();
+        // AWS signs in through one swappable piece: profiles on this PC today. TryAdd, so a test's fake wins.
+        builder.Services.TryAddSingleton(AwsOptions.From(builder.Configuration));
+        builder.Services.TryAddSingleton<IAwsCredentials, ProfileAwsCredentials>();
+        builder.Services.AddSingleton<AwsCheck>();
+        builder.Services.AddSingleton<SettingsChecks>();
+        // Watched repos' workflows and pipelines: checked once at every start, in the background (#26).
+        builder.Services.AddSingleton<WorkflowCheck>();
+        builder.Services.AddSingleton<PipelineCheck>();
+        builder.Services.AddSingleton<RepoChecks>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<RepoChecks>());
+
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>
         {
@@ -50,6 +81,7 @@ public static class WrenApp
 
         app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
         app.MapOps();
+        app.MapSettings();
         // Unknown API paths are 404s; only non-API paths fall back to the front end.
         app.Map("/api/{**rest}", () => Results.NotFound());
         app.MapFallbackToFile("index.html");
