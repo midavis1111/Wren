@@ -92,7 +92,8 @@ test('the three facts: GitHub, AWS and the folder on this PC', () => {
 test('a repo with no AWS account says so', () => {
   show('laurens-hope/laurens-hope-shared');
 
-  expect(screen.getByText('No AWS account')).toBeTruthy();
+  expect(screen.getByText('None')).toBeTruthy();
+  expect(screen.getByText('No pipeline in either AWS account')).toBeTruthy();
 });
 
 test('a repo not on this PC gets a gray notice, Look again, and a disabled Add a folder', async () => {
@@ -130,8 +131,8 @@ test('the path of work runs from the work branches through each deploy branch', 
   expect([...steps].map((step) => step.textContent)).toEqual([
     'issue-*Work branchesSessions work here',
     'masterCI onlyci.yml, e2e.yml',
-    'stagingPipeline: stagingWatches staging',
-    'productionPipeline: productionWatches production',
+    'staginglaurens-hope-inventory-admin-deploy-stagingWatches staging',
+    'productionlaurens-hope-inventory-admin-deploy-productionWatches production',
   ]);
 });
 
@@ -220,10 +221,97 @@ test('the workflows are listed with what they run on', () => {
   expect(section.textContent).toContain('nightly.ymlNightly data checkschedule · 2:00 AM CT');
 });
 
-test('a repo with no workflows says Ops shows no CI for it', () => {
-  show('midavis1111/Wren', { edit: (_settings, repo) => (repo.workflows = []) });
+// set-repo-A-no-ci: midavis1111/Wren has one deploy branch, main, with no workflows and no pipeline.
+const WREN = 'midavis1111/Wren';
 
-  expect(screen.getByText('No GitHub Actions workflows: Ops shows no CI for this repo.')).toBeTruthy();
+test('no CI: the AWS fact says no pipeline in either AWS account', () => {
+  show(WREN);
+
+  expect(screen.getByText('None')).toBeTruthy();
+  expect(screen.getByText('No pipeline in either AWS account')).toBeTruthy();
+});
+
+test('no CI: the path reads No CI · no pipeline', () => {
+  show(WREN);
+
+  const steps = screen.getByRole('region', { name: 'Path of work' }).querySelectorAll('li');
+  expect(steps[1].textContent).toBe('mainNo CI · no pipelineOps shows branches and sessions only');
+});
+
+test('no CI: the branch row says no workflows run here and nothing deploys from main', () => {
+  show(WREN);
+
+  const row = screen.getByRole('region', { name: 'Deploy branches, in order' }).querySelector('li')!;
+  expect(row.textContent).toContain('Branch exists · last push 20 min ago · no workflows run here');
+  expect(row.textContent).toContain('No pipeline');
+  expect(row.textContent).toContain('Nothing deploys from main');
+});
+
+test('no CI: two boxes say no pipeline builds it and no workflows are in it', () => {
+  show(WREN);
+
+  const pipelines = screen.getByRole('region', { name: 'Pipelines' });
+  expect(pipelines.textContent).toContain('No pipeline builds this repo');
+  expect(pipelines.textContent).toContain('Checked AWS · work and AWS · personal. That’s fine for a repo that runs only on this PC; Ops leaves out its Pipeline section.');
+  const workflows = screen.getByRole('region', { name: 'GitHub Actions workflows' });
+  expect(workflows.textContent).toContain('No workflows in this repo');
+  expect(workflows.textContent).toContain('Wren looked in .github/workflows on main. Ops won’t show CI runs for it; add a workflow on GitHub and Wren finds it at the next check.');
+});
+
+test('no CI, in the strip: the same two boxes', () => {
+  show(WREN, { layout: 'strip' });
+
+  expect(screen.getByText('No pipeline builds this repo')).toBeTruthy();
+  expect(screen.getByText('No workflows in this repo')).toBeTruthy();
+  expect(screen.getByText('No CI · no pipeline')).toBeTruthy();
+  expect(screen.getByText('No workflows run here · nothing deploys from main')).toBeTruthy();
+  expect(screen.queryByText('No pipeline · CI only')).toBeNull();
+});
+
+test('in the strip, the Pipelines and workflows boxes have the same small label head (item 31)', () => {
+  show(WREN, { layout: 'strip' });
+
+  const pipelines = screen.getByRole('heading', { name: 'Pipelines' });
+  const workflows = screen.getByRole('heading', { name: 'GitHub Actions workflows' });
+  expect(workflows.tagName).toBe(pipelines.tagName);
+  expect(workflows.className).toBe(pipelines.className);
+});
+
+test('a repo with pipelines has no Pipelines box', () => {
+  show(INVENTORY);
+
+  expect(screen.queryByText('No pipeline builds this repo')).toBeNull();
+});
+
+// set-repo-A-three-pipelines: long pipeline names show in full, in the path and in the list.
+const LONG = 'laurens-hope-inventory-admin-deploy-production';
+
+function threePipelines(_settings: Settings, repo: WatchedRepo) {
+  const branch = (name: string, pipeline: string, stages: number, approval: boolean) => ({
+    name,
+    exists: true,
+    lastPushAt: NOW,
+    workflows: ['ci.yml'],
+    pipeline: { name: pipeline, stages, approval },
+  });
+  repo.deployBranches = [
+    branch('master', 'laurens-hope-inventory-staging', 4, false),
+    branch('production', 'laurens-hope-inventory-production', 4, false),
+    branch('admin-production', LONG, 5, true),
+  ];
+}
+
+test('three pipelines: each full pipeline name is in the path and in the list', () => {
+  show(INVENTORY, { edit: threePipelines });
+
+  const path = screen.getByRole('region', { name: 'Path of work' });
+  for (const name of ['laurens-hope-inventory-staging', 'laurens-hope-inventory-production', LONG]) {
+    expect(within(path).getByText(name)).toBeTruthy();
+  }
+  const rows = screen.getByRole('region', { name: 'Deploy branches, in order' }).querySelectorAll('li');
+  expect(rows[2].textContent).toContain(LONG);
+  expect(rows[2].textContent).toContain('Watches admin-production · 5 stages, one waits for your approval');
+  expect(screen.getByText('3 pipelines on this repo')).toBeTruthy();
 });
 
 test('the strip lays branches left to right with Move left, Move right and Remove', async () => {

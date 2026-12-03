@@ -116,7 +116,7 @@ test('each row says when it was pushed, whether it is on this PC and how many pi
   expect(screen.getByRole('checkbox', { name: 'laurens-hope-email-templates' }).closest('label')!.textContent).toContain('not on this PC');
 });
 
-test('Save sends every ticked repo by full name, then goes back to Settings', async () => {
+test('Save sends every ticked repo by full name, then opens the newly ticked repo', async () => {
   const calls = await show();
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'laurens-hope-site' }));
@@ -124,7 +124,7 @@ test('Save sends every ticked repo by full name, then goes back to Settings', as
   expect(screen.getByText('8 ticked')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-  await waitFor(() => expect(pageNav.go).toHaveBeenCalledWith('/settings'));
+  await waitFor(() => expect(pageNav.go).toHaveBeenCalledWith('/settings?repo=avatax-sync'));
   const save = calls.find((call) => call.method === 'PUT');
   expect(save?.url).toBe('/api/settings/watched');
   expect((save?.body as { repos: string[] }).repos.sort()).toEqual(
@@ -139,6 +139,25 @@ test('Save sends every ticked repo by full name, then goes back to Settings', as
       'midavis1111/Wren',
     ].sort(),
   );
+});
+
+test('several newly ticked: Save opens the first one ticked', async () => {
+  await show();
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'order-export-lambda' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'avatax-sync' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(pageNav.go).toHaveBeenCalledWith('/settings?repo=order-export-lambda'));
+});
+
+test('nothing newly ticked (only unticks): Save goes back to Settings', async () => {
+  await show();
+
+  fireEvent.click(screen.getByRole('checkbox', { name: 'laurens-hope-site' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(pageNav.go).toHaveBeenCalledWith('/settings'));
 });
 
 test('there is a way back to Settings', async () => {

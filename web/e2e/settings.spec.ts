@@ -75,7 +75,7 @@ test('a failed check says why, one reason at a time, and Check again can pass', 
   await expect(dialog.getByText('Connected as mdavis-lh')).toBeVisible();
 });
 
-test('pick repos: tick one, save, and it shows on Settings home', async ({ page }) => {
+test('pick repos: tick one, save, and its page opens', async ({ page }) => {
   await page.setViewportSize(NORMAL);
   const fake = await fakeSettings(page);
   await page.goto('/settings?pick');
@@ -86,11 +86,36 @@ test('pick repos: tick one, save, and it shows on Settings home', async ({ page 
   await box.check();
   await main.getByRole('button', { name: 'Save' }).click();
 
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/settings\?repo=order-export-lambda$/);
   const saved = fake.calls.find((call) => call.call === 'PUT /watched')?.body as { repos: string[] };
   expect(saved.repos).toContain('laurens-hope/order-export-lambda');
   expect(saved.repos).toHaveLength(9);
-  await expect(main.getByRole('region', { name: 'Watched repos' }).getByRole('link', { name: /order-export-lambda/ })).toBeVisible();
+  await expect(main.getByRole('heading', { name: 'order-export-lambda' })).toBeVisible();
+});
+
+test('a watched repo with no CI and no pipeline says so in both boxes', async ({ page }) => {
+  await page.setViewportSize(NORMAL);
+  await fakeSettings(page);
+  await page.goto(`/settings?repo=${encodeURIComponent('midavis1111/Wren')}`);
+  const main = page.getByRole('main');
+
+  await expect(main.getByRole('region', { name: 'Path of work' })).toContainText('No CI · no pipeline');
+  await expect(main.getByRole('region', { name: 'Pipelines' })).toContainText('No pipeline builds this repo');
+  await expect(main.getByRole('region', { name: 'GitHub Actions workflows' })).toContainText('No workflows in this repo');
+});
+
+test('long pipeline names show in full, never cut, in the path and the list at both sizes', async ({ page }) => {
+  await fakeSettings(page);
+  for (const size of [NORMAL, { width: 2560, height: 720 }]) {
+    await page.setViewportSize(size);
+    await page.goto(`/settings?repo=${encodeURIComponent('laurens-hope-inventory')}`);
+    const names = page.getByRole('main').getByText('laurens-hope-inventory-admin-deploy-production', { exact: true });
+    await expect(names.first()).toBeVisible();
+    for (const name of await names.all()) {
+      const cut = await name.evaluate((element) => element.scrollWidth > element.clientWidth + 1 || getComputedStyle(element).textOverflow === 'ellipsis');
+      expect(cut, `cut at ${size.width}`).toBe(false);
+    }
+  }
 });
 
 test('a watched repo: moving a deploy branch saves the new order and shows it', async ({ page }) => {
