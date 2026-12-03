@@ -3,8 +3,8 @@ import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type
 
 /**
  * The Settings API. The server has GET /api/settings, the GitHub account calls (#22), the AWS account calls
- * (#23) and the watched-repo calls (#24: candidates, watched list, watched/{repo}, its aws and its check); the
- * rest are tickets #25 and #26 (branches, look-again) and answer 404 until then. A 404 from GET /api/settings still means nothing is connected (day one). Tests
+ * (#23), the watched-repo calls (#24: candidates, watched list, watched/{repo}, its aws and its check) and its
+ * deploy branches and left-out pipelines (#26); look-again is ticket #25 and answers 404 until then. A 404 from GET /api/settings still means nothing is connected (day one). Tests
  * and the walk fake every call with Playwright's page.route (web/e2e/settingsFake.ts).
  *
  * The contract (shapes in settingsModel.ts; no answer ever carries a token):
@@ -22,7 +22,8 @@ import { EMPTY_SETTINGS, markExpired, type AwsProfile, type CandidateGroup, type
  *   DELETE /api/settings/accounts/{id}?unwatch=true|false → { broken: fullName[] }: remove, naming the watched repos that used it (and stop watching them if unwatch)
  *   POST   /api/settings/check                            → Check everything
  *   PUT    /api/settings/watched           {repos: fullName[]}     → the watched list
- *   PUT    /api/settings/watched/{fullName}/branches {branches: string[]} → deploy branches, in order
+ *   PUT    /api/settings/watched/{fullName}/branches {branches: string[]} → deploy branches, in order (400 for a blank, repeated or unsafe name)
+ *   PUT    /api/settings/watched/{fullName}/left-out {pipelines: string[]} → every pipeline left out of the repo, by name; kept across checks
  *   PUT    /api/settings/watched/{fullName}/aws    {awsAccountId: string | null} → the repo's AWS account, or none
  *   DELETE /api/settings/watched/{fullName}               → stop watching
  *   POST   /api/settings/watched/{fullName}/check         → check it now
@@ -88,6 +89,7 @@ export const settingsApi = {
   checkEverything: () => change<void>('POST', '/check'),
   setWatched: (repos: string[]) => change<void>('PUT', '/watched', { repos }),
   setBranches: (fullName: string, branches: string[]) => change<void>('PUT', `${repoPath(fullName)}/branches`, { branches }),
+  setLeftOut: (fullName: string, pipelines: string[]) => change<void>('PUT', `${repoPath(fullName)}/left-out`, { pipelines }),
   setRepoAws: (fullName: string, awsAccountId: string | null) => change<void>('PUT', `${repoPath(fullName)}/aws`, { awsAccountId }),
   stopWatching: (fullName: string) => change<void>('DELETE', repoPath(fullName)),
   checkRepo: (fullName: string) => change<void>('POST', `${repoPath(fullName)}/check`),

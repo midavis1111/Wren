@@ -86,6 +86,7 @@ public static partial class SettingsEndpoints
         settings.MapPost("/check", checkEverythingAsync);
         settings.MapDelete("/accounts/{id}", remove);
         mapWatched(settings);
+        mapRepoChecks(settings);
     }
 
     /// <summary>The body of an add: a name (empty to name it from the check) and the token.</summary>

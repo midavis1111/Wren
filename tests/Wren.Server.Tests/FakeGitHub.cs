@@ -16,6 +16,11 @@ namespace Wren.Server.Tests;
 /// <param name="CanReadActions">False answers 403 when it reads Actions.</param>
 public sealed record FakeToken(string Login, string Owner, int RepoCount, DateTimeOffset? ExpiresAt, bool Expired = false, bool CanReadActions = true);
 
+/// <summary>A GitHub Actions workflow in a fake repo.</summary>
+/// <param name="Path">Its file, ".github/workflows/ci.yml".</param>
+/// <param name="Name">Its name, "CI".</param>
+public sealed record FakeWorkflow(string Path, string Name);
+
 /// <summary>
 /// A small GitHub REST API on a loopback port, for the calls Wren's token check makes. A token it doesn't know is
 /// a bad token. It pages repo lists the way GitHub does, with a Link header.
@@ -32,6 +37,12 @@ public sealed class FakeGitHub : IAsyncLifetime
 
     /// <summary>Repos (owner/name) the fake stops listing, as when a token loses access to one.</summary>
     public ConcurrentDictionary<string, byte> Hidden { get; } = new();
+
+    /// <summary>The branches on each repo (owner/name); a repo not here has only main.</summary>
+    public ConcurrentDictionary<string, string[]> Branches { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The Actions workflows in each repo (owner/name); a repo not here has none.</summary>
+    public ConcurrentDictionary<string, FakeWorkflow[]> Workflows { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Where Wren's GitHub client should point.</summary>
     public string Url { get; private set; } = "";
@@ -57,6 +68,13 @@ public sealed class FakeGitHub : IAsyncLifetime
         _app.MapGet("/repos/{owner}/{repo}/actions/runs", (HttpContext context) =>
             answer(context, token => token.CanReadActions ? Results.Json(new { total_count = 0, workflow_runs = Array.Empty<object>() }) : forbidden()));
         _app.MapGet("/repos/{owner}/{repo}/commits", (HttpContext context) => answer(context, _ => Results.Json(Array.Empty<object>())));
+        _app.MapGet("/repos/{owner}/{repo}/branches", (HttpContext context, string owner, string repo) =>
+            answer(context, _ => Results.Json((Branches.TryGetValue($"{owner}/{repo}", out var names) ? names : ["main"]).Select(name => new { name }))));
+        _app.MapGet("/repos/{owner}/{repo}/actions/workflows", (HttpContext context, string owner, string repo) => answer(context, _ =>
+        {
+            var found = Workflows.TryGetValue($"{owner}/{repo}", out var files) ? files : [];
+            return Results.Json(new { total_count = found.Length, workflows = found.Select(file => new { name = file.Name, path = file.Path, state = "active" }) });
+        }));
 
         await _app.StartAsync();
         Url = $"http://127.0.0.1:{port}";

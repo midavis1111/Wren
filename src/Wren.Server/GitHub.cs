@@ -80,6 +80,36 @@ public sealed class GitHubClient(HttpClient http, string token)
         return repos;
     }
 
+    /// <summary>Every branch on a repo's remote (owner/name), following GitHub's pages.</summary>
+    public async Task<IReadOnlyList<string>> ListBranchesAsync(string fullName, CancellationToken cancellationToken)
+    {
+        var branches = new List<string>();
+        Uri? next = new($"repos/{fullName}/branches?per_page={PageSize}", UriKind.Relative);
+        while (next is not null)
+        {
+            using var response = await sendAsync(next, cancellationToken);
+            var page = await response.Content.ReadFromJsonAsync<List<BranchAnswer>>(cancellationToken) ?? [];
+            branches.AddRange(page.Where(branch => branch.Name is not null).Select(branch => branch.Name!));
+            next = nextPage(response);
+        }
+        return branches;
+    }
+
+    /// <summary>A repo's GitHub Actions workflows (owner/name), following GitHub's pages.</summary>
+    public async Task<IReadOnlyList<GitHubWorkflow>> ListWorkflowsAsync(string fullName, CancellationToken cancellationToken)
+    {
+        var workflows = new List<GitHubWorkflow>();
+        Uri? next = new($"repos/{fullName}/actions/workflows?per_page={PageSize}", UriKind.Relative);
+        while (next is not null)
+        {
+            using var response = await sendAsync(next, cancellationToken);
+            var page = await response.Content.ReadFromJsonAsync<WorkflowsAnswer>(cancellationToken);
+            workflows.AddRange((page?.Workflows ?? []).Where(workflow => workflow.Path is not null).Select(workflow => new GitHubWorkflow(workflow.Path!, workflow.Name ?? workflow.Path!)));
+            next = nextPage(response);
+        }
+        return workflows;
+    }
+
     /// <summary>
     /// Whether the token may read a path: false for 403 or 404 (GitHub hides what a token can't see), true for any
     /// answer that isn't an error. 409, an empty repo's commits, is a read that worked.
@@ -171,7 +201,18 @@ public sealed class GitHubClient(HttpClient http, string token)
     private sealed record RepoAnswer([property: JsonPropertyName("full_name")] string? FullName, OwnerAnswer? Owner, [property: JsonPropertyName("pushed_at")] DateTimeOffset? PushedAt = null);
 
     private sealed record ErrorAnswer(string? Message);
+
+    private sealed record BranchAnswer(string? Name);
+
+    private sealed record WorkflowAnswer(string? Name, string? Path);
+
+    private sealed record WorkflowsAnswer(List<WorkflowAnswer>? Workflows);
 }
+
+/// <summary>A GitHub Actions workflow in a repo.</summary>
+/// <param name="Path">Its file, ".github/workflows/ci.yml".</param>
+/// <param name="Name">Its name, "CI".</param>
+public sealed record GitHubWorkflow(string Path, string Name);
 
 /// <summary>Makes GitHub clients on Wren's GitHub HttpClient.</summary>
 public sealed class GitHubClients(IHttpClientFactory factory)

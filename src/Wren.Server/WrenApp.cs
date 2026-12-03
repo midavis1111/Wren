@@ -55,6 +55,11 @@ public static class WrenApp
         builder.Services.TryAddSingleton<IAwsCredentials, ProfileAwsCredentials>();
         builder.Services.AddSingleton<AwsCheck>();
         builder.Services.AddSingleton<SettingsChecks>();
+        // Watched repos' workflows and pipelines: checked once at every start, in the background (#26).
+        builder.Services.AddSingleton<WorkflowCheck>();
+        builder.Services.AddSingleton<PipelineCheck>();
+        builder.Services.AddSingleton<RepoChecks>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<RepoChecks>());
 
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>
