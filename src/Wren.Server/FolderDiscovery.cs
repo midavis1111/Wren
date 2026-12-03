@@ -141,9 +141,13 @@ public static partial class GitFolders
 /// two levels under each root. Folders are matched by origin owner/name, the main clone and its worktrees stay
 /// together, and a folder Mike cleared is never matched again. Read-only: nothing is written to any repo.
 /// </summary>
-public sealed class FolderDiscovery(FolderOptions options, RepoStore repos)
+public sealed class FolderDiscovery(FolderOptions options, RepoStore repos, OpsOptions ops)
 {
+    private static readonly System.Text.Json.JsonSerializerOptions Json = new(System.Text.Json.JsonSerializerDefaults.Web) { WriteIndented = true };
+
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _tops = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _lock = new();
+    private Dictionary<string, List<string>>? _remembered;
 
     /// <summary>Looks under every root and updates each watched repo's folders; folders that are gone are dropped.</summary>
     public void Scan()
@@ -161,6 +165,10 @@ public sealed class FolderDiscovery(FolderOptions options, RepoStore repos)
             }
         }
 
+        // Folders sessions reported from, kept for repos that weren't watched yet.
+        foreach (var path in rememberedPaths())
+            consider(path, found);
+
         repos.UpdateAll(repo =>
         {
             var wanted = (repo.Folders ?? []).Where(path => GitFolders.Inspect(path) is not null)
@@ -173,18 +181,27 @@ public sealed class FolderDiscovery(FolderOptions options, RepoStore repos)
         });
     }
 
-    /// <summary>Remembers the folder a session event reports from, under the watched repo its origin names.</summary>
+    /// <summary>
+    /// Remembers the folder a session event reports from under the repo its origin names (watched or not), saved so it
+    /// survives a restart, and adds it to the repo's folders when the repo is watched and Mike hasn't cleared it.
+    /// </summary>
     public void Remember(SessionEvent sessionEvent)
     {
-        if (string.IsNullOrWhiteSpace(sessionEvent.Cwd) || string.IsNullOrWhiteSpace(sessionEvent.Repo) || repos.Find(sessionEvent.Repo) is not { } repo)
+        if (string.IsNullOrWhiteSpace(sessionEvent.Cwd) || string.IsNullOrWhiteSpace(sessionEvent.Repo))
             return;
         var top = _tops.GetOrAdd(sessionEvent.Cwd, GitFolders.TopOf);
-        if (top is null || (repo.Folders ?? []).Contains(top, StringComparer.OrdinalIgnoreCase) || isCleared(repo, top))
+        if (top is null)
+            return;
+        var watched = repos.Find(sessionEvent.Repo);
+        if (isRemembered(sessionEvent.Repo, top) && (watched is null || (watched.Folders ?? []).Contains(top, StringComparer.OrdinalIgnoreCase) || isCleared(watched, top)))
             return;
         var found = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        if (!consider(top, found) || !found.TryGetValue(repo.FullName, out var paths))
+        if (!consider(top, found) || !found.TryGetValue(sessionEvent.Repo, out var paths))
             return;
-        repos.Update(repo.FullName, current => current with
+        remember(sessionEvent.Repo, paths);
+        if (watched is null)
+            return;
+        repos.Update(watched.FullName, current => current with
         {
             Folders = [.. (current.Folders ?? []).Concat(paths.Where(path => !isCleared(current, path))).Distinct(StringComparer.OrdinalIgnoreCase)],
         });
@@ -217,6 +234,60 @@ public sealed class FolderDiscovery(FolderOptions options, RepoStore repos)
                 list.Add(main);
         }
         return true;
+    }
+
+    private string MemoryPath => Path.Combine(ops.DataFolder, "session-folders.json");
+
+    // Called under the lock.
+    private Dictionary<string, List<string>> memory()
+    {
+        if (_remembered is not null)
+            return _remembered;
+        try
+        {
+            if (File.Exists(MemoryPath))
+                _remembered = new(System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, List<string>>>(File.ReadAllText(MemoryPath), Json) ?? [], StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+        }
+        return _remembered ??= new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private bool isRemembered(string repo, string path)
+    {
+        lock (_lock)
+            return memory().TryGetValue(repo, out var list) && list.Contains(path, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private string[] rememberedPaths()
+    {
+        lock (_lock)
+            return [.. memory().Values.SelectMany(list => list).Distinct(StringComparer.OrdinalIgnoreCase)];
+    }
+
+    private void remember(string repo, IEnumerable<string> paths)
+    {
+        lock (_lock)
+        {
+            var all = memory();
+            if (!all.TryGetValue(repo, out var list))
+                all[repo] = list = [];
+            var before = list.Count;
+            list.AddRange(paths.Where(path => !list.Contains(path, StringComparer.OrdinalIgnoreCase)));
+            if (list.Count == before)
+                return;
+            try
+            {
+                Directory.CreateDirectory(ops.DataFolder);
+                var temporary = MemoryPath + ".tmp";
+                File.WriteAllText(temporary, System.Text.Json.JsonSerializer.Serialize(all, Json));
+                File.Move(temporary, MemoryPath, overwrite: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     private static bool isCleared(StoredRepo repo, string path) => (repo.ClearedFolders ?? []).Any(cleared => same(cleared, path));

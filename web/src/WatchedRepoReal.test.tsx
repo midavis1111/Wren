@@ -106,6 +106,25 @@ test('the folder and its worktrees are listed, and each can be cleared', async (
   await waitFor(() => expect(calls.at(-1)).toMatchObject({ url: `${REAL}/folders/clear`, body: { path: main } }));
 });
 
+test('a repo whose workflows have not been listed yet is not called no CI', () => {
+  show(INVENTORY, (repo) => {
+    repo.workflows = [];
+    repo.noCi = false;
+  });
+
+  expect(screen.queryByText('No workflows in this repo')).toBeNull();
+  expect(screen.getByText('Wren hasn’t listed this repo’s workflows yet.')).toBeTruthy();
+});
+
+test('a repo whose workflows were listed and are none is called no CI', () => {
+  show(INVENTORY, (repo) => {
+    repo.workflows = [];
+    repo.noCi = true;
+  });
+
+  expect(screen.getByText('No workflows in this repo')).toBeTruthy();
+});
+
 test('a repo its healthy GitHub account no longer lists is flagged as not readable', () => {
   show('midavis1111/Wren', (repo) => void (repo.cantRead = true));
 

@@ -197,7 +197,7 @@ public static partial class SettingsEndpoints
             return Results.NotFound();
         if (body.AwsAccountId is { } id && accounts.Find(id)?.Aws is null)
             return Results.BadRequest();
-        repos.Update(fullName, repo => repo with { AwsAccountId = body.AwsAccountId });
+        repos.Update(fullName, repo => repo with { AwsAccountId = body.AwsAccountId, AwsChosen = true });
         return Results.NoContent();
     }
 

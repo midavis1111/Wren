@@ -516,8 +516,14 @@ function Pipelines({ view, idPrefix = '' }: { view: RepoView; idPrefix?: string 
   );
 }
 
+/** No CI: the server says so once it has listed the workflows; an older answer without the field falls back to the empty list. */
+function hasNoCi(repo: WatchedRepo): boolean {
+  return repo.noCi ?? repo.workflows.length === 0;
+}
+
 function NoWorkflows({ repo }: { repo: WatchedRepo }) {
   const branch = repo.deployBranches[0]?.name;
+  if (!hasNoCi(repo)) return <p className="repo-strip-muted">Wren hasn’t listed this repo’s workflows yet.</p>;
   return (
     <EmptyBox title="No workflows in this repo">
       {`Wren looked in .github/workflows${branch ? ` on ${branch}` : ''}. Ops won’t show CI runs for it; add a workflow on GitHub and Wren finds it at the next check.`}

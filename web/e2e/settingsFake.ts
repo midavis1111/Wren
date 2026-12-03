@@ -141,6 +141,7 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         workBranches: 'issue-*',
         deployBranches: [{ name: 'main', exists: true, lastPushAt: candidate.pushedAt, workflows: ['ci.yml'], pipeline: null }],
         workflows: [{ file: 'ci.yml', name: 'CI', runsOn: 'every branch' }],
+        noCi: false,
         pipelinesCheckedAt: iso(),
         folder: candidate.onThisPc ? { path: `${state.onThisPc.roots[0]}\\${candidate.repo.slice(candidate.repo.lastIndexOf('/') + 1)}`, branch: 'main' } : null,
         readAt: iso(),
