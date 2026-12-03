@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fakeSettings } from './settingsFake';
 
-// Settings runs against an in-memory /api/settings (settingsFake.ts): the server side isn't built yet.
+// Settings runs against an in-memory /api/settings (settingsFake.ts) so every state can be shown. The real host,
+// with GitHub and AWS faked on loopback, is settings-real.spec.ts.
 
 const NORMAL = { width: 1600, height: 1000 };
 
