@@ -14,13 +14,24 @@ namespace Wren.Server;
 /// The shared credentials file; its <c>config</c> is read from the same folder. Null for the AWS CLI's own
 /// (~/.aws/credentials and ~/.aws/config, or what AWS_SHARED_CREDENTIALS_FILE and AWS_CONFIG_FILE say).
 /// </param>
-public sealed record AwsOptions(string? CredentialsFile)
+/// <param name="ServiceUrl">
+/// For the browser tests only: a loopback address every AWS call goes to, in place of AWS. Null (off) by default; it
+/// comes from the host's own configuration at startup, never from a request, and a non-loopback address stops the host.
+/// </param>
+public sealed record AwsOptions(string? CredentialsFile, Uri? ServiceUrl = null)
 {
     /// <summary>Reads <c>Wren:Aws</c>.</summary>
     public static AwsOptions From(IConfiguration configuration)
     {
         var file = configuration.GetValue<string?>("Wren:Aws:CredentialsFile");
-        return new AwsOptions(string.IsNullOrWhiteSpace(file) ? null : file);
+        var url = configuration.GetValue<string?>("Wren:Aws:ServiceUrl");
+        Uri? serviceUrl = null;
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out serviceUrl) || serviceUrl.Scheme != Uri.UriSchemeHttp || !serviceUrl.IsLoopback)
+                throw new InvalidOperationException("Wren:Aws:ServiceUrl must be an http address on this PC (loopback).");
+        }
+        return new AwsOptions(string.IsNullOrWhiteSpace(file) ? null : file, serviceUrl);
     }
 }
 
@@ -105,7 +116,7 @@ public sealed class ProfileAwsCredentials(AwsOptions options, ILogger<ProfileAws
             return null;
         if (!AWSCredentialsFactory.TryGetAWSCredentials(found, source, out var credentials))
             throw new AwsReadException("signedOut", "sts:GetCallerIdentity");
-        return new SdkAwsReader(credentials, RegionEndpoint.GetBySystemName(region));
+        return new SdkAwsReader(credentials, RegionEndpoint.GetBySystemName(region), options.ServiceUrl);
     }
 
     private SharedCredentialsFile file() =>
@@ -116,13 +127,19 @@ public sealed class ProfileAwsCredentials(AwsOptions options, ILogger<ProfileAws
 }
 
 /// <summary>Reads AWS through the SDK, naming every failure as an <see cref="AwsReadException"/>.</summary>
-public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint region) : IAwsReader
+public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint region, Uri? serviceUrl = null) : IAwsReader
 {
     /// <inheritdoc />
     public Task<AwsCallerIdentity> GetCallerIdentityAsync(CancellationToken cancellationToken) =>
         readAsync("sts:GetCallerIdentity", async () =>
         {
-            using var sts = new AmazonSecurityTokenServiceClient(credentials, new AmazonSecurityTokenServiceConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 });
+            var config = new AmazonSecurityTokenServiceConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 };
+            if (serviceUrl is not null)
+            {
+                config.ServiceURL = serviceUrl.ToString();
+                config.AuthenticationRegion = region.SystemName;
+            }
+            using var sts = new AmazonSecurityTokenServiceClient(credentials, config);
             var identity = await sts.GetCallerIdentityAsync(new GetCallerIdentityRequest(), cancellationToken);
             return new AwsCallerIdentity(identity.Account, identity.Arn);
         }, cancellationToken);
@@ -131,7 +148,13 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
     public Task<int> CountPipelinesAsync(CancellationToken cancellationToken) =>
         readAsync("codepipeline:ListPipelines", async () =>
         {
-            using var pipelines = new AmazonCodePipelineClient(credentials, new AmazonCodePipelineConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 });
+            var config = new AmazonCodePipelineConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 };
+            if (serviceUrl is not null)
+            {
+                config.ServiceURL = serviceUrl.ToString();
+                config.AuthenticationRegion = region.SystemName;
+            }
+            using var pipelines = new AmazonCodePipelineClient(credentials, config);
             var count = 0;
             string? next = null;
             do
