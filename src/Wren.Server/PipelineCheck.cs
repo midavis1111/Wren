@@ -16,8 +16,8 @@ public sealed record PipelineCheckFailure(string Reason, string? Action, DateTim
 /// <summary>
 /// Finds the pipelines that build each watched repo (spec #20: at watch and at every Wren start). For every pipeline in
 /// the repo's AWS account it reads GetPipeline and matches the source action's repo; the branch it builds is saved with
-/// it, and Settings binds it to the deploy branch of that name. A repo with no AWS account is looked for in every AWS
-/// account, and takes the first one that builds it. A failed read keeps the last result and records the failure.
+/// it, and Settings binds it to the deploy branch of that name. A repo whose AWS account Mike has never set is looked for
+/// in every AWS account, and takes the first one that builds it; once he sets or clears it, that choice sticks. A failed read keeps the last result and records the failure.
 /// Left-out pipelines are kept by name on the repo, so a check never brings one back.
 /// </summary>
 public sealed class PipelineCheck(RepoStore repos, AccountStore accounts, IAwsCredentials credentials, TimeProvider clock, ILogger<PipelineCheck> logger)
@@ -46,12 +46,12 @@ public sealed class PipelineCheck(RepoStore repos, AccountStore accounts, IAwsCr
     }
 
     private static IEnumerable<StoredAccount> accountsFor(StoredRepo repo, IReadOnlyList<StoredAccount> aws) =>
-        repo.AwsAccountId is { } id ? aws.Where(account => account.Id == id) : aws;
+        repo.AwsAccountId is { } id ? aws.Where(account => account.Id == id) : repo.AwsChosen ? [] : aws;
 
     private static StoredRepo apply(StoredRepo current, string? checkedFor, IReadOnlyList<AccountRead> reads, DateTimeOffset now)
     {
         // Its AWS account changed while this ran: what was read is for another account.
-        if (current.AwsAccountId != checkedFor)
+        if (current.AwsAccountId != checkedFor || (checkedFor is null && current.AwsChosen))
             return current;
 
         var found = reads

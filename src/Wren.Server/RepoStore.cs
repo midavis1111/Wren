@@ -21,6 +21,7 @@ namespace Wren.Server;
 /// <param name="Pipelines">The pipelines whose source is this repo, left out ones included (#26).</param>
 /// <param name="PipelineCheckFailed">The last pipeline check's failure; null when it passed (#26).</param>
 /// <param name="WorkflowsCheckedAt">When its workflows were last listed; null until they have been (#26).</param>
+/// <param name="AwsChosen">Mike has set its AWS account, or cleared it to None; the pipeline check then never links one itself (#26). Absent in older files: false.</param>
 public sealed record StoredRepo(
     string FullName,
     string GitHubAccountId,
@@ -36,7 +37,8 @@ public sealed record StoredRepo(
     List<string>? RemoteBranches = null,
     List<StoredPipeline>? Pipelines = null,
     PipelineCheckFailure? PipelineCheckFailed = null,
-    DateTimeOffset? WorkflowsCheckedAt = null);
+    DateTimeOffset? WorkflowsCheckedAt = null,
+    bool AwsChosen = false);
 
 /// <summary>Saves the watched repos to <c>repos.json</c> in the data folder (<c>Wren:Ops:DataFolder</c>), in the order they were watched.</summary>
 public sealed class RepoStore

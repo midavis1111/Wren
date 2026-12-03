@@ -82,6 +82,20 @@ public sealed class RepoCheckTests : SettingsTestKit
         Assert.Equal(JsonValueKind.Null, repo.GetProperty("pipelineCheckFailed").ValueKind);
     }
 
+    /// <summary>An AWS account Mike cleared (None) stays cleared: the next check does not link the repo again.</summary>
+    [Fact]
+    public async Task A_cleared_aws_account_is_not_linked_again_by_the_next_check()
+    {
+        await setUpAsync();
+        await watchAsync(Repo);
+        await ReadAsync("PUT", $"/watched/{Uri.EscapeDataString(Repo)}/aws", new { awsAccountId = (string?)null }, HttpStatusCode.NoContent);
+
+        await restartAsync();
+        await ReadAsync("POST", $"/watched/{Uri.EscapeDataString(Repo)}/check", expected: HttpStatusCode.NoContent);
+
+        Assert.Equal(JsonValueKind.Null, (await watchedAsync(Repo)).GetProperty("awsAccountId").ValueKind);
+    }
+
     /// <summary>A pipeline left out stays out after a restart's check, which still ran (it picks up a changed pipeline).</summary>
     [Fact]
     public async Task A_left_out_pipeline_stays_out_after_a_restarts_check()

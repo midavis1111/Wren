@@ -119,6 +119,23 @@ public sealed class FolderTests : SettingsTestKit
         Assert.True(Same(outside, PathOf((await RepoAsync("laurenshope/repo-001")).GetProperty("folder"))));
     }
 
+    /// <summary>A session's folder is remembered under its repo even before the repo is watched, and shows once it is.</summary>
+    [Fact]
+    public async Task A_session_folder_reported_before_the_repo_is_watched_shows_once_it_is_watched()
+    {
+        GitHub.Tokens[WorkToken] = new FakeToken("mdavis-lh", "laurenshope", 3, InNinetyDays);
+        await AddGitHubAsync(WorkToken, "GitHub · work");
+        var outside = Path.Combine(RunningServer.NewDataFolder(), "elsewhere");
+        _outside.Add(Path.GetDirectoryName(outside)!);
+        MakeRepo(outside, "laurenshope/repo-001");
+
+        using var posted = await SessionEvents.PostAsync(Server, SessionEvents.Event("Stop", "s3", "laurenshope/repo-001", "main", new { cwd = outside }));
+        await RestartAsync();
+        await WatchAsync("laurenshope/repo-001");
+
+        Assert.True(Same(outside, PathOf((await RepoAsync("laurenshope/repo-001")).GetProperty("folder"))));
+    }
+
     /// <summary>A watched repo with no folder has none to show: Not on this PC.</summary>
     [Fact]
     public async Task A_watched_repo_with_no_folder_has_a_null_folder()
