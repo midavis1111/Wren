@@ -30,6 +30,9 @@ public sealed class FakeGitHub : IAsyncLifetime
     /// <summary>Every Authorization header it was sent, to check no request went out without one.</summary>
     public ConcurrentQueue<string> Calls { get; } = new();
 
+    /// <summary>Repos (owner/name) the fake stops listing, as when a token loses access to one.</summary>
+    public ConcurrentDictionary<string, byte> Hidden { get; } = new();
+
     /// <summary>Where Wren's GitHub client should point.</summary>
     public string Url { get; private set; } = "";
 
@@ -83,11 +86,12 @@ public sealed class FakeGitHub : IAsyncLifetime
 
     private static IResult forbidden() => Results.Json(new { message = "Resource not accessible by personal access token" }, statusCode: 403);
 
-    private static IResult listRepos(HttpContext context, FakeToken token, int page, int perPage)
+    private IResult listRepos(HttpContext context, FakeToken token, int page, int perPage)
     {
-        var all = Enumerable.Range(1, token.RepoCount).Select(index => $"repo-{index:000}").ToList();
+        var all = Enumerable.Range(1, token.RepoCount).Select(index => $"repo-{index:000}")
+            .Where(name => !Hidden.ContainsKey($"{token.Owner}/{name}")).ToList();
         var slice = all.Skip((page - 1) * perPage).Take(perPage)
-            .Select(name => new { name, full_name = $"{token.Owner}/{name}", owner = new { login = token.Owner } });
+            .Select(name => new { name, full_name = $"{token.Owner}/{name}", owner = new { login = token.Owner }, pushed_at = "2026-11-30T14:10:00Z" });
         if (page * perPage < all.Count)
         {
             var request = context.Request;

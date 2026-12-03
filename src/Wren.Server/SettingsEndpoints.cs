@@ -85,6 +85,7 @@ public static partial class SettingsEndpoints
         settings.MapPost("/accounts/{id}/check", checkAccountAsync);
         settings.MapPost("/check", checkEverythingAsync);
         settings.MapDelete("/accounts/{id}", remove);
+        mapWatched(settings);
     }
 
     /// <summary>The body of an add: a name (empty to name it from the check) and the token.</summary>
@@ -115,15 +116,16 @@ public static partial class SettingsEndpoints
     [System.Text.RegularExpressions.GeneratedRegex("^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$")]
     private static partial System.Text.RegularExpressions.Regex regionShape();
 
-    private static IResult getSettings(AccountStore store, TimeProvider clock)
+    private static IResult getSettings(AccountStore store, RepoStore repos, TimeProvider clock)
     {
         var now = clock.GetUtcNow();
         var accounts = store.All();
+        var accountIds = accounts.Select(account => account.Id).ToHashSet();
         return Results.Json(new
         {
             checkedAt = accounts.Count == 0 ? (DateTimeOffset?)null : accounts.Max(account => account.CheckedAt),
             accounts = accounts.Select(account => view(account, now)).ToArray(),
-            watched = Array.Empty<object>(),
+            watched = repos.All().Select(repo => view(repo, accountIds)).ToArray(),
             onThisPc = new { sessions = new { hookInstalledAt = (DateTimeOffset?)null }, roots = Array.Empty<string>() },
             candidateCount = accounts.Sum(account => account.GitHub?.RepoCount ?? 0),
         });
@@ -243,24 +245,41 @@ public static partial class SettingsEndpoints
         return store.Update(id, current => current with { Name = name }) ? Results.NoContent() : Results.NotFound();
     }
 
-    private static async Task<IResult> checkAccountAsync(string id, AccountStore store, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<IResult> checkAccountAsync(string id, AccountStore store, RepoReader reader, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken)
     {
         var account = store.Find(id);
         if (account?.GitHub is null && account?.Aws is null)
             return Results.NotFound();
         await recheckAsync(account, store, github, aws, clock, cancellationToken);
+        await reader.RefreshAsync(cancellationToken);
         return Results.NoContent();
     }
 
-    private static async Task<IResult> checkEverythingAsync(AccountStore store, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<IResult> checkEverythingAsync(AccountStore store, RepoReader reader, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken)
     {
         await Task.WhenAll(store.All().Select(account => recheckAsync(account, store, github, aws, clock, cancellationToken)));
+        await reader.RefreshAsync(cancellationToken);
         return Results.NoContent();
     }
 
-    // The unwatch flag waits for watched repos (#24); with none yet, removing an account breaks nothing.
-    private static IResult remove(string id, AccountStore store) =>
-        store.Remove(id) ? Results.NoContent() : Results.NotFound();
+    // Answers the watched repos that used the account. With unwatch they stop being watched; without, a GitHub
+    // account's repos stay flagged "can't be read" and an AWS account's lose their AWS account.
+    private static IResult remove(string id, bool? unwatch, AccountStore store, RepoStore repos)
+    {
+        var account = store.Find(id);
+        if (account is null)
+            return Results.NotFound();
+
+        var broken = usedBy(account, repos);
+        store.Remove(id);
+        if (unwatch == true)
+            repos.RemoveWhere(repo => broken.Contains(repo.FullName));
+        else if (account.Aws is not null)
+            repos.UpdateAll(repo => repo.AwsAccountId == id ? repo with { AwsAccountId = null } : repo);
+        else
+            repos.UpdateAll(repo => repo.GitHubAccountId == id ? repo with { CantRead = true } : repo);
+        return Results.Json(new { broken });
+    }
 
     /// <summary>Checks a saved account again, whichever kind it is, and records how it went: its health comes from this.</summary>
     private static Task recheckAsync(StoredAccount account, AccountStore store, GitHubCheck github, AwsCheck aws, TimeProvider clock, CancellationToken cancellationToken) =>

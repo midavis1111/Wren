@@ -95,6 +95,8 @@ export interface WatchedRepo {
   deployBranches: DeployBranch[];
   workflows: Workflow[];
   pipelinesCheckedAt: string | null;
+  /** Its GitHub account no longer lists it (or is gone): flagged "can't be read", not dropped. */
+  cantRead?: boolean;
   /** Where it is on this PC; null when Wren didn't find it. */
   folder: { path: string; branch: string } | null;
   readAt: string | null;
@@ -125,6 +127,8 @@ export interface Candidate {
   pushedAt: string;
   onThisPc: boolean;
   pipelines: number;
+  /** Already a watched repo. */
+  watched?: boolean;
 }
 
 export interface CandidateGroup {
@@ -343,7 +347,7 @@ export const REPO_STATUS_LABELS: Record<RepoStatus, string> = {
 /** What a watched repo shows, most serious first: its GitHub account broken, not on this PC, its AWS account broken. */
 export function repoStatus(repo: WatchedRepo, settings: Settings): RepoStatus {
   const github = findAccount(settings, repo.githubAccountId);
-  if (github && isBroken(github)) return 'cantRead';
+  if (repo.cantRead || (github && isBroken(github))) return 'cantRead';
   if (repo.folder === null) return 'notOnPc';
   const aws = findAccount(settings, repo.awsAccountId);
   if (aws && isBroken(aws) && pipelineCount(repo) > 0) return 'pipelineCantRead';

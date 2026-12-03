@@ -251,7 +251,7 @@ public sealed class AwsAccountTests : SettingsTestKit
         Assert.Equal("wren-laurenshope", kept.GetProperty("profile").GetString());
         Assert.Equal(16, kept.GetProperty("pipelineCount").GetInt32());
 
-        await ReadAsync("DELETE", $"/accounts/{id}?unwatch=false", expected: HttpStatusCode.NoContent);
+        await ReadAsync("DELETE", $"/accounts/{id}?unwatch=false");
         Assert.Empty(await AccountsAsync());
         Assert.DoesNotContain(id, AccountsFile);
     }
