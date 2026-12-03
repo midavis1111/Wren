@@ -121,3 +121,67 @@ test('on the real host: tick a repo, reorder its deploy branches, and both survi
   await page.getByRole('dialog', { name: 'Remove GitHub · e2e-user?' }).getByRole('button', { name: 'Remove' }).click();
   await expect(page).toHaveURL(/\/settings$/);
 });
+
+test('on the real host: leave out a pipeline the check found, and it stays left out after a reload', async ({ page }) => {
+  await page.setViewportSize(NORMAL);
+  await page.goto('/settings');
+  const main = page.getByRole('main');
+
+  // Connect GitHub, then AWS (the fake's two pipelines both build order-export).
+  await main.getByRole('button', { name: 'Connect GitHub' }).click();
+  const github = page.getByRole('dialog', { name: 'Add an account' });
+  await github.getByLabel('Read-only token').focus();
+  await paste(page, TOKEN);
+  await github.getByRole('button', { name: 'Check and save' }).click();
+  await expect(github.getByText('Connected as e2e-user')).toBeVisible();
+  await github.getByRole('button', { name: 'Done' }).click();
+
+  const accounts = main.getByRole('region', { name: 'Accounts' });
+  await accounts.getByRole('button', { name: 'Add an account' }).click();
+  const aws = page.getByRole('dialog', { name: 'Add an account' });
+  await aws.getByRole('button', { name: /AWS/ }).click();
+  await aws.getByLabel('Name').fill('AWS · e2e');
+  await aws.getByRole('button', { name: 'Check and save' }).click();
+  await expect(aws.getByText('Connected to account 4821 0937 1156')).toBeVisible();
+  await aws.getByRole('button', { name: 'Done' }).click();
+
+  // Tick order-export, then check it now, so the pipelines are read before the page looks for them.
+  await page.goto('/settings?pick');
+  await page.locator('label.pick-row', { hasText: 'order-export' }).click();
+  await main.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/settings\?repo=order-export/);
+  await main.getByRole('button', { name: 'Check now' }).first().click();
+
+  const pipelines = main.getByRole('region', { name: 'Pipelines' });
+  const production = pipelines.getByRole('listitem').filter({ hasText: 'e2e-deploy-production' });
+  const staging = pipelines.getByRole('listitem').filter({ hasText: 'e2e-deploy-staging' });
+  await expect(production).toContainText('Builds production · 3 stages, one waits for your approval');
+  await expect(staging).toContainText('Builds main · 2 stages');
+
+  // Leave out production: it shows as left out, staging doesn't, and a reload reads that back from the host.
+  await pipelines.getByRole('button', { name: 'Leave out e2e-deploy-production' }).click();
+  await expect(production.getByText('Left out')).toBeVisible();
+  await expect(staging.getByText('Left out')).toHaveCount(0);
+  await page.reload();
+  await expect(production.getByText('Left out')).toBeVisible();
+  await expect(pipelines.getByRole('button', { name: 'Include e2e-deploy-production' })).toBeVisible();
+
+  // A fresh check doesn't bring it back.
+  await main.getByRole('button', { name: 'Check now' }).first().click();
+  await expect(main.getByRole('button', { name: 'Check now' }).first()).toBeEnabled();
+  await page.reload();
+  await expect(production.getByText('Left out')).toBeVisible();
+
+  // Stop watching the repo and remove both accounts the test added.
+  await page.goto('/settings?pick');
+  await page.locator('label.pick-row', { hasText: 'order-export' }).click();
+  await main.getByRole('button', { name: 'Save' }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  for (const name of ['GitHub · e2e-user', 'AWS · e2e']) {
+    await page.goto('/settings');
+    await main.getByRole('region', { name: 'Accounts' }).getByRole('link', { name: new RegExp(name) }).click();
+    await main.getByRole('button', { name: 'Remove' }).click();
+    await page.getByRole('dialog', { name: `Remove ${name}?` }).getByRole('button', { name: 'Remove' }).click();
+    await expect(page).toHaveURL(/\/settings$/);
+  }
+});

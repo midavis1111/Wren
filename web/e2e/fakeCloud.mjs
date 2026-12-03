@@ -1,6 +1,7 @@
 // GitHub and AWS faked on one loopback port, for the browser tests that run against the real host
 // (settings-real.spec.ts). Wren is started with Wren:GitHub:ApiUrl and Wren:Aws:ServiceUrl pointing here.
-// Usage: node fakeCloud.mjs <port>. Only the calls Wren's checks make are answered.
+// Usage: node fakeCloud.mjs <port>. Only the calls Wren's checks make are answered: on AWS, STS GetCallerIdentity
+// and CodePipeline ListPipelines and GetPipeline.
 
 import { createServer } from 'node:http';
 
@@ -36,16 +37,49 @@ function github(request, response, url) {
   return send(response, 404, { message: 'Not Found' });
 }
 
-// The little CBOR the AWS SDK's CodePipeline client speaks (Smithy RPC v2): short text, arrays and maps only.
-const text = (value) => Buffer.concat([Buffer.from([0x60 | value.length]), Buffer.from(value, 'utf8')]);
+// The little CBOR the AWS SDK's CodePipeline client speaks (Smithy RPC v2): text up to 255 bytes, short arrays and maps.
+function text(value) {
+  const bytes = Buffer.from(value, 'utf8');
+  const head = bytes.length < 24 ? Buffer.from([0x60 | bytes.length]) : Buffer.from([0x78, bytes.length]);
+  return Buffer.concat([head, bytes]);
+}
 const array = (items) => Buffer.concat([Buffer.from([0x80 | items.length]), ...items]);
 const map = (pairs) => Buffer.concat([Buffer.from([0xa0 | pairs.length]), ...pairs.flat()]);
+const cbor = (response, answer) => send(response, 200, answer, 'application/cbor', { 'smithy-protocol': 'rpc-v2-cbor' });
+
+// Both pipelines build order-export through a CodeStar connection: staging from main, production from production,
+// with a manual approval before it deploys.
+const PIPELINES = [
+  { name: 'e2e-deploy-staging', branch: 'main', approval: false },
+  { name: 'e2e-deploy-production', branch: 'production', approval: true },
+];
+
+function action(name, category, provider, configuration) {
+  return map([
+    [text('name'), text(name)],
+    [text('actionTypeId'), map([[text('category'), text(category)], [text('owner'), text('AWS')], [text('provider'), text(provider)], [text('version'), text('1')]])],
+    [text('configuration'), map(Object.entries(configuration).map(([key, value]) => [text(key), text(value)]))],
+  ]);
+}
+
+function pipeline({ name, branch, approval }) {
+  const source = action('Source', 'Source', 'CodeStarSourceConnection', { FullRepositoryId: 'e2e-org/order-export', BranchName: branch });
+  const stages = [map([[text('name'), text('Source')], [text('actions'), array([source])]])];
+  if (approval) stages.push(map([[text('name'), text('Approve')], [text('actions'), array([action('Approve', 'Approval', 'Manual', {})])]]));
+  stages.push(map([[text('name'), text('Deploy')], [text('actions'), array([action('Deploy', 'Deploy', 'CodeDeploy', {})])]]));
+  return map([[text('pipeline'), map([[text('name'), text(name)], [text('stages'), array(stages)]])]]);
+}
 
 function aws(request, response, body) {
   if (request.url?.endsWith('/operation/ListPipelines')) {
-    const names = ['e2e-deploy-staging', 'e2e-deploy-production'];
-    const answer = map([[text('pipelines'), array(names.map((name) => map([[text('name'), text(name)]])))]]);
-    return send(response, 200, answer, 'application/cbor', { 'smithy-protocol': 'rpc-v2-cbor' });
+    return cbor(response, map([[text('pipelines'), array(PIPELINES.map(({ name }) => map([[text('name'), text(name)]])))]]));
+  }
+  if (request.url?.endsWith('/operation/GetPipeline')) {
+    // The request names the pipeline in CBOR; its name shows as plain text in the body. Longest name first, so
+    // e2e-deploy-production is not taken for a shorter name it contains.
+    const found = [...PIPELINES].sort((a, b) => b.name.length - a.name.length).find(({ name }) => body.includes(name));
+    if (!found) return send(response, 400, map([[text('__type'), text('PipelineNotFoundException')]]), 'application/cbor', { 'smithy-protocol': 'rpc-v2-cbor' });
+    return cbor(response, pipeline(found));
   }
   if (body.includes('Action=GetCallerIdentity')) {
     return send(
