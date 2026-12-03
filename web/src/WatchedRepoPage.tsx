@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { SettingsPageProps } from './Settings';
-import { ArrowRightIcon, BackIcon, ChevronDownIcon, ChevronIcon, ChevronUpIcon, CloudIcon, PlusIcon, RefreshIcon, TrashIcon } from './icons';
+import { ArrowRightIcon, BackIcon, ChevronDownIcon, ChevronIcon, ChevronUpIcon, CloudIcon, PencilIcon, PlusIcon, RefreshIcon, TrashIcon } from './icons';
 import { pageNav } from './PickRepos';
 import { settingsApi } from './settingsApi';
 import {
@@ -374,6 +374,42 @@ function AddBranch({ names, save, size, onDone }: { names: string[]; save: (name
   );
 }
 
+/**
+ * A branch's name as a field, in its place: Enter saves the list with the new name where the old one was, Escape
+ * (or an unchanged or empty name) leaves it as it was, and a name already on the list is refused.
+ */
+function RenameBranch({ name, names, save, size, onDone }: { name: string; names: string[]; save: (names: string[]) => void; size: 'normal' | 'large'; onDone: () => void }) {
+  const [value, setValue] = useState(name);
+  const trimmed = value.trim();
+  const taken = trimmed !== name && names.includes(trimmed);
+  const finish = () => {
+    if (taken) return;
+    if (trimmed && trimmed !== name) save(names.map((each) => (each === name ? trimmed : each)));
+    onDone();
+  };
+  return (
+    <span className="repo-rename">
+      <input
+        className="repo-add-input repo-rename-input"
+        data-size={size}
+        aria-label={`New name for ${name}`}
+        value={value}
+        autoFocus
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            finish();
+          } else if (event.key === 'Escape') {
+            onDone();
+          }
+        }}
+      />
+      {taken && <span className="repo-add-note">Already on the list</span>}
+    </span>
+  );
+}
+
 function BranchPipeline({ repo, branch }: { repo: WatchedRepo; branch: DeployBranch }) {
   const leftOut = leftOutFor(repo, branch);
   if (leftOut) {
@@ -410,6 +446,7 @@ function DeployBranches({ view }: { view: RepoView }) {
   const names = repo.deployBranches.map((branch) => branch.name);
   const [adding, setAdding] = useState(false);
   const [dragging, setDragging] = useState<number | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   return (
     <section className="repo-section" aria-labelledby="repo-branches">
@@ -429,7 +466,7 @@ function DeployBranches({ view }: { view: RepoView }) {
             className="repo-row"
             data-dragging={dragging === index || undefined}
             data-missing={!branch.exists || undefined}
-            draggable
+            draggable={renaming !== branch.name}
             onDragStart={(event) => {
               setDragging(index);
               event.dataTransfer.effectAllowed = 'move';
@@ -450,7 +487,11 @@ function DeployBranches({ view }: { view: RepoView }) {
               {index + 1}
             </span>
             <div className="repo-row-main">
-              <span className="repo-branch-name">{branch.name}</span>
+              {renaming === branch.name ? (
+                <RenameBranch name={branch.name} names={names} save={save} size="normal" onDone={() => setRenaming(null)} />
+              ) : (
+                <span className="repo-branch-name">{branch.name}</span>
+              )}
               <span className="repo-row-sub" data-warn={!branch.exists || undefined}>
                 {branchFacts(branch, now)}
               </span>
@@ -459,6 +500,9 @@ function DeployBranches({ view }: { view: RepoView }) {
               <BranchPipeline repo={repo} branch={branch} />
             </div>
             <div className="repo-row-buttons">
+              <button type="button" className="repo-icon-button" data-bare aria-label={`Rename ${branch.name}`} onClick={() => setRenaming(branch.name)}>
+                <PencilIcon size={16} />
+              </button>
               <button type="button" className="repo-icon-button" aria-label="Move up" disabled={index === 0} onClick={() => save(moveItem(names, index, -1))}>
                 <ChevronUpIcon size={16} />
               </button>
@@ -734,7 +778,8 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
   const { repo, now, github, aws, save } = view;
   const names = repo.deployBranches.map((branch) => branch.name);
   const [adding, setAdding] = useState(false);
-  const where = [github?.name, aws?.name, repo.folder ? 'on this PC' : 'not on this PC'].filter(Boolean).join(' · ');
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const where =[github?.name, aws?.name, repo.folder ? 'on this PC' : 'not on this PC'].filter(Boolean).join(' · ');
 
   return (
     <div className="repo-strip">
@@ -777,7 +822,11 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
                 <span className="repo-number" data-large aria-hidden="true">
                   {index + 1}
                 </span>
-                <span className="repo-strip-mono">{branch.name}</span>
+                {renaming === branch.name ? (
+                  <RenameBranch name={branch.name} names={names} save={save} size="large" onDone={() => setRenaming(null)} />
+                ) : (
+                  <span className="repo-strip-mono">{branch.name}</span>
+                )}
               </div>
               <span className="repo-strip-fact" data-warn={!branch.exists || undefined}>
                 {branch.exists ? `Branch exists${branch.lastPushAt ? ` · last push ${ageOf(branch.lastPushAt, now)} ago` : ''}` : 'Branch not found on GitHub'}
@@ -799,6 +848,9 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
               )}
               <span className="spacer" />
               <div className="repo-strip-buttons">
+                <button type="button" className="repo-icon-button" data-large aria-label={`Rename ${branch.name}`} onClick={() => setRenaming(branch.name)}>
+                  <PencilIcon size={22} />
+                </button>
                 <button type="button" className="repo-icon-button" data-large aria-label="Move left" disabled={index === 0} onClick={() => save(moveItem(names, index, -1))}>
                   <BackIcon size={22} />
                 </button>

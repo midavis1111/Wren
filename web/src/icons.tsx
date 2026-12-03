@@ -206,6 +206,16 @@ export function TrashIcon({ size }: { size: number }) {
   );
 }
 
+/** Rename. */
+export function PencilIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M4 20h4L19 9l-4-4L4 16v4z" />
+      <path d="M13 7l4 4" />
+    </Icon>
+  );
+}
+
 /** Move up. */
 export function ChevronUpIcon({ size }: { size: number }) {
   return (
