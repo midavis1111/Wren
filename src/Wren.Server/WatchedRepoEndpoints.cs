@@ -75,10 +75,11 @@ public sealed class RepoReader(AccountStore accounts, RepoStore repos, IGitHubCr
 /// <param name="Folder">Where it is on this PC (#25); null when not found.</param>
 /// <param name="ReadAt">The last time its account's list was read.</param>
 /// <param name="CantRead">Its GitHub account no longer lists it.</param>
+/// <param name="Worktrees">Its other folders on this PC: worktrees of the main clone (#25).</param>
 public sealed record WatchedRepoView(
     string Repo, string FullName, [property: System.Text.Json.Serialization.JsonPropertyName("githubAccountId")] string GitHubAccountId, string? AwsAccountId, string WorkBranches,
     IReadOnlyList<DeployBranchView> DeployBranches, IReadOnlyList<object> Workflows, DateTimeOffset? PipelinesCheckedAt,
-    object? Folder, DateTimeOffset? ReadAt, bool CantRead);
+    object? Folder, DateTimeOffset? ReadAt, bool CantRead, IReadOnlyList<FolderView>? Worktrees = null);
 
 /// <summary>A deploy branch as Settings lists it (<c>DeployBranch</c> in settingsModel.ts).</summary>
 /// <param name="Name">The branch's name.</param>
@@ -148,7 +149,7 @@ public static partial class SettingsEndpoints
     }
 
     // Repos already watched stay as they are; each new one is watched under the first GitHub account that lists it.
-    private static async Task<IResult> setWatchedAsync(SetWatchedRequest body, RepoReader reader, RepoStore repos, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<IResult> setWatchedAsync(SetWatchedRequest body, RepoReader reader, RepoStore repos, FolderDiscovery folders, TimeProvider clock, CancellationToken cancellationToken)
     {
         if (body.Repos is not { } wanted || wanted.Any(name => !fullNameShape(name)))
             return Results.BadRequest();
@@ -172,6 +173,8 @@ public static partial class SettingsEndpoints
             var (accountId, repo) = owners[name];
             return new StoredRepo(repo.FullName, accountId, ReadAt: now, DeployBranches: ["main"]);
         });
+        if (newOnes.Length > 0)
+            await Task.Run(folders.Scan, cancellationToken);
         return Results.NoContent();
     }
 
@@ -202,10 +205,12 @@ public static partial class SettingsEndpoints
         name is not null && name.Split('/') is [{ Length: > 0 } owner, { Length: > 0 } repo]
         && (owner + repo).All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_' or '.');
 
-    private static WatchedRepoView view(StoredRepo repo, IReadOnlySet<string> accountIds) => new(
+    private static WatchedRepoView view(StoredRepo repo, IReadOnlySet<string> accountIds) => view(repo, accountIds, GitFolders.Describe(repo.Folders));
+
+    private static WatchedRepoView view(StoredRepo repo, IReadOnlySet<string> accountIds, (FolderView? Main, FolderView[] Worktrees) folders) => new(
         repo.FullName[(repo.FullName.IndexOf('/') + 1)..], repo.FullName, repo.GitHubAccountId, repo.AwsAccountId, DefaultWorkBranches,
         (repo.DeployBranches ?? ["main"]).Select(name => new DeployBranchView(name, true, null, [], null)).ToArray(),
-        [], repo.PipelinesCheckedAt, null, repo.ReadAt, repo.CantRead || !accountIds.Contains(repo.GitHubAccountId));
+        [], repo.PipelinesCheckedAt, folders.Main, repo.ReadAt, repo.CantRead || !accountIds.Contains(repo.GitHubAccountId), folders.Worktrees);
 
     /// <summary>The watched repos that use an account, as owner/name.</summary>
     private static string[] usedBy(StoredAccount account, RepoStore repos) =>
