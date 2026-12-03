@@ -23,7 +23,7 @@ import {
   type Settings,
   type WatchedRepo,
 } from './settingsModel';
-import { BackLink, Button, LinkButton, Notice, SectionTitle, SettingsFrame, StatusPill } from './SettingsParts';
+import { BackLink, Button, LinkButton, Notice, SettingsFrame, StatusPill } from './SettingsParts';
 import './settings-repos.css';
 
 export const WATCHED_REPOS_HREF = '/settings/watched-repos';
@@ -42,7 +42,7 @@ export function branchFacts(branch: DeployBranch, now: Date): string {
   if (!branch.exists) return 'Branch not found on GitHub';
   const parts = ['Branch exists'];
   if (branch.lastPushAt) parts.push(`last push ${ageOf(branch.lastPushAt, now)} ago`);
-  if (branch.workflows.length > 0) parts.push(`runs ${branch.workflows.join(', ')}`);
+  parts.push(branch.workflows.length > 0 ? `runs ${branch.workflows.join(', ')}` : 'no workflows run here');
   return parts.join(' · ');
 }
 
@@ -164,8 +164,8 @@ function RepoFacts({ view }: { view: RepoView }) {
         <span className="repo-fact-sub">{repo.fullName}</span>
       </Fact>
       <Fact label="AWS">
-        <span className="repo-fact-main">{aws?.name ?? 'No AWS account'}</span>
-        <span className="repo-fact-sub">{aws ? `${plural(pipelines, 'pipeline')} on this repo` : 'No pipelines to read'}</span>
+        <span className="repo-fact-main">{aws?.name ?? 'None'}</span>
+        <span className="repo-fact-sub">{aws ? `${plural(pipelines, 'pipeline')} on this repo` : noPipelineIn(awsAccounts(settings))}</span>
       </Fact>
       <Fact label="On this PC">
         {repo.folder ? (
@@ -186,6 +186,24 @@ function RepoFacts({ view }: { view: RepoView }) {
   );
 }
 
+function awsAccounts(settings: Settings): Account[] {
+  return settings.accounts.filter((account) => account.provider === 'aws');
+}
+
+/** "No pipeline in either AWS account", or in the one there is, or none connected. */
+function noPipelineIn(accounts: Account[]): string {
+  if (accounts.length === 0) return 'No AWS account connected';
+  if (accounts.length === 1) return `No pipeline in ${accounts[0].name}`;
+  return accounts.length === 2 ? 'No pipeline in either AWS account' : 'No pipeline in any AWS account';
+}
+
+/** What a path box says under the branch name: its pipeline (in full), CI only, or neither. */
+function stepWords(branch: DeployBranch): { kind: string; sub: string } {
+  if (branch.pipeline) return { kind: branch.pipeline.name, sub: `Watches ${branch.name}` };
+  if (branch.workflows.length > 0) return { kind: 'CI only', sub: branch.workflows.join(', ') };
+  return { kind: 'No CI · no pipeline', sub: 'Ops shows branches and sessions only' };
+}
+
 // ---------- Path of work ----------
 
 function PathOfWork({ repo }: { repo: WatchedRepo }) {
@@ -201,18 +219,19 @@ function PathOfWork({ repo }: { repo: WatchedRepo }) {
           <span className="repo-step-kind">Work branches</span>
           <span className="repo-step-sub">Sessions work here</span>
         </li>
-        {repo.deployBranches.map((branch) => (
-          <li key={branch.name} className="repo-step">
-            <span className="repo-arrow" aria-hidden="true">
-              <ArrowRightIcon size={16} />
-            </span>
-            <span className="repo-step-name">{branch.name}</span>
-            <span className="repo-step-kind">{branch.pipeline ? `Pipeline: ${branch.name}` : 'CI only'}</span>
-            <span className="repo-step-sub">
-              {branch.pipeline ? `Watches ${branch.name}` : branch.workflows.length > 0 ? branch.workflows.join(', ') : 'No workflows'}
-            </span>
-          </li>
-        ))}
+        {repo.deployBranches.map((branch) => {
+          const words = stepWords(branch);
+          return (
+            <li key={branch.name} className="repo-step">
+              <span className="repo-arrow" aria-hidden="true">
+                <ArrowRightIcon size={16} />
+              </span>
+              <span className="repo-step-name">{branch.name}</span>
+              <span className="repo-step-kind">{words.kind}</span>
+              <span className="repo-step-sub">{words.sub}</span>
+            </li>
+          );
+        })}
       </ol>
     </section>
   );
@@ -270,7 +289,9 @@ function BranchPipeline({ branch }: { branch: DeployBranch }) {
   return (
     <>
       <span className="repo-pipeline-none">No pipeline</span>
-      <span className="repo-row-sub">CI only: nothing deploys from {branch.name}</span>
+      <span className="repo-row-sub">
+        {branch.workflows.length > 0 ? `CI only: nothing deploys from ${branch.name}` : `Nothing deploys from ${branch.name}`}
+      </span>
     </>
   );
 }
@@ -347,6 +368,42 @@ function DeployBranches({ view }: { view: RepoView }) {
   );
 }
 
+function EmptyBox({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="repo-empty-box">
+      <span className="repo-empty-box-title">{title}</span>
+      <span className="repo-row-sub">{children}</span>
+    </div>
+  );
+}
+
+/** set-repo-A-no-ci: when no AWS account has a pipeline for this repo, say where Wren looked. */
+function NoPipelines({ view, idPrefix = '' }: { view: RepoView; idPrefix?: string }) {
+  if (pipelineCount(view.repo) > 0) return null;
+  const accounts = awsAccounts(view.settings);
+  return (
+    <section className="repo-workflows" aria-labelledby={`${idPrefix}repo-pipelines`}>
+      <h2 id={`${idPrefix}repo-pipelines`} className="repo-eyebrow">
+        Pipelines
+      </h2>
+      <EmptyBox title="No pipeline builds this repo">
+        {accounts.length > 0
+          ? `Checked ${joinAnd(accounts.map((account) => account.name))}. That’s fine for a repo that runs only on this PC; Ops leaves out its Pipeline section.`
+          : 'No AWS account is connected, so Wren had nowhere to look. Ops leaves out its Pipeline section.'}
+      </EmptyBox>
+    </section>
+  );
+}
+
+function NoWorkflows({ repo }: { repo: WatchedRepo }) {
+  const branch = repo.deployBranches[0]?.name;
+  return (
+    <EmptyBox title="No workflows in this repo">
+      {`Wren looked in .github/workflows${branch ? ` on ${branch}` : ''}. Ops won’t show CI runs for it; add a workflow on GitHub and Wren finds it at the next check.`}
+    </EmptyBox>
+  );
+}
+
 function Workflows({ repo }: { repo: WatchedRepo }) {
   return (
     <section className="repo-workflows" aria-labelledby="repo-workflows">
@@ -354,7 +411,7 @@ function Workflows({ repo }: { repo: WatchedRepo }) {
         GitHub Actions workflows{repo.workflows.length > 0 ? ' · found, nothing to set' : ''}
       </h2>
       {repo.workflows.length === 0 ? (
-        <p className="repo-empty">No GitHub Actions workflows: Ops shows no CI for this repo.</p>
+        <NoWorkflows repo={repo} />
       ) : (
         <ul className="repo-workflow-list">
           {repo.workflows.map((workflow) => (
@@ -449,7 +506,10 @@ function NormalRepo({ view, actions }: { view: RepoView; actions: Actions }) {
       <hr className="repo-rule" />
       <PathOfWork repo={repo} />
       <DeployBranches view={view} />
-      <Workflows repo={repo} />
+      <div className="repo-bottom" data-two={pipelineCount(repo) === 0 || undefined}>
+        <NoPipelines view={view} />
+        <Workflows repo={repo} />
+      </div>
     </SettingsFrame>
   );
 }
@@ -489,7 +549,9 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
       <div className="repo-strip-path">
         <div className="repo-strip-work">
           <span className="repo-strip-mono">{repo.workBranches}</span>
-          <span className="repo-strip-muted">Work branches. Sessions and CI live here until work reaches {names[0] ?? 'a deploy branch'}.</span>
+          <span className="repo-strip-muted">
+            Work branches. {repo.workflows.length > 0 ? 'Sessions and CI live' : 'Sessions live'} here until work reaches {names[0] ?? 'a deploy branch'}.
+          </span>
         </div>
         {repo.deployBranches.map((branch, index) => (
           <div key={branch.name} className="repo-strip-item">
@@ -516,8 +578,8 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
                 </>
               ) : (
                 <>
-                  <span className="repo-strip-pipeline">No pipeline · CI only</span>
-                  <span className="repo-strip-fact">{branch.workflows.length > 0 ? branch.workflows.join(', ') : 'No workflows'}</span>
+                  <span className="repo-strip-pipeline">{branch.workflows.length > 0 ? 'No pipeline · CI only' : 'No CI · no pipeline'}</span>
+                  <span className="repo-strip-fact">{branch.workflows.length > 0 ? branch.workflows.join(', ') : `No workflows run here · nothing deploys from ${branch.name}`}</span>
                 </>
               )}
               <span className="spacer" />
@@ -537,12 +599,18 @@ function StripRepo({ view, actions }: { view: RepoView; actions: Actions }) {
         ))}
       </div>
       {repo.deployBranches.length === 0 && <p className="repo-empty">No deploy branches. Add one, such as production.</p>}
-      <SectionTitle title="GitHub Actions workflows" count={repo.workflows.length > 0 ? plural(repo.workflows.length, 'workflow') : undefined} />
-      {repo.workflows.length === 0 ? (
-        <p className="repo-empty">No GitHub Actions workflows: Ops shows no CI for this repo.</p>
-      ) : (
-        <p className="repo-strip-muted">{repo.workflows.map((workflow) => workflow.file).join(', ')}</p>
-      )}
+      <NoPipelines view={view} idPrefix="strip-" />
+      {/* Item 31: the same small label head as Pipelines above it. */}
+      <section className="repo-workflows" aria-labelledby="strip-repo-workflows">
+        <h2 id="strip-repo-workflows" className="repo-eyebrow">
+          GitHub Actions workflows{repo.workflows.length > 0 ? ` · ${plural(repo.workflows.length, 'workflow')}` : ''}
+        </h2>
+        {repo.workflows.length === 0 ? (
+          <NoWorkflows repo={repo} />
+        ) : (
+          <p className="repo-strip-muted">{repo.workflows.map((workflow) => workflow.file).join(', ')}</p>
+        )}
+      </section>
     </div>
   );
 }

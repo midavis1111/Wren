@@ -608,6 +608,36 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+
+/* set-repo-A-no-ci: Pipelines and workflows side by side when there is no pipeline to list. */
+.repo-bottom[data-two] {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 32px;
+}
+
+.repo-empty-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1.5px dashed var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.repo-empty-box-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.repo-strip .repo-empty-box-title {
+  font-size: 18px;
+}
+
+.repo-strip .repo-empty-box .repo-row-sub {
+  font-size: 15px;
 }
 
 .repo-workflow-list {

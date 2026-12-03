@@ -9,6 +9,7 @@ import {
   formatDay,
   isBroken,
   plural,
+  repoSettingsHref,
   splitByAge,
   type Candidate,
   type CandidateGroup,
@@ -103,7 +104,8 @@ function Group({
 
 /**
  * Pick repos to watch (set-pick-A): every repo each GitHub account can see, newest push first, with the ones
- * already watched ticked. Save sends the whole ticked list and goes back to Settings.
+ * already watched ticked. Save sends the whole ticked list, then opens the first newly ticked repo (or goes back
+ * to Settings when nothing new was ticked).
  */
 export function PickRepos({ settings, now }: SettingsPageProps) {
   const [groups, setGroups] = useState<CandidateGroup[] | null>(null);
@@ -147,7 +149,12 @@ export function PickRepos({ settings, now }: SettingsPageProps) {
     setSaveFailed(false);
     try {
       await settingsApi.setWatched([...ticked]);
-      pageNav.go(SETTINGS_HREF);
+      // A newly ticked repo opens its page, where the path Wren found gets checked. With several, the first
+      // one ticked opens (the set keeps tick order); the rest are on Settings home.
+      const watched = new Set(settings.watched.map((repo) => repo.fullName));
+      const added = [...ticked].find((fullName) => !watched.has(fullName));
+      const candidate = added ? (groups ?? []).flatMap((group) => group.repos).find((repo) => repo.fullName === added) : undefined;
+      pageNav.go(candidate ? repoSettingsHref(candidate.repo) : SETTINGS_HREF);
     } catch {
       setSaving(false);
       setSaveFailed(true);

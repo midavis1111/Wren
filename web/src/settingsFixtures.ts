@@ -163,7 +163,7 @@ export function busySettings(now: Date): Settings {
           deploys('laurens-hope-locket', 'production', now, 5 * DAY, 4, true),
         ]),
       ),
-      watched(now, 'midavis1111/Wren', 'midavis1111/Wren', 'gh-personal', null, [ciOnly('main', now, 20 * MINUTE, ['ci.yml'])]),
+      watched(now, 'midavis1111/Wren', 'midavis1111/Wren', 'gh-personal', null, [ciOnly('main', now, 20 * MINUTE, [])]),
       watched(now, 'midavis1111/MorningWord', 'midavis1111/MorningWord', 'gh-personal', 'aws-personal', [
         deploys('morningword', 'main', now, 2 * HOUR, 4, false),
       ]),
