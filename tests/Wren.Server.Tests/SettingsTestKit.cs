@@ -19,6 +19,9 @@ public abstract class SettingsTestKit : IAsyncLifetime
     /// <summary>Where the hosts save their settings.</summary>
     protected string DataFolder { get; } = RunningServer.NewDataFolder();
 
+    /// <summary>The one folder the host looks in for repos (Wren:Folders:Roots); empty until a test makes repos in it.</summary>
+    protected string TestRoot { get; } = Path.Combine(RunningServer.NewDataFolder(), "repos");
+
     /// <summary>Where the host's GitHub client points; the fake unless a test says otherwise.</summary>
     protected virtual string GitHubUrl => GitHub.Url;
 
@@ -78,7 +81,7 @@ public abstract class SettingsTestKit : IAsyncLifetime
     }
 
     /// <inheritdoc />
-    public async Task DisposeAsync()
+    public virtual async Task DisposeAsync()
     {
         await Server.DisposeAsync();
         await GitHub.DisposeAsync();
@@ -106,6 +109,7 @@ public abstract class SettingsTestKit : IAsyncLifetime
             Configure = builder =>
             {
                 builder.Configuration["Wren:GitHub:ApiUrl"] = url;
+                builder.Configuration["Wren:Folders:Roots:0"] = TestRoot;
                 builder.Configuration["Wren:Aws:CredentialsFile"] = AwsCredentialsFile;
                 if (UseFakeAws)
                     builder.Services.AddSingleton<IAwsCredentials>(Aws);

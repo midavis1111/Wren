@@ -263,6 +263,12 @@ export async function fakeSettings(page: Page, options: FakeOptions = {}): Promi
         state.watched = state.watched.filter((candidate) => candidate !== repo);
         return done();
       }
+      if (method === 'POST' && third === 'folders' && segments[3] === 'clear') {
+        const path = (body as { path: string }).path;
+        if (repo.folder?.path === path) repo.folder = repo.worktrees?.shift() ?? null;
+        else repo.worktrees = repo.worktrees?.filter((tree) => tree.path !== path);
+        return done();
+      }
       if (method === 'POST' && third === 'check') {
         repo.readAt = iso();
         return done();

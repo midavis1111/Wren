@@ -69,7 +69,7 @@ public sealed class RunningServer : IAsyncLifetime
     {
         Port = findFreePort();
         // No real process check: tests post made-up sessions, and a test that wants one swaps in its own.
-        _app = WrenApp.Create([$"--Wren:Port={Port}", $"--Wren:Ops:DataFolder={DataFolder}", "--Wren:Ops:CheckProcesses=false"], Configure);
+        _app = WrenApp.Create([$"--Wren:Port={Port}", $"--Wren:Ops:DataFolder={DataFolder}", "--Wren:Ops:CheckProcesses=false", $"--Wren:Folders:Roots:0={Path.Combine(DataFolder, "no-repos")}"], Configure);
         await _app.StartAsync();
     }
 

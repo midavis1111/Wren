@@ -121,6 +121,8 @@ export interface WatchedRepo {
   cantRead?: boolean;
   /** Where it is on this PC; null when Wren didn't find it. */
   folder: { path: string; branch: string } | null;
+  /** Its other folders on this PC: worktrees of the main clone. */
+  worktrees?: { path: string; branch: string }[];
   readAt: string | null;
 }
 

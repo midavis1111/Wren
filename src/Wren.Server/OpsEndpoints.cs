@@ -31,7 +31,7 @@ public static class OpsEndpoints
         app.MapPost(DismissPath, dismissAsync);
     }
 
-    private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board)
+    private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders)
     {
         SessionEvent? sessionEvent;
         try
@@ -54,6 +54,7 @@ public static class OpsEndpoints
 
         // An event Ops doesn't use is still a success, so the hook never sees an error.
         board.Apply(sessionEvent);
+        folders.Remember(sessionEvent);
         return Results.NoContent();
     }
 
