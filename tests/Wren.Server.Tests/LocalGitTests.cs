@@ -140,6 +140,29 @@ public sealed class LocalGitTests : SettingsTestKit
         Assert.Equal(["staging", "main"], FolderOn(repo, "main").GetProperty("mergedInto").EnumerateArray().Select(branch => branch.GetString()));
     }
 
+    /// <summary>
+    /// A repo Mike removed every deploy branch from has none here either, as in Settings and the other sources: no
+    /// path steps, with its counts still against main.
+    /// </summary>
+    [Fact]
+    public async Task A_repo_with_no_deploy_branches_has_none_and_still_counts_against_main()
+    {
+        var main = _repos.Clone(Repo, "repo-001");
+        TestRepos.Git(main, "commit", "--allow-empty", "-m", "not pushed");
+        await WatchAsync(Repo);
+        await ReadAsync("PUT", $"/watched/{Uri.EscapeDataString(Repo)}/branches", new { branches = Array.Empty<string>() }, HttpStatusCode.NoContent);
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found
+            && found.GetProperty("deployBranches").GetArrayLength() == 0 && found.GetProperty("folders").GetArrayLength() == 1), Repo)!.Value;
+
+        Assert.Equal("ok", repo.GetProperty("status").GetString());
+        Assert.Equal("main", repo.GetProperty("against").GetString());
+        Assert.Equal(1, FolderOn(repo, "main").GetProperty("ahead").GetInt32());
+        Assert.Equal(0, FolderOn(repo, "main").GetProperty("mergedInto").GetArrayLength());
+        Assert.Equal(0, repo.GetProperty("mergedBranches").GetInt32());
+    }
+
     /// <summary>Ahead and behind count against origin as last fetched, and the fetch time is FETCH_HEAD's.</summary>
     [Fact]
     public async Task Ahead_and_behind_use_the_last_fetched_branch_and_report_the_fetch_time()

@@ -115,8 +115,9 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
 
     private async Task<LocalGitRepo> readRepoAsync(StoredRepo repo, Pass pass, CancellationToken cancellationToken)
     {
-        var deploy = repo.DeployBranches is { Count: > 0 } branches ? branches : ["main"];
-        var against = deploy[0];
+        // A repo with no deploy branches has no path steps; its counts are still against main.
+        var deploy = repo.DeployBranchList();
+        var against = deploy.Count > 0 ? deploy[0] : "main";
         var deploys = repo.BoundPipelines().Any(bound => bound.Pipeline is not null) || (repo.Workflows?.Count ?? 0) > 0;
         var folders = repo.Folders ?? [];
         if (folders.Count == 0)
@@ -140,7 +141,7 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
             Interlocked.Increment(ref pass.Tried);
             try
             {
-                read.Add(await readFolderAsync(folder, deploy, cancellationToken));
+                read.Add(await readFolderAsync(folder, against, deploy, cancellationToken));
                 inspected.Add(folder);
                 Interlocked.Increment(ref pass.Answered);
             }
@@ -155,7 +156,7 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
         }
 
         var home = inspected.FirstOrDefault(folder => folder.IsMain) ?? inspected.FirstOrDefault();
-        var merged = home is null ? null : await mergedAsync(home.Path, deploy, inspected.Select(folder => folder.Branch), cancellationToken);
+        var merged = home is null ? null : await mergedAsync(home.Path, deploy.Count > 0 ? deploy[^1] : against, deploy, inspected.Select(folder => folder.Branch), cancellationToken);
         // FETCH_HEAD is per folder: a fetch run in a worktree writes the worktree's own, not the main clone's.
         var lastFetch = inspected.SelectMany(folder => new[] { folder.CommonDir, folder.GitDir }).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Select(fetchedAt).Max();
 
@@ -170,9 +171,8 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
         return new LocalGitRepo(repo.FullName, problem is null ? LocalGitStatus.Ok : LocalGitStatus.Broken, since, problem, against, lastFetch, merged, ordered, deploy, deploys);
     }
 
-    private async Task<LocalGitFolder> readFolderAsync(GitFolder folder, IReadOnlyList<string> deploy, CancellationToken cancellationToken)
+    private async Task<LocalGitFolder> readFolderAsync(GitFolder folder, string against, IReadOnlyList<string> deploy, CancellationToken cancellationToken)
     {
-        var against = deploy[0];
         var status = await git.RunAsync(folder.Path, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], cancellationToken);
 
         int unpushed;
@@ -239,13 +239,13 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
         return count;
     }
 
-    // Local branches merged into origin's last deploy branch, leaving out deploy branches and checked-out ones.
-    private async Task<int?> mergedAsync(string folder, IReadOnlyList<string> deploy, IEnumerable<string> checkedOut, CancellationToken cancellationToken)
+    // Local branches merged into origin's last deploy branch, leaving out it, the deploy branches and checked-out ones.
+    private async Task<int?> mergedAsync(string folder, string last, IReadOnlyList<string> deploy, IEnumerable<string> checkedOut, CancellationToken cancellationToken)
     {
         try
         {
-            var output = await git.RunAsync(folder, ["for-each-ref", $"--merged=refs/remotes/origin/{deploy[^1]}", "--format=%(refname:short)", "refs/heads/"], cancellationToken);
-            var keep = new HashSet<string>(deploy.Concat(checkedOut), StringComparer.Ordinal);
+            var output = await git.RunAsync(folder, ["for-each-ref", $"--merged=refs/remotes/origin/{last}", "--format=%(refname:short)", "refs/heads/"], cancellationToken);
+            var keep = new HashSet<string>(deploy.Concat(checkedOut).Append(last), StringComparer.Ordinal);
             return output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Count(branch => !keep.Contains(branch));
         }
         catch (Exception exception) when (exception is GitCommandException or TimeoutException)

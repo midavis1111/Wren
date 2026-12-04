@@ -41,6 +41,12 @@ public sealed record StoredRepo(
     bool AwsChosen = false)
 {
     /// <summary>
+    /// Its deploy branches in order, for every reader: main for a repo saved before they were (#26), and none for a
+    /// repo Mike removed them all from.
+    /// </summary>
+    public IReadOnlyList<string> DeployBranchList() => DeployBranches ?? ["main"];
+
+    /// <summary>
     /// Each deploy branch with the pipeline bound to it: the first pipeline, not left out, that builds that branch.
     /// Settings shows these; Ops reads only these.
     /// </summary>
@@ -48,7 +54,7 @@ public sealed record StoredRepo(
     {
         var leftOut = LeftOutPipelines ?? [];
         var pipelines = (Pipelines ?? []).Where(pipeline => !leftOut.Contains(pipeline.Name)).ToList();
-        return [.. (DeployBranches ?? ["main"]).Select(name =>
+        return [.. DeployBranchList().Select(name =>
             (name, pipelines.FirstOrDefault(candidate => candidate.Branch.Equals(name, StringComparison.OrdinalIgnoreCase))))];
     }
 

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Wren.Server.Tests;
 
@@ -216,6 +218,27 @@ public sealed class GitHubActionsTests : SettingsTestKit
             Assert.Equal("ok", RepoIn(sources, Repo)!.Value.GetProperty("status").GetString());
         }
         Assert.Equal(asked, GitHub.Requests.Count(request => request.Path == RunsPath));
+    }
+
+    /// <summary>What Wren keeps of GitHub's answers doesn't grow with every run: a run that ended takes its kept answers with it.</summary>
+    [Fact]
+    public async Task A_run_that_ended_no_longer_has_its_answers_kept()
+    {
+        GitHub.Runs[Repo] = [Running(1, 10, "ci.yml", "main", "build", 3, 2, "Unit tests", 1)];
+        await WatchAsync(WorkToken, "laurenshope", Repo);
+        var reader = Server.Services.GetServices<IHostedService>().OfType<GitHubReader>().Single();
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Runs(found).Length == 1);
+
+        // The run list, the run's jobs and its workflow's passing runs.
+        Assert.Equal(3, reader.KeptAnswers);
+
+        GitHub.Runs[Repo] = [Finished(1, 10, "ci.yml", "main", passed: true, minutesAgo: 0)];
+        await waitForAsync(() => reader.KeptAnswers == 1);
+
+        // A repo no longer watched keeps nothing.
+        await ReadAsync("PUT", "/watched", new { repos = Array.Empty<string>() }, HttpStatusCode.NoContent);
+        await waitForAsync(() => reader.KeptAnswers == 0);
     }
 
     private static async Task waitForAsync(Func<bool> done)

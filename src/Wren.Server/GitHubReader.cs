@@ -89,13 +89,72 @@ public sealed class GitHubReader(
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, PropertyNameCaseInsensitive = true };
 
-    private readonly ConcurrentDictionary<string, (string? ETag, string Body)> _answers = new();
-    private readonly ConcurrentDictionary<(long Id, int Attempt), (string? Job, ActionsStep? Step)> _failedSteps = new();
-    private readonly ConcurrentDictionary<string, (int? Seconds, DateTimeOffset At)> _usual = new();
+    private readonly ConcurrentDictionary<string, RepoCache> _caches = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SourceSlot<bool>> _accountSlots = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _waitUntil = new();
     private readonly ConcurrentDictionary<string, ActionsRepo> _repos = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _brokenSince = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How many of GitHub's answers are kept for the next conditional read, across every watched repo.</summary>
+    public int KeptAnswers => _caches.Values.Sum(cache => cache.Count);
+
+    /// <summary>
+    /// What is kept of one repo between reads. Only its account's read touches it, one read at a time; the lock is
+    /// for counting from outside.
+    /// </summary>
+    private sealed class RepoCache
+    {
+        private readonly Dictionary<string, (string? ETag, string Body)> _answers = [];
+        private readonly HashSet<string> _asked = [];
+
+        /// <summary>The job and step each failed attempt failed at, by run id and attempt.</summary>
+        public Dictionary<(long Id, int Attempt), (string? Job, ActionsStep? Step)> FailedSteps { get; } = [];
+
+        /// <summary>Each workflow's usual time, and when it was read.</summary>
+        public Dictionary<long, (int? Seconds, DateTimeOffset At)> Usual { get; } = [];
+
+        /// <summary>How many answers are kept.</summary>
+        public int Count
+        {
+            get
+            {
+                lock (_answers)
+                    return _answers.Count;
+            }
+        }
+
+        /// <summary>A read starts: nothing asked for yet.</summary>
+        public void Start() => _asked.Clear();
+
+        /// <summary>The last answer to a request, and marks it as still wanted by this read.</summary>
+        public (string? ETag, string? Body) Last(string key)
+        {
+            _asked.Add(key);
+            return _answers.TryGetValue(key, out var last) ? last : default;
+        }
+
+        /// <summary>Keeps a new answer.</summary>
+        public void Keep(string key, string? etag, string body)
+        {
+            lock (_answers)
+                _answers[key] = (etag, body);
+        }
+
+        /// <summary>
+        /// A read finished: answers it didn't want (a run that ended, another account's) and failed attempts that no
+        /// longer show are dropped, so neither grows for as long as Wren runs.
+        /// </summary>
+        public void Trim(IReadOnlySet<(long Id, int Attempt)> failedNow)
+        {
+            lock (_answers)
+            {
+                foreach (var key in _answers.Keys.Where(key => !_asked.Contains(key)).ToList())
+                    _answers.Remove(key);
+            }
+            foreach (var key in FailedSteps.Keys.Where(key => !failedNow.Contains(key)).ToList())
+                FailedSteps.Remove(key);
+        }
+    }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -125,6 +184,10 @@ public sealed class GitHubReader(
             // Repos no longer watched leave.
             foreach (var gone in _repos.Keys.Where(name => !watched.Any(repo => same(repo.FullName, name))).ToList())
                 _repos.TryRemove(gone, out _);
+            foreach (var gone in _caches.Keys.Where(name => !watched.Any(repo => same(repo.FullName, name))).ToList())
+                _caches.TryRemove(gone, out _);
+            foreach (var gone in _brokenSince.Keys.Where(name => !watched.Any(repo => same(repo.FullName, name))).ToList())
+                _brokenSince.TryRemove(gone, out _);
 
             var now = clock.GetUtcNow();
             var accountViews = new Dictionary<string, AccountRead>();
@@ -286,7 +349,7 @@ public sealed class GitHubReader(
         var relevant = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var repo in watched)
         {
-            var branches = new HashSet<string>(repo.DeployBranches ?? ["main"], StringComparer.Ordinal);
+            var branches = new HashSet<string>(repo.DeployBranchList(), StringComparer.Ordinal);
             foreach (var row in sessions.Where(row => same(row.Repo, repo.FullName)))
                 branches.UnionWith(row.Sessions.Where(session => session.State != SessionState.Ended && session.Branch.Length > 0).Select(session => session.Branch));
             if (local is not null && local.TryGetValue(repo.FullName, out var git))
@@ -298,15 +361,17 @@ public sealed class GitHubReader(
 
     private async Task<ActionsRepo> readRepoAsync(GitHubClient client, string accountId, StoredRepo repo, HashSet<string> relevant, CancellationToken cancellationToken)
     {
-        var list = await getAsync<RunsAnswer>(client, accountId, $"repos/{repo.FullName}/actions/runs?per_page={RunsPerRead}", cancellationToken);
+        var cache = _caches.GetOrAdd(repo.FullName, _ => new RepoCache());
+        cache.Start();
+        var list = await getAsync<RunsAnswer>(client, cache, accountId, $"repos/{repo.FullName}/actions/runs?per_page={RunsPerRead}", cancellationToken);
         var all = (list?.WorkflowRuns ?? []).Where(run => run.HeadBranch is not null).OrderByDescending(run => run.CreatedAt).ToList();
 
         var shown = new List<ActionsRun>();
         foreach (var run in all.Where(run => run.Status != "completed"))
         {
             var queued = run.Status != "in_progress";
-            (string? Job, ActionsStep? Step) at = queued ? (null, null) : currentStep(await getAsync<JobsAnswer>(client, accountId, $"repos/{repo.FullName}/actions/runs/{run.Id}/jobs", cancellationToken));
-            var usual = queued ? null : await usualAsync(client, accountId, repo.FullName, run.WorkflowId, cancellationToken);
+            (string? Job, ActionsStep? Step) at = queued ? (null, null) : currentStep(await getAsync<JobsAnswer>(client, cache, accountId, $"repos/{repo.FullName}/actions/runs/{run.Id}/jobs", cancellationToken));
+            var usual = queued ? null : await usualAsync(client, cache, accountId, repo.FullName, run.WorkflowId, cancellationToken);
             shown.Add(new ActionsRun(run.Id, workflowOf(run), run.HeadBranch!, queued ? "queued" : "running", at.Job, at.Step, run.RunStartedAt ?? run.CreatedAt, usual, null, null));
         }
 
@@ -316,18 +381,21 @@ public sealed class GitHubReader(
             .GroupBy(run => (run.WorkflowId, run.HeadBranch))
             .Select(group => group.First())
             .ToList();
+        var failedNow = new HashSet<(long Id, int Attempt)>();
         foreach (var run in finished.Where(run => run.Conclusion != "success"))
         {
-            if (!_failedSteps.TryGetValue((run.Id, run.RunAttempt), out var failedAt))
+            failedNow.Add((run.Id, run.RunAttempt));
+            if (!cache.FailedSteps.TryGetValue((run.Id, run.RunAttempt), out var failedAt))
             {
                 // A failed attempt doesn't change: its jobs are read once. A re-run keeps the run's id, so the attempt is part of the key.
-                failedAt = failedStep(await getAsync<JobsAnswer>(client, accountId, $"repos/{repo.FullName}/actions/runs/{run.Id}/jobs", cancellationToken));
-                _failedSteps[(run.Id, run.RunAttempt)] = failedAt;
+                failedAt = failedStep(await getAsync<JobsAnswer>(client, cache, accountId, $"repos/{repo.FullName}/actions/runs/{run.Id}/jobs", cancellationToken));
+                cache.FailedSteps[(run.Id, run.RunAttempt)] = failedAt;
             }
             var started = run.RunStartedAt ?? run.CreatedAt;
             shown.Add(new ActionsRun(run.Id, workflowOf(run), run.HeadBranch!, "failed", failedAt.Job, failedAt.Step, started, null, (int)Math.Max(0, (run.UpdatedAt - started).TotalSeconds), null));
         }
 
+        cache.Trim(failedNow);
         var passed = finished.Where(run => run.Conclusion == "success").ToList();
         return new ActionsRepo(
             repo.FullName, accountId, "ok", null, null, shown,
@@ -336,15 +404,19 @@ public sealed class GitHubReader(
     }
 
     // The median of a workflow's last 10 passing runs, kept for an hour.
-    private async Task<int?> usualAsync(GitHubClient client, string accountId, string fullName, long workflowId, CancellationToken cancellationToken)
+    private async Task<int?> usualAsync(GitHubClient client, RepoCache cache, string accountId, string fullName, long workflowId, CancellationToken cancellationToken)
     {
-        var key = $"{fullName}#{workflowId}";
+        var path = $"repos/{fullName}/actions/workflows/{workflowId}/runs?status=success&per_page=10";
         var now = clock.GetUtcNow();
-        if (_usual.TryGetValue(key, out var kept) && now - kept.At < UsualKeptFor)
+        if (cache.Usual.TryGetValue(workflowId, out var kept) && now - kept.At < UsualKeptFor)
+        {
+            // Not asked this time, but its answer is wanted when the hour is up.
+            cache.Last(answerKey(accountId, path));
             return kept.Seconds;
-        var answer = await getAsync<RunsAnswer>(client, accountId, $"repos/{fullName}/actions/workflows/{workflowId}/runs?status=success&per_page=10", cancellationToken);
+        }
+        var answer = await getAsync<RunsAnswer>(client, cache, accountId, path, cancellationToken);
         var seconds = Median((answer?.WorkflowRuns ?? []).Select(run => (run.UpdatedAt - (run.RunStartedAt ?? run.CreatedAt)).TotalSeconds).Where(value => value > 0));
-        _usual[key] = (seconds, now);
+        cache.Usual[workflowId] = (seconds, now);
         return seconds;
     }
 
@@ -384,16 +456,19 @@ public sealed class GitHubReader(
         run.Path is { Length: > 0 } path ? Path.GetFileName(path.Split('@')[0]) : run.Name ?? "workflow";
 
     // A conditional GET: an unchanged answer (304) is read from the last one, which costs nothing against the limit.
-    private async Task<T?> getAsync<T>(GitHubClient client, string accountId, string path, CancellationToken cancellationToken)
+    private static async Task<T?> getAsync<T>(GitHubClient client, RepoCache cache, string accountId, string path, CancellationToken cancellationToken)
     {
-        var key = $"{accountId} {path}";
-        _answers.TryGetValue(key, out var last);
+        var key = answerKey(accountId, path);
+        var last = cache.Last(key);
         var answer = await client.GetIfChangedAsync(path, last.Body is null ? null : last.ETag, cancellationToken);
         var body = answer.NotModified ? last.Body : answer.Body;
         if (!answer.NotModified && answer.Body is not null)
-            _answers[key] = (answer.ETag, answer.Body);
+            cache.Keep(key, answer.ETag, answer.Body);
         return body is null ? default : JsonSerializer.Deserialize<T>(body, Json);
     }
+
+    // An answer belongs to the account that asked: another token's ETag is never sent.
+    private static string answerKey(string accountId, string path) => $"{accountId} {path}";
 
     private static bool same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
