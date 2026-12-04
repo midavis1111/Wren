@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Wren.Server;
 
 /// <summary>A simulated account: one of the design sample's, never one of Mike's.</summary>
@@ -64,7 +66,8 @@ public enum FireResult
 
 /// <summary>
 /// Turns a named simulation into the same calls a real source makes: a simulated session event is applied to the
-/// simulated board through <see cref="SessionBoard.Apply"/>, as the hook's events are, and simulated repos are
+/// simulated board through <see cref="SessionBoard.Apply"/>, as the hook's events are (a restored session through
+/// <see cref="SessionBoard.Restore"/>, as the saved board is loaded), and simulated repos are
 /// reported to the simulated sources as reads, as the real readers report theirs. Holds the one catalog of
 /// simulations: a later feature adds its own by registering them in the constructor here, and nowhere else. Each
 /// simulation picks its own target on the simulated board as it stands.
@@ -112,6 +115,36 @@ public sealed class Simulator
         ("midavis1111/Wren", "issue-35", "Build the Test page"),
     ];
 
+    // What a session started beside another is asked: the coordinator and side sessions case. The list goes round.
+    private static readonly IReadOnlyList<string> SidePrompts =
+    [
+        "Side session: write the tests for this branch",
+        "Side session: review the diff so far",
+        "Side session: update the docs to match",
+    ];
+
+    // The task list a simulated session keeps, as the task-list tool would send it.
+    private static readonly IReadOnlyList<string> TaskSample =
+    [
+        "Read the ticket and the code it touches",
+        "Write the failing tests",
+        "Build the change",
+        "Run the full test suite",
+        "Review the diff",
+    ];
+
+    // A command long enough to wrap on the board and in session detail.
+    private const string LongCommand =
+        "dotnet test LaurensHope.Inventory.slnx --configuration Release --filter \"FullyQualifiedName~LowStockReportTests|FullyQualifiedName~AdminDashboardTests\" "
+        + "--logger \"trx;LogFileName=low-stock-report.trx\" --results-directory ./artifacts/test-results --collect \"XPlat Code Coverage\" "
+        + "-- RunConfiguration.TestSessionTimeout=600000";
+
+    private const string TaskListTool = "mcp__ccd_turn__update_plan";
+    private const string NoneWorking = "No simulated session is Working";
+
+    // How long ago a restored session last reported: the "last known, N min ago" on its row.
+    private static readonly TimeSpan RestoredAgo = TimeSpan.FromMinutes(12);
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
@@ -120,6 +153,7 @@ public sealed class Simulator
     private readonly List<Simulation> _catalog = [];
     private readonly List<StartedSession> _sessions = [];
     private int _started;
+    private int _samplesUsed;
     private DateTimeOffset? _readingSince;
 
     /// <summary>Registers every simulation.</summary>
@@ -129,9 +163,41 @@ public sealed class Simulator
         _clock = clock;
 
         register("session-start", "A session starts", OpsArea, SessionsGroup, () => null, startSession);
-        register("session-working", "A session goes Working", OpsArea, SessionsGroup,
-            () => waitingSession() is null ? "No simulated session is waiting" : null,
-            () => apply(waitingSession()!, "UserPromptSubmit", prompt: true));
+        register("session-start-same-branch", "Another session starts on the same branch", OpsArea, SessionsGroup,
+            () => _sessions.Count == 0 ? "No simulated session to start beside" : null, startBeside);
+        registerSession("session-working", "A session goes Working", "No simulated session is waiting",
+            view => view.State is SessionState.YourTurn or SessionState.NeedsYou,
+            session => apply(session, "UserPromptSubmit", hookEvent => hookEvent with { Prompt = session.Prompt }));
+        registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working,
+            session => apply(session, "Stop", hookEvent => hookEvent with
+            {
+                LastAssistantMessage = "That’s built and the tests pass. Have a look, and say the word when you want it committed.",
+            }));
+        registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working,
+            session => apply(session, "PermissionRequest", hookEvent => hookEvent with { ToolName = "Bash", ToolInput = json(new { command = LongCommand }) }));
+        registerSession("session-fails", "A session’s turn fails (rate limit)", NoneWorking, working,
+            session => apply(session, "StopFailure", hookEvent => hookEvent with
+            {
+                Error = "rate_limit",
+                LastAssistantMessage = "Rate limit reached. The turn stopped before it finished; try again in a few minutes.",
+            }));
+        registerSession("session-tasks", "A session’s task list appears", "No Working simulated session needs a task list",
+            view => working(view) && (view.Tasks is null || view.Tasks.All(step => step.Status == TaskLists.Completed)),
+            session => taskList(session, new { items = TaskSample.Select((content, index) => new { content, status = index == 0 ? TaskLists.InProgress : TaskLists.Pending }) }));
+        registerSession("session-task-advance", "A session’s task list advances a step", "No Working simulated session has a step left",
+            view => working(view) && view.Tasks is not null && view.Tasks.Any(step => step.Status != TaskLists.Completed),
+            session => taskList(session, new { advance = true }));
+        registerSession("subagent-start", "A subagent starts", NoneWorking, working,
+            session => apply(session, "SubagentStart", hookEvent => hookEvent with { AgentId = "sim-agent" }));
+        registerSession("subagent-stop", "A subagent stops", "No simulated session has a subagent running",
+            view => view.Subagents > 0,
+            session => apply(session, "SubagentStop", hookEvent => hookEvent with { AgentId = "sim-agent" }));
+        registerSession("session-ends", "A session ends", "No simulated session is still going",
+            view => view.State != SessionState.Ended,
+            session => apply(session, "SessionEnd"));
+        registerSession("session-last-known", "A session is restored, last known", "No simulated session to restore",
+            view => view.State != SessionState.Ended && !view.LastKnown,
+            restore);
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -186,6 +252,7 @@ public sealed class Simulator
         {
             _sessions.Clear();
             _started = 0;
+            _samplesUsed = 0;
             _readingSince = null;
             _mode.SimulatedBoard.Clear();
             _mode.SimulatedSources.Clear();
@@ -210,39 +277,78 @@ public sealed class Simulator
     private void register(string id, string label, string area, string group, Func<string?> cantApply, Action fire) =>
         _catalog.Add(new Simulation(id, label, area, group, cantApply, fire));
 
+    // A session event: it acts on the newest simulated session the board shows as a target, and can't apply with none.
+    private void registerSession(string id, string label, string noTarget, Func<SessionView, bool> isTarget, Action<StartedSession> fire) =>
+        register(id, label, OpsArea, SessionsGroup, () => newest(isTarget) is null ? noTarget : null, () => fire(newest(isTarget)!));
+
     private static SimulationView view(Simulation simulation)
     {
         var problem = simulation.CantApply();
         return new SimulationView(simulation.Id, simulation.Label, problem is null, problem);
     }
 
+    private static bool working(SessionView view) => view.State == SessionState.Working;
+
+    private static JsonElement json(object value) => JsonSerializer.SerializeToElement(value);
+
     // A new session on the next sample's repo and branch: it waits for its first prompt, as a real one does.
     private void startSession()
     {
-        var sample = SessionSamples[_started % SessionSamples.Count];
-        _started++;
-        var session = new StartedSession($"sim-{_started:0000}", sample.Repo, sample.Branch, sample.Prompt);
-        _sessions.Add(session);
-        apply(session, "SessionStart");
+        var sample = SessionSamples[_samplesUsed % SessionSamples.Count];
+        _samplesUsed++;
+        start(sample.Repo, sample.Branch, sample.Prompt);
     }
 
-    // One hook event for a simulated session, through the entry point the hook's own events use.
-    private void apply(StartedSession session, string hookEventName, bool prompt = false) =>
-        _mode.SimulatedBoard.Apply(new SessionEvent(
-            session.Id, hookEventName, session.Repo, session.Branch,
-            Source: hookEventName == "SessionStart" ? "startup" : null,
-            Prompt: prompt ? session.Prompt : null,
-            Cwd: worktreeOf(session)));
-
-    // The newest simulated session waiting on Mike (Your turn or Needs you), or null.
-    private StartedSession? waitingSession()
+    // Another session on the newest one's repo and branch: press it twice for a coordinator and two side sessions.
+    private void startBeside()
     {
-        var states = _mode.SimulatedBoard.Current().Repos
-            .SelectMany(row => row.Sessions)
-            .ToDictionary(session => session.Id, session => session.State, StringComparer.Ordinal);
-        return _sessions.LastOrDefault(session =>
-            states.TryGetValue(session.Id, out var state) && state is SessionState.YourTurn or SessionState.NeedsYou);
+        var beside = _sessions[^1];
+        var sharing = _sessions.Count(session => session.Repo == beside.Repo && session.Branch == beside.Branch);
+        start(beside.Repo, beside.Branch, SidePrompts[(sharing - 1) % SidePrompts.Count]);
     }
+
+    private void start(string repo, string branch, string prompt)
+    {
+        _started++;
+        var session = new StartedSession($"sim-{_started:0000}", repo, branch, prompt);
+        _sessions.Add(session);
+        apply(session, "SessionStart", hookEvent => hookEvent with { Source = "startup" });
+    }
+
+    // One hook event for a simulated session, through the entry point the hook's own events use. `with` adds the
+    // event's own fields.
+    private void apply(StartedSession session, string hookEventName, Func<SessionEvent, SessionEvent>? with = null)
+    {
+        var hookEvent = new SessionEvent(session.Id, hookEventName, session.Repo, session.Branch, Cwd: worktreeOf(session));
+        _mode.SimulatedBoard.Apply(with?.Invoke(hookEvent) ?? hookEvent);
+    }
+
+    // One call to the task-list tool, as the hook reports it after the tool ran.
+    private void taskList(StartedSession session, object input) =>
+        apply(session, "PostToolUse", hookEvent => hookEvent with { ToolName = TaskListTool, ToolInput = json(input) });
+
+    // Puts the session back as a restart would, having last reported a while ago. Not a hook event: it goes through
+    // the entry point the saved board is loaded with.
+    private void restore(StartedSession session)
+    {
+        var shown = sessionViews()[session.Id];
+        var lastEventAt = _clock.GetUtcNow() - RestoredAgo;
+        _mode.SimulatedBoard.Restore(new SavedSession(session.Repo, shown with
+        {
+            LastEventAt = lastEventAt,
+            StateSince = shown.StateSince < lastEventAt ? shown.StateSince : lastEventAt,
+        }));
+    }
+
+    // The newest simulated session the board shows as a target, or null.
+    private StartedSession? newest(Func<SessionView, bool> isTarget)
+    {
+        var views = sessionViews();
+        return _sessions.LastOrDefault(session => views.TryGetValue(session.Id, out var shown) && isTarget(shown));
+    }
+
+    private Dictionary<string, SessionView> sessionViews() =>
+        _mode.SimulatedBoard.Current().Repos.SelectMany(row => row.Sessions).ToDictionary(session => session.Id, StringComparer.Ordinal);
 
     private static string worktreeOf(StartedSession session) =>
         $"{Repos.First(repo => repo.Name == session.Repo).Folder}-{session.Branch}";
@@ -294,7 +400,7 @@ public sealed class Simulator
     /// <param name="Id">Its session id.</param>
     /// <param name="Repo">Its simulated repo.</param>
     /// <param name="Branch">Its branch.</param>
-    /// <param name="Prompt">What it is asked when it goes Working.</param>
+    /// <param name="Prompt">What it is asked each time it goes Working.</param>
     private sealed record StartedSession(string Id, string Repo, string Branch, string Prompt);
 }
 

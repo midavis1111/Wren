@@ -63,6 +63,73 @@ test('an event that can’t apply right now is unavailable and says why; the res
   expect(calls.reset).toHaveBeenCalledOnce();
 });
 
+/** The Claude sessions group as the server sends it (#36): `available` names the events that have a target. */
+function sessionsCatalog(available: string[]): TestState {
+  const events: [string, string, string][] = [
+    ['session-start', 'A session starts', ''],
+    ['session-start-same-branch', 'Another session starts on the same branch', 'No simulated session to start beside'],
+    ['session-working', 'A session goes Working', 'No simulated session is waiting'],
+    ['session-your-turn', 'A session goes Your turn', 'No simulated session is Working'],
+    ['session-needs-you', 'A session Needs you (long command)', 'No simulated session is Working'],
+    ['session-fails', 'A session’s turn fails (rate limit)', 'No simulated session is Working'],
+    ['session-tasks', 'A session’s task list appears', 'No Working simulated session needs a task list'],
+    ['session-task-advance', 'A session’s task list advances a step', 'No Working simulated session has a step left'],
+    ['subagent-start', 'A subagent starts', 'No simulated session is Working'],
+    ['subagent-stop', 'A subagent stops', 'No simulated session has a subagent running'],
+    ['session-ends', 'A session ends', 'No simulated session is still going'],
+    ['session-last-known', 'A session is restored, last known', 'No simulated session to restore'],
+  ];
+  return {
+    testMode: true,
+    areas: [
+      {
+        id: 'ops',
+        name: 'Ops',
+        groups: [
+          {
+            name: 'Claude sessions',
+            events: events.map(([id, label, why]) => ({ id, label, available: available.includes(id), unavailable: available.includes(id) ? null : why })),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test('the Claude sessions group draws every session event, each unavailable with its reason on an empty board', () => {
+  const calls = show(sessionsCatalog(['session-start']));
+
+  const buttons = within(screen.getByRole('group', { name: 'Claude sessions' })).getAllByRole('button') as HTMLButtonElement[];
+  expect(buttons).toHaveLength(12);
+  expect(buttons.filter((button) => !button.disabled).map((button) => button.textContent)).toEqual(['A session starts']);
+  expect((screen.getByRole('button', { name: 'A session’s turn fails (rate limit)' }) as HTMLButtonElement).title).toBe('No simulated session is Working');
+  expect((screen.getByRole('button', { name: 'A subagent stops' }) as HTMLButtonElement).title).toBe('No simulated session has a subagent running');
+
+  // A button that can't apply fires nothing.
+  fireEvent.click(screen.getByRole('button', { name: 'A session ends' }));
+  expect(calls.fire).not.toHaveBeenCalled();
+});
+
+test('with a Working session its events can be fired, each by its own id', () => {
+  const working = ['session-start', 'session-start-same-branch', 'session-your-turn', 'session-needs-you', 'session-fails', 'session-tasks', 'subagent-start', 'session-ends', 'session-last-known'];
+  const calls = show(sessionsCatalog(working));
+
+  for (const [name, id] of [
+    ['A session Needs you (long command)', 'session-needs-you'],
+    ['A session’s turn fails (rate limit)', 'session-fails'],
+    ['A session’s task list appears', 'session-tasks'],
+    ['A subagent starts', 'subagent-start'],
+    ['Another session starts on the same branch', 'session-start-same-branch'],
+    ['A session is restored, last known', 'session-last-known'],
+  ]) {
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(calls.fire).toHaveBeenLastCalledWith(id);
+  }
+  // Nothing is waiting, no list to advance, no subagent to stop.
+  for (const name of ['A session goes Working', 'A session’s task list advances a step', 'A subagent stops'])
+    expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
+});
+
 test('while test mode is off the switch says so, and nothing can be fired or reset', () => {
   const calls = show(catalog(false));
 

@@ -9,7 +9,7 @@ namespace Wren.Server.Tests;
 /// through the test API, and nothing simulated reaches the real board or its saved file. Driven from outside, as a
 /// page would: the test API over HTTP, and what the board stream then sends.
 /// </summary>
-public sealed class TestModeTests : IAsyncLifetime
+public sealed partial class TestModeTests : IAsyncLifetime
 {
     private const string TestPath = "/api/test";
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
@@ -271,7 +271,12 @@ public sealed class TestModeTests : IAsyncLifetime
 
         Assert.Equal(["ops", "work"], areas.Select(area => area.GetProperty("id").GetString()));
         var sessions = Assert.Single(areas[0].GetProperty("groups").EnumerateArray(), group => group.GetProperty("name").GetString() == "Claude sessions");
-        Assert.Equal(["session-start", "session-working"], sessions.GetProperty("events").EnumerateArray().Select(entry => entry.GetProperty("id").GetString()));
+        string[] expected =
+        [
+            "session-start", "session-start-same-branch", "session-working", "session-your-turn", "session-needs-you", "session-fails",
+            "session-tasks", "session-task-advance", "subagent-start", "subagent-stop", "session-ends", "session-last-known",
+        ];
+        Assert.Equal(expected, sessions.GetProperty("events").EnumerateArray().Select(entry => entry.GetProperty("id").GetString()));
         Assert.All(sessions.GetProperty("events").EnumerateArray(), entry => Assert.False(string.IsNullOrEmpty(entry.GetProperty("label").GetString())));
         Assert.Empty(areas[1].GetProperty("groups").EnumerateArray());
     }

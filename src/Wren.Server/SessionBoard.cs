@@ -183,8 +183,7 @@ public sealed partial class SessionBoard
         {
             if (expired(saved.Session, now) || processGone(saved.Session, report))
                 continue;
-            _sessions[saved.Session.Id] = saved.Session with { LastKnown = true };
-            _repoOf[saved.Session.Id] = saved.Repo;
+            restore(saved);
         }
     }
 
@@ -205,6 +204,19 @@ public sealed partial class SessionBoard
             _repoOf.Clear();
             _failures.Clear();
             _brokenSince = null;
+            changedBoard(save: true);
+        }
+    }
+
+    /// <summary>
+    /// Puts a saved session on the board as a restart does: last known, until it reports again. Test mode's simulator
+    /// restores a simulated session through here, the way the saved board is loaded at start.
+    /// </summary>
+    public void Restore(SavedSession saved)
+    {
+        lock (_lock)
+        {
+            restore(saved);
             changedBoard(save: true);
         }
     }
@@ -319,6 +331,12 @@ public sealed partial class SessionBoard
                 _subscribers.Remove(channel);
             channel.Writer.TryComplete();
         });
+    }
+
+    private void restore(SavedSession saved)
+    {
+        _sessions[saved.Session.Id] = saved.Session with { LastKnown = true };
+        _repoOf[saved.Session.Id] = saved.Repo;
     }
 
     // What one event does to a session; null when it doesn't touch the board.
