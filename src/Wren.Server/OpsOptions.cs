@@ -13,6 +13,12 @@ namespace Wren.Server;
 public sealed record OpsOptions(
     string DataFolder, TimeSpan SweepInterval, bool CheckProcesses, TimeSpan LocalGitInterval, TimeSpan SourceCheckInterval, TimeSpan GitHubInterval, TimeSpan AwsInterval)
 {
+    /// <summary>
+    /// How long a source stays fresh after a good read: two of its own read intervals (20 seconds for Local git, 30 for
+    /// GitHub and AWS), so one missed read doesn't make it stale and two do.
+    /// </summary>
+    public static TimeSpan StaleAfter(TimeSpan readInterval) => readInterval * 2;
+
     /// <summary>Reads <c>Wren:Ops</c>, filling in defaults.</summary>
     public static OpsOptions From(IConfiguration configuration)
     {

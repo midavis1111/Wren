@@ -212,7 +212,10 @@ function planRow(kinds: ('full' | 'slim')[], width: number): StripPlan {
   return { kinds, mode: 'row', fits, fullWidth, slimArea: null };
 }
 
-/** How far a polled source can be trusted, as the server decides it: stale after a minute with no good read. */
+/**
+ * How far a polled source can be trusted, as the server decides it: fresh while its last good read is within two of
+ * its own read intervals (20 sec for Local git, 30 sec for GitHub and AWS), stale after that.
+ */
 export type SourceState = 'fresh' | 'stale' | 'broken';
 
 /**
@@ -253,11 +256,14 @@ export interface LocalGitFolder {
   behind: number | null;
   /** The deploy branches, as last fetched, that already have every commit on its branch; absent when not read. */
   mergedInto?: string[] | null;
+  /** The folder isn't there any more: a deleted worktree, which is normal. A missing folder that isn't gone won't read. */
+  gone?: boolean;
 }
 
 /** A watched repo's folders on this PC. */
 export interface LocalGitRepo {
   repo: string;
+  /** broken: a folder is there but won't read. A folder that is gone doesn't break it. */
   status: 'ok' | 'broken' | 'notOnPc';
   /** When it went broken. */
   since: string | null;
@@ -429,6 +435,18 @@ export function feedFor<T>(feed: Feed<Record<string, T>>, repo: string, empty: T
   if (feed.status === 'notConnected') return feed;
   const found = feed.data[repo] ?? Object.entries(feed.data).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1];
   return { ...feed, data: found ?? empty };
+}
+
+/**
+ * A repo has no pipeline at all: Local git says it never deploys, or AWS has read and has no entry for it (the AWS
+ * source reads only repos with an AWS account and a pipeline bound to one of their deploy branches). A repo with an
+ * AWS entry but no runs has a pipeline bound that hasn't run: it keeps its section, saying nothing is deploying.
+ */
+export function hasNoPipelines(feeds: OpsFeeds, repo: string): boolean {
+  const local = localGitFor(feeds, repo);
+  if (local && local.status !== 'notConnected' && local.data.deploys === false) return true;
+  const aws = feeds.aws;
+  return aws.status !== 'notConnected' && !Object.keys(aws.data).some((name) => name.toLowerCase() === repo.toLowerCase());
 }
 
 /** A repo's Local git, or null when Local git isn't connected or hasn't read it (it isn't watched). */

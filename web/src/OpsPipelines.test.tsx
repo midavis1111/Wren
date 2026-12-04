@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { OpsView } from './OpsBoard';
 import type { Layout } from './layout';
 import { NOT_CONNECTED, type OpsFeeds, type PipelineData, type PipelineRun } from './opsModel';
@@ -110,7 +110,7 @@ test('two pipelines running at once both show their stages, and the one at its a
   const [first, second] = [...pipelineSection().querySelectorAll('.ops-pipeline')];
   expect(first.textContent).toContain('inventory-staging · Stage 2 of 3');
   expect(first.textContent).toContain('staging · Bin transfer cleanup · a41c9e2 · started 3 min ago');
-  expect(stages(first)).toEqual(['SourceDone', 'BuildDeploying, 2 min', 'DeployNot reached']);
+  expect(stages(first)).toEqual(['SourceDone', 'BuildRunning, 2 min', 'DeployNot reached']);
   expect(second.textContent).toContain('inventory-production · Waiting on approval');
   expect(stages(second)).toEqual(['SourceDone', 'BuildDone', 'ApprovalWaiting on you, 30 min', 'DeployNot reached']);
 });
@@ -123,6 +123,72 @@ test('a failed pipeline shows its failed stage, its error and its build’s last
   expect(pipeline.textContent).toContain('Build terminated with state: FAILED');
   expect(within(pipelineSection()).getByText('Last 3 lines of the build log')).toBeTruthy();
   expect(within(pipelineSection()).getByLabelText('inventory-staging build log').textContent).toBe(failed.logLines!.join('\n'));
+});
+
+test('opening a failed build’s log shows its end, where the failure is', () => {
+  show(aws({ pipelines: [failed] }));
+
+  const log = within(pipelineSection()).getByLabelText('inventory-staging build log');
+  let top = 0;
+  Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 480 });
+  Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => (top = value) });
+  const details = log.closest('details')!;
+  details.open = true;
+  fireEvent(details, new Event('toggle'));
+
+  expect(top).toBe(480);
+});
+
+test('a fresh AWS source reads live, on its pill and on the section, like the other sources', () => {
+  show(aws({ pipelines: [staging] }));
+
+  expect(within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem')[3].textContent).toBe('AWS · live');
+  expect(pipelineSection().querySelector('.ops-fresh')?.textContent).toBe('live');
+});
+
+test('stale, the AWS pill and section say when AWS last read, as the other sources do', () => {
+  show(aws({ pipelines: [staging] }, 'stale'));
+
+  expect(within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem')[3].textContent).toBe('AWS · read 2 min ago');
+  expect(pipelineSection().querySelector('[data-fresh="stale"]')?.textContent).toBe('read 2 min ago');
+});
+
+test('with the whole AWS source broken, Pipeline looks broken, not stale: the red pill, the reason and when it last read, and its last runs dimmed', () => {
+  show(aws({ pipelines: [staging] }, 'broken'));
+
+  expect(pipelineSection().querySelector('.ops-cant-read')?.textContent).toBe('Can’t read');
+  expect(pipelineSection().querySelector('.ops-cant-read-detail')?.textContent).toBe('Its AWS account can’t be read. Last read at 2:58 PM CT. Check the account in Settings.');
+  expect(pipelineSection().querySelector('[data-fresh]')).toBeNull();
+  // The last read's runs stay, only inside the dimmed block.
+  expect(pipelineSection().querySelector('.ops-last-read .ops-pipeline')).toBeTruthy();
+  expect(pipelineSection().querySelectorAll('.ops-pipeline')).toHaveLength(1);
+});
+
+test('a repo with no AWS account, or one that never deploys, has no Pipeline section, as Settings says, so no AWS read is claimed', () => {
+  show(aws({ pipelines: [] }), { opened: 'midavis1111/morning-word' });
+  expect(screen.queryByRole('region', { name: 'Pipeline' })).toBeNull();
+  expect(screen.getByRole('region', { name: 'GitHub Actions' })).toBeTruthy();
+  cleanup();
+
+  const neverDeploys: OpsFeeds = {
+    ...aws({ pipelines: [] }),
+    localGit: {
+      status: 'fresh',
+      since: minutesAgo(30),
+      readAt: minutesAgo(0),
+      problem: null,
+      data: {
+        [repo]: { repo, status: 'ok', since: null, problem: null, against: 'main', lastFetchAt: null, mergedBranches: 0, folders: [], deployBranches: ['main'], deploys: false },
+      },
+    },
+  };
+  show(neverDeploys);
+  expect(screen.queryByRole('region', { name: 'Pipeline' })).toBeNull();
+  cleanup();
+
+  // A repo AWS has read, with nothing running, still says so.
+  show(aws({ pipelines: [] }));
+  expect(pipelineSection().textContent).toContain('Nothing deploying');
 });
 
 test('a finished pipeline says when it deployed', () => {
@@ -162,4 +228,7 @@ test('on the strip, a slim card’s pipeline line says what is deploying, waitin
   expect(lines(aws({ pipelines: [production] }, 'fresh', everywhere({ pipelines: [production] })))).toContain('inventory-production: waiting on approval');
   expect(lines(aws({ pipelines: [failed] }, 'fresh', everywhere({ pipelines: [failed] })))).toContain('Pipeline failed at Build');
   expect(lines(aws({ pipelines: [] }, 'fresh', everywhere({ pipelines: [] })))).toContain('Nothing deploying');
+  // Only the repo AWS has read gets a pipeline line; the four with no AWS account get none.
+  expect(lines(aws({ pipelines: [] })).match(/Nothing deploying|Pipeline/g)).toEqual(['Nothing deploying']);
+  expect(lines(aws({ pipelines: [staging] }, 'broken', everywhere({ pipelines: [staging] })))).toContain('Pipeline · can’t read');
 });

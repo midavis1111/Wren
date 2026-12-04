@@ -14,6 +14,7 @@ import {
   failedTurns,
   feedFor,
   feedsFrom,
+  hasNoPipelines,
   hiddenAtStart,
   planOps,
   planStrip,
@@ -266,7 +267,7 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
           </ul>
         </section>
         <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} cantRead={cantRead?.github} />
-        <PipelineSection feed={feedFor(feeds.aws, repo, NO_PIPELINES)} now={now} cantRead={cantRead?.aws} />
+        <PipelineSection feed={feedFor(feeds.aws, repo, NO_PIPELINES)} now={now} cantRead={cantRead?.aws} noPipelines={hasNoPipelines(feeds, repo)} />
       </div>
     </section>
   );
@@ -276,10 +277,11 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
  * A repo that is only Working, on a strip with four or more, or one of the least urgent when the full columns
  * don't all fit: one slim column with its state badge, tap to open.
  */
-/** The slim card's pipeline line: what is deploying, waiting or failed, else that nothing is. */
-function slimPipeline(aws: Feed<PipelineData>): string {
+/** The slim card's pipeline line: what is deploying, waiting or failed, else that nothing is; none for a repo with no pipelines. */
+function slimPipeline(aws: Feed<PipelineData>, noPipelines: boolean): string | null {
+  if (noPipelines) return null;
   if (aws.status === 'notConnected') return 'Pipeline · not connected yet';
-  if (aws.data.status === 'broken') return 'Pipeline · can’t read';
+  if (aws.status === 'broken' || aws.data.status === 'broken') return 'Pipeline · can’t read';
   const runs = aws.data.pipelines;
   const failed = runs.find((run) => run.status === 'failed');
   if (failed) return `Pipeline failed${failed.failedStage ? ` at ${failed.failedStage}` : ''}`;
@@ -302,12 +304,14 @@ function SlimCard({ activity, now, feeds, width }: CardProps) {
   const ci =
     github.status === 'notConnected'
       ? 'CI · not connected yet'
-      : github.data.runs[0]
-        ? `CI ${github.data.runs[0].status}${github.data.runs[0].step ? `: ${github.data.runs[0].step.name}` : ''}`
-        : github.data.passed
-          ? 'CI passed'
-          : 'No recent CI';
-  const pipeline = slimPipeline(aws);
+      : github.status === 'broken' || github.data.status === 'broken'
+        ? 'CI · can’t read'
+        : github.data.runs[0]
+          ? `CI ${github.data.runs[0].status}${github.data.runs[0].step ? `: ${github.data.runs[0].step.name}` : ''}`
+          : github.data.passed
+            ? 'CI passed'
+            : 'No recent CI';
+  const pipeline = slimPipeline(aws, hasNoPipelines(feeds, repo));
 
   return (
     <section className="ops-repo" data-slim="true" data-need={activity.need} aria-label={repo} style={{ width }}>
@@ -326,9 +330,11 @@ function SlimCard({ activity, now, feeds, width }: CardProps) {
         <span className="ops-slim-line" data-muted="true">
           {ci}
         </span>
-        <span className="ops-slim-line" data-muted="true">
-          {pipeline}
-        </span>
+        {pipeline && (
+          <span className="ops-slim-line" data-muted="true">
+            {pipeline}
+          </span>
+        )}
         <span className="spacer" />
         <span className="ops-slim-open">
           Tap to open

@@ -11,7 +11,7 @@ public enum LocalGitStatus
     [JsonStringEnumMemberName("ok")]
     Ok,
 
-    /// <summary>A folder is gone or won't read; the others still show.</summary>
+    /// <summary>A folder is there but won't read; the others still show. A folder that is gone isn't broken.</summary>
     [JsonStringEnumMemberName("broken")]
     Broken,
 
@@ -24,18 +24,20 @@ public enum LocalGitStatus
 /// <param name="Path">The folder.</param>
 /// <param name="Branch">The branch checked out; a short commit id when detached.</param>
 /// <param name="IsMain">The main clone, not a worktree.</param>
-/// <param name="Missing">The folder is gone, or isn't a git folder any more; the counts are then zero.</param>
+/// <param name="Missing">The folder is gone or won't read; the counts are then zero.</param>
 /// <param name="Uncommitted">Files changed, added or untracked, not committed.</param>
 /// <param name="Unpushed">Commits on its branch that are on no branch of origin, as last fetched.</param>
 /// <param name="Ahead">Commits on its branch not on origin's first deploy branch, as last fetched; null when that branch was never fetched.</param>
 /// <param name="Behind">Commits on origin's first deploy branch, as last fetched, not on its branch; null likewise.</param>
 /// <param name="MergedInto">The deploy branches, as last fetched, that already have every commit on its branch; null when not read.</param>
+/// <param name="Gone">The folder isn't there any more: a deleted worktree, which is normal and not a failure.</param>
 public sealed record LocalGitFolder(
-    string Path, string Branch, bool IsMain, bool Missing, int Uncommitted, int Unpushed, int? Ahead, int? Behind, IReadOnlyList<string>? MergedInto = null);
+    string Path, string Branch, bool IsMain, bool Missing, int Uncommitted, int Unpushed, int? Ahead, int? Behind, IReadOnlyList<string>? MergedInto = null,
+    bool Gone = false);
 
 /// <summary>A watched repo's folders on this PC, as Local git last read them.</summary>
 /// <param name="Repo">owner/name.</param>
-/// <param name="Status">Ok, broken (a folder is gone or won't read) or not on this PC.</param>
+/// <param name="Status">Ok, broken (a folder is there but won't read) or not on this PC.</param>
 /// <param name="Since">When it went broken; null otherwise.</param>
 /// <param name="Problem">What is broken, in a few words; null otherwise.</param>
 /// <param name="Against">The deploy branch ahead and behind are counted against: the repo's first.</param>
@@ -100,7 +102,7 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // One bad read must not stop the next; a minute of them makes the source stale.
+            // One bad read must not stop the next; two read intervals of them make the source stale.
             logger.LogWarning(exception, "Local git: the read failed");
             sources.LocalGitFailed();
         }
@@ -131,11 +133,18 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
         string? problem = null;
         foreach (var path in folders)
         {
-            var folder = Directory.Exists(path) ? GitFolders.Inspect(path) : null;
+            // A folder that is gone (a deleted worktree) is normal: its row says so, and the repo isn't broken.
+            if (!Directory.Exists(path))
+            {
+                read.Add(new LocalGitFolder(path, "", false, true, 0, 0, null, null, Gone: true));
+                continue;
+            }
+            var folder = GitFolders.Inspect(path);
             if (folder is null)
             {
+                // It is there, but isn't a git folder any more.
                 read.Add(new LocalGitFolder(path, "", false, true, 0, 0, null, null));
-                problem ??= $"Folder missing: {path}";
+                problem ??= $"Couldn’t read {path}";
                 continue;
             }
             Interlocked.Increment(ref pass.Tried);

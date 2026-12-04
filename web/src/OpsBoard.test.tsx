@@ -242,7 +242,7 @@ test('a connected source says how fresh it is, and shows stale when the server s
   const pills = within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem');
   expect(pills[2].textContent).toBe('GitHub · read 9 min ago');
   expect(pills[2].getAttribute('data-tone')).toBe('stale');
-  expect(pills[3].textContent).toBe('AWS · 1 min ago');
+  expect(pills[3].textContent).toBe('AWS · live');
   expect(pills[3].getAttribute('data-tone')).toBe('live');
   const actions = within(screen.getByRole('region', { name: 'a/b' })).getByRole('region', { name: 'GitHub Actions' });
   expect(actions.querySelector('[data-fresh="stale"]')?.textContent).toBe('read 9 min ago');
@@ -273,7 +273,7 @@ test('GitHub Actions show failed, running and queued runs: step, time since star
 
   const runs = within(screen.getByRole('region', { name: 'GitHub Actions' })).getAllByRole('listitem').map((run) => run.textContent);
   expect(runs[0]).toContain('Failed at Integration tests, step 5 of 7');
-  expect(runs[0]).toContain('ci.yml · issue-142 · 9 min ago · ran 4 min 12 sec');
+  expect(runs[0]).toContain('ci.yml · issue-142-x · 9 min ago · ran 4 min 12 sec');
   expect(runs[0]).toContain('expected 1 match, actual 0');
   expect(runs[1]).toContain('Playwright tests, step 3 of 4');
   expect(runs[1]).toContain('started 18 min ago · usually 6 min');

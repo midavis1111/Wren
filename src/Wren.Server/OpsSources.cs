@@ -7,11 +7,11 @@ namespace Wren.Server;
 [JsonConverter(typeof(JsonStringEnumConverter<SourceState>))]
 public enum SourceState
 {
-    /// <summary>It read well within the last minute.</summary>
+    /// <summary>Its last good read is within two of its own read intervals.</summary>
     [JsonStringEnumMemberName("fresh")]
     Fresh,
 
-    /// <summary>No good read for over a minute: what it shows is as of its last good read.</summary>
+    /// <summary>No good read for over two of its read intervals: what it shows is as of its last good read.</summary>
     [JsonStringEnumMemberName("stale")]
     Stale,
 
@@ -43,13 +43,14 @@ public sealed record SourcesView(
 
 /// <summary>
 /// One polled source's state on the server: what it last read well, and whether it is fresh, stale or broken. Stale
-/// is decided here, by the clock: a minute without a good read. Not thread-safe; <see cref="OpsSources"/> locks.
+/// is decided here, by the clock: <paramref name="staleAfter"/> without a good read. Not thread-safe;
+/// <see cref="OpsSources"/> locks.
 /// </summary>
 /// <typeparam name="T">What it reads.</typeparam>
-public sealed class SourceSlot<T>(T empty)
+/// <param name="empty">What it shows before its first good read.</param>
+/// <param name="staleAfter">A source with no good read for this long is stale: <see cref="OpsOptions.StaleAfter"/> of its read interval.</param>
+public sealed class SourceSlot<T>(T empty, TimeSpan staleAfter)
 {
-    /// <summary>A source with no good read for this long is stale.</summary>
-    public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(1);
 
     private T _data = empty;
     private DateTimeOffset? _firstTry;
@@ -68,7 +69,7 @@ public sealed class SourceSlot<T>(T empty)
         _data = data;
     }
 
-    /// <summary>A read that didn't work, which waiting may fix: nothing changes until a minute has gone by.</summary>
+    /// <summary>A read that didn't work, which waiting may fix: nothing changes until it has gone stale.</summary>
     public void Failed(DateTimeOffset now) => _firstTry ??= now;
 
     /// <summary>
@@ -104,13 +105,13 @@ public sealed class SourceSlot<T>(T empty)
         if (_firstTry is not { } firstTry)
             return null;
         var state = _brokenSince is not null ? SourceState.Broken
-            : _lastGood is { } good && now - good <= StaleAfter ? SourceState.Fresh
+            : _lastGood is { } good && now - good <= staleAfter ? SourceState.Fresh
             : SourceState.Stale;
         var since = _shown is not null && _shown.Status == state ? _shown.Since
             : state switch
             {
                 SourceState.Broken => _brokenSince!.Value,
-                SourceState.Stale => _lastGood is { } last ? last + StaleAfter : firstTry,
+                SourceState.Stale => _lastGood is { } last ? last + staleAfter : firstTry,
                 _ => _lastGood!.Value,
             };
         _shown = new PolledSource<T>(state, since, _lastGood, _problem, _data);
@@ -125,18 +126,19 @@ public sealed class SourceSlot<T>(T empty)
 /// The polled sources Ops reads beside Claude sessions. Each reader reports its reads here; every open page subscribes
 /// (through the board stream) and gets every source, whole, after each read and whenever one goes stale.
 /// </summary>
-public sealed class OpsSources(TimeProvider clock)
+public sealed class OpsSources(TimeProvider clock, OpsOptions options)
 {
     private readonly Lock _lock = new();
-    private readonly SourceSlot<IReadOnlyDictionary<string, LocalGitRepo>> _localGit = new(new Dictionary<string, LocalGitRepo>());
-    private readonly SourceSlot<GitHubSource> _github = new(GitHubSource.Empty);
-    private readonly SourceSlot<AwsSource> _aws = new(AwsSource.Empty);
+    private readonly SourceSlot<IReadOnlyDictionary<string, LocalGitRepo>> _localGit =
+        new(new Dictionary<string, LocalGitRepo>(), OpsOptions.StaleAfter(options.LocalGitInterval));
+    private readonly SourceSlot<GitHubSource> _github = new(GitHubSource.Empty, OpsOptions.StaleAfter(options.GitHubInterval));
+    private readonly SourceSlot<AwsSource> _aws = new(AwsSource.Empty, OpsOptions.StaleAfter(options.AwsInterval));
     private readonly List<Channel<SourcesView>> _subscribers = [];
 
     /// <summary>Local git read every watched repo's folders.</summary>
     public void LocalGitRead(IReadOnlyDictionary<string, LocalGitRepo> repos) => change(now => _localGit.Good(now, repos));
 
-    /// <summary>Local git couldn't read this time; it goes stale if that lasts a minute.</summary>
+    /// <summary>Local git couldn't read this time; it goes stale if that lasts two read intervals.</summary>
     public void LocalGitFailed() => change(_localGit.Failed);
 
     /// <summary>Local git can't read at all: git can't be started.</summary>

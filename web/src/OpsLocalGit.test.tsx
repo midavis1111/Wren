@@ -114,19 +114,57 @@ test('broken, the Local git pill is red and says so', () => {
   expect(pill.getAttribute('title')).toBe('git couldn’t be started');
 });
 
-test('a repo whose folder is gone says it can’t read that folder, and still lists the others', () => {
+test('with the whole Local git source broken, On this PC looks broken, not stale: the red pill, the reason and when it last read, and its last folders dimmed', () => {
+  show(localGit([inventory], 'broken'));
+
+  expect(onThisPc().querySelector('.ops-cant-read')?.textContent).toBe('Can’t read');
+  // git not starting isn't fixed in Settings, so no pointer there.
+  expect(onThisPc().querySelector('.ops-cant-read-detail')?.textContent).toBe('git couldn’t be started. Last read at 2:58 PM CT.');
+  expect(onThisPc().querySelector('[data-fresh]')).toBeNull();
+  expect(within(onThisPc().querySelector('.ops-last-read') as HTMLElement).getAllByRole('listitem')).toHaveLength(2);
+});
+
+test('a fresh Local git source reads live on the section too, like its pill', () => {
+  show(localGit([inventory]));
+
+  expect(onThisPc().querySelector('.ops-fresh')?.textContent).toBe('live');
+});
+
+test('a missing worktree folder isn’t a failure: the head stays as it is, and only its row says Folder missing, with where to clear it', () => {
+  const gone: LocalGitRepo = {
+    ...inventory,
+    folders: [inventory.folders[0], { path: 'D:\\Repos\\inventory-old', branch: '', isMain: false, missing: true, gone: true, uncommitted: 0, unpushed: 0, ahead: null, behind: null }],
+  };
+  show(localGit([gone]));
+
+  const section = onThisPc();
+  // No red pill: a deleted worktree is normal.
+  expect(section.querySelector('.ops-cant-read')).toBeNull();
+  expect(section.querySelector('.ops-section-head .ops-fresh')?.textContent).toBe('live');
+  const rows = within(section).getAllByRole('listitem');
+  expect(rows[0].textContent).toContain('master');
+  expect(rows[1].getAttribute('data-status')).toBe('gone');
+  expect(rows[1].querySelector('.ops-hollow')).toBeTruthy();
+  expect(rows[1].querySelector('.ops-run-title')?.textContent).toBe('Folder missing');
+  expect(rows[1].querySelector('.ops-folder-path')?.textContent).toBe('D:\\Repos\\inventory-old');
+  const clear = within(rows[1]).getByRole('link', { name: 'Clear it in Settings' });
+  expect(clear.getAttribute('href')).toBe('/settings?repo=laurenshope%2Finventory');
+  expect(pills()[1].textContent).toBe('Local git · live');
+});
+
+test('a folder that is there but won’t read is the red Can’t read, and the others still list', () => {
   const broken: LocalGitRepo = {
     ...inventory,
     status: 'broken',
     since: minutesAgo(3),
-    problem: 'Folder missing: D:\\Repos\\inventory-old',
+    problem: 'Couldn’t read D:\\Repos\\inventory-old',
     folders: [inventory.folders[0], { path: 'D:\\Repos\\inventory-old', branch: '', isMain: false, missing: true, uncommitted: 0, unpushed: 0, ahead: null, behind: null }],
   };
   show(localGit([broken]));
 
   const section = onThisPc();
-  expect(section.querySelector('.ops-cant-read')?.textContent).toBe('Can’t read · folder missing');
-  expect(section.textContent).toContain('Folder missing: D:\\Repos\\inventory-old');
+  expect(section.querySelector('.ops-cant-read')?.textContent).toBe('Can’t read · git failed');
+  expect(section.textContent).toContain('Couldn’t read D:\\Repos\\inventory-old');
   const rows = within(section).getAllByRole('listitem');
   expect(rows[0].textContent).toContain('master');
   expect(rows[1].getAttribute('data-status')).toBe('failed');
