@@ -285,8 +285,8 @@ function FlightRow({
               {step.state === 'done' && <CheckIcon size={13} />}
               {step.state === 'running' && <RunningIcon size={13} />}
               {step.state === 'failed' && <CrossIcon size={13} />}
-              {(step.state === 'waiting' || step.state === 'work') && <span className="ops-dot" />}
-              {(step.state === 'notStarted' || step.state === 'notReached') && <span className="ops-hollow" />}
+              {step.state === 'waiting' && <span className="ops-dot" />}
+              {(step.state === 'notStarted' || step.state === 'notReached' || step.state === 'work') && <span className="ops-hollow" />}
               <span>{step.words}</span>
             </div>
           </div>

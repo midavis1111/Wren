@@ -1739,6 +1739,31 @@ kbd {
   margin: 6px 0 0;
 }
 
+/* A folder that is gone (a deleted worktree): normal, so no red. The empty ring, quiet words, where to clear it. */
+.ops-folder[data-status='gone'] .ops-run-title,
+.ops-folder-path {
+  color: var(--muted);
+}
+
+.ops-folder-path {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ops-folder-clear {
+  align-self: flex-start;
+  font-size: 12px;
+  color: var(--text);
+}
+
+/* What a broken source last read, under its red pill and reason: dimmed, so it doesn't read as current. */
+.ops-last-read {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0.6;
+}
+
 .ops-hollow {
   width: 8px;
   height: 8px;
@@ -1775,26 +1800,20 @@ kbd {
   color: var(--faint);
 }
 
+/* One box per step (Claude, pushed, CI, then each deploy branch) or per stage of a real pipeline (#32), sharing the
+   row equally. A box is never narrower than its longest word, so its words wrap only at spaces, never inside one
+   ("Deploying, / 2 of 3"); when the row can't hold every box at that width, it takes fewer per line. */
 .ops-stages,
 .ops-path {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 5px;
 }
 
-/* One column per step: Claude, pushed, CI, then each deploy branch. A column is never narrower than its longest
-   word, so a step's words wrap between words, never inside one. */
-.ops-path {
-  grid-template-columns: none;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(min-content, 1fr);
-}
-
-/* A real pipeline has as many stages as it has (#32): one column each, like the path's. */
-.ops-stages {
-  grid-template-columns: none;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(min-content, 1fr);
+.ops-stages > .ops-stage,
+.ops-path > .ops-path-step {
+  flex: 1 1 0;
+  min-width: min-content;
 }
 
 .ops-pipeline-status {
@@ -1817,6 +1836,14 @@ kbd {
   color: var(--muted);
 }
 
+/* The strip is touched, not clicked: its two text toggles get a 48px tap area. The normal layout keeps them small. */
+[data-layout='strip'] .ops-log summary,
+[data-layout='strip'] .ops-quiet-label {
+  box-sizing: border-box;
+  min-height: 48px;
+  padding-block: calc((48px - 1lh) / 2);
+}
+
 .ops-log pre {
   margin: 6px 0 0;
   max-height: 260px;
@@ -1833,7 +1860,7 @@ kbd {
 }
 
 .ops-path[data-compact] {
-  grid-auto-flow: row;
+  display: grid;
   grid-template-columns: repeat(2, minmax(min-content, 1fr));
 }
 
@@ -1870,10 +1897,6 @@ kbd {
 
 .ops-stage-box[data-state='done'] .icon { color: var(--status-ok); }
 
-/* Work left in a folder (uncommitted, unpushed): On this PC's amber dot, not the running look. */
-.ops-stage-box[data-state='work'] {
-  color: var(--text);
-}
 
 .ops-stage-box[data-state='running'] {
   background: var(--track);
@@ -1897,8 +1920,14 @@ kbd {
 
 .ops-stage-box[data-state='failed'] .icon { color: var(--status-failed); }
 
-.ops-stage-box:is([data-state='notStarted'], [data-state='notReached'], [data-state='notConnected']) {
+.ops-stage-box:is([data-state='notStarted'], [data-state='notReached'], [data-state='notConnected'], [data-state='work']) {
   border: 1.5px dashed var(--line);
+}
+
+/* Work waiting on Mike to push ("2 unpushed"): the not-reached look with ink text. The spinner and the bright
+   border are only for something running. */
+.ops-stage-box[data-state='work'] {
+  color: var(--text);
 }
 
 .ops-stage-box[data-state='notConnected'] {

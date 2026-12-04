@@ -176,7 +176,7 @@ test('a branch with unpushed work but no session still shows its path, and a bro
   expect(path('issue-150-labels')).toEqual(['Claude: No session', 'Pushed: 1 unpushed', 'Actions: Can’t read', 'On staging: Not reached', 'On main: Not reached']);
 });
 
-test('unpushed work on Pushed has the amber dot of work left in a folder, not the running look', () => {
+test('unpushed work on Pushed is waiting on Mike: the empty ring of not reached, never the spinner or the running look', () => {
   show(
     board([[LIB, [session('s1', 'tidy-up')]]]),
     feeds({ git: { [LIB]: local(LIB, ['main'], [folder('tidy-up', { unpushed: 2 })], false) } }),
@@ -185,7 +185,10 @@ test('unpushed work on Pushed has the amber dot of work left in a folder, not th
 
   const box = screen.getByRole('group', { name: 'Path of tidy-up' }).querySelector('[data-step="Pushed"] .ops-stage-box')!;
   expect(box.getAttribute('data-state')).toBe('work');
-  expect(box.querySelector('.ops-dot')).toBeTruthy();
+  expect(box.textContent).toBe('2 unpushed');
+  expect(box.querySelector('.ops-hollow')).toBeTruthy();
+  expect(box.querySelector('.ops-dot')).toBeNull();
+  expect(box.querySelector('.icon')).toBeNull();
 });
 
 test('a repo whose own GitHub and AWS data can’t be read, with both sources fresh, says can’t read on the steps that need them', () => {

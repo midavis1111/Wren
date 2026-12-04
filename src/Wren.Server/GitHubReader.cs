@@ -228,7 +228,7 @@ public sealed class GitHubReader(
 
     private async Task<AccountResult> readAccountAsync(string accountId, IReadOnlyList<StoredRepo> watched, CancellationToken cancellationToken)
     {
-        var slot = _accountSlots.GetOrAdd(accountId, _ => new SourceSlot<bool>(false));
+        var slot = _accountSlots.GetOrAdd(accountId, _ => new SourceSlot<bool>(false, OpsOptions.StaleAfter(options.GitHubInterval)));
         var now = clock.GetUtcNow();
         if (_waitUntil.TryGetValue(accountId, out var until) && until > now)
         {
@@ -269,7 +269,7 @@ public sealed class GitHubReader(
         catch (Exception exception) when (exception is GitHubStatusException or HttpRequestException or JsonException
             || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            // No answer, or not GitHub's: waiting may fix it, and a minute of it makes the account stale.
+            // No answer, or not GitHub's: waiting may fix it, and two read intervals of it make the account stale.
             logger.LogInformation("GitHub: couldn't read with account {AccountId}: {Message}", accountId, exception.Message);
             lock (slot)
                 slot.Failed(now);

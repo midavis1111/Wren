@@ -110,14 +110,23 @@ test('a broken GitHub source shows a red pill with its problem', () => {
   expect(pill.getAttribute('title')).toBe('GitHub can’t be reached');
 });
 
-test('with the whole GitHub source broken, GitHub Actions says can’t read in red with the problem and Settings, not the last runs', () => {
+test('with the whole GitHub source broken, GitHub Actions looks broken, not stale: the red pill, the reason and when it last read, and its last runs dimmed', () => {
   show(github({ runs: [run({})], passed: { count: 2, branches: ['main'] } }, 'broken'));
 
   expect(actions().querySelector('.ops-cant-read')?.textContent).toBe('Can’t read');
-  expect(actions().textContent).toContain('GitHub can’t be reached. Check the account in Settings.');
+  // The reason is on the page, with when GitHub last read and where to fix it.
+  expect(actions().querySelector('.ops-cant-read-detail')?.textContent).toMatch(/^GitHub can’t be reached\. Last read at \d+:\d\d [AP]M CT\. Check the account in Settings\.$/);
   expect(actions().querySelector('[data-fresh]')).toBeNull();
-  expect(actions().textContent).not.toContain('runs passed');
-  expect(within(actions()).queryByText(/Unit tests/)).toBeNull();
+  // The runs from the last read stay, inside the dimmed block, so they don't read as current.
+  const lastRead = actions().querySelector('.ops-last-read')!;
+  expect(lastRead.textContent).toContain('2 runs passed');
+  expect(within(lastRead as HTMLElement).getByText(/Unit tests/)).toBeTruthy();
+});
+
+test('a run’s meta line names its branch in full, never a short form', () => {
+  show(github({ runs: [run({ branch: 'issue-142-bins' })], passed: null }));
+
+  expect(actions().querySelector('.ops-run-meta')?.textContent).toContain('· issue-142-bins ·');
 });
 
 test('a fresh GitHub source reads live, on its pill and on the section, like the other sources', () => {

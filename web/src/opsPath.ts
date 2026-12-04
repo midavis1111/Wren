@@ -9,7 +9,7 @@ import { planOps, type ActionsData, type Feed, type LocalGitRepo, type OpsFeeds,
 /** One step of a piece of work's path, as a stage box draws it. */
 export interface PathStep {
   name: string;
-  /** work: uncommitted or unpushed work left in a folder, drawn with On this PC's amber dot. */
+  /** work: uncommitted or unpushed work waiting on Mike, drawn as not reached (the empty ring) with ink text, never as running. */
   state: 'done' | 'running' | 'waiting' | 'work' | 'failed' | 'notStarted' | 'notReached' | 'notConnected';
   words: string;
 }

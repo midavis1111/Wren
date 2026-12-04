@@ -256,22 +256,48 @@ public sealed class LocalGitTests : SettingsTestKit
         await Assert.ThrowsAsync<InvalidOperationException>(() => new GitRunner().RunAsync(main, ["fetch", "origin"], CancellationToken.None));
     }
 
-    /// <summary>A folder that disappears makes only its repo broken; the other repo and the source stay fine.</summary>
+    /// <summary>A folder that disappears (a deleted worktree) is normal: its row says it is gone, and nothing is broken.</summary>
     [Fact]
-    public async Task A_folder_that_disappears_breaks_only_its_repo()
+    public async Task A_folder_that_disappears_is_gone_not_broken()
     {
         var gone = _repos.Clone(Repo, "repo-001");
         _repos.Clone("laurenshope/repo-002", "repo-002");
         await WatchAsync(Repo, "laurenshope/repo-002");
         await using var stream = await BoardStream.OpenAsync(Server);
-        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } repo && repo.GetProperty("status").GetString() == "ok");
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } repo && repo.GetProperty("folders").GetArrayLength() == 1);
 
         await deleteWhileReadAsync(gone);
 
+        var sources = await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } repo && repo.GetProperty("folders").EnumerateArray().Any(folder => folder.GetProperty("gone").GetBoolean()));
+        var repo = RepoIn(sources, Repo)!.Value;
+        Assert.Equal("ok", repo.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, repo.GetProperty("problem").ValueKind);
+        var folder = Assert.Single(repo.GetProperty("folders").EnumerateArray());
+        Assert.Equal(gone, folder.GetProperty("path").GetString());
+        Assert.True(folder.GetProperty("missing").GetBoolean());
+        Assert.Equal("ok", RepoIn(sources, "laurenshope/repo-002")!.Value.GetProperty("status").GetString());
+        Assert.Equal("fresh", sources.GetProperty("localGit").GetProperty("status").GetString());
+    }
+
+    /// <summary>A folder that is still there but is no git folder any more can't be read: only its repo is broken.</summary>
+    [Fact]
+    public async Task A_folder_that_is_no_longer_a_git_folder_breaks_only_its_repo()
+    {
+        var emptied = _repos.Clone(Repo, "repo-001");
+        _repos.Clone("laurenshope/repo-002", "repo-002");
+        await WatchAsync(Repo, "laurenshope/repo-002");
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } repo && repo.GetProperty("folders").GetArrayLength() == 1);
+
+        await deleteWhileReadAsync(emptied);
+        Directory.CreateDirectory(emptied);
+
         var sources = await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } repo && repo.GetProperty("status").GetString() == "broken");
         var broken = RepoIn(sources, Repo)!.Value;
-        Assert.Contains(gone, broken.GetProperty("problem").GetString());
+        Assert.Contains(emptied, broken.GetProperty("problem").GetString());
         Assert.True(broken.GetProperty("since").ValueKind == JsonValueKind.String);
+        Assert.False(Assert.Single(broken.GetProperty("folders").EnumerateArray()).GetProperty("gone").GetBoolean());
         Assert.Equal("ok", RepoIn(sources, "laurenshope/repo-002")!.Value.GetProperty("status").GetString());
         Assert.Equal("fresh", sources.GetProperty("localGit").GetProperty("status").GetString());
     }
@@ -289,9 +315,12 @@ public sealed class LocalGitTests : SettingsTestKit
         Assert.Empty(repo.GetProperty("folders").EnumerateArray());
     }
 
-    /// <summary>A minute with no good read makes the source stale, by the server's clock; the next good read makes it fresh.</summary>
+    /// <summary>
+    /// Two read intervals with no good read make the source stale, by the server's clock; the next good read makes it
+    /// fresh. Read every 200 ms here, so stale after 400 ms of the test's clock.
+    /// </summary>
     [Fact]
-    public async Task The_source_goes_stale_after_a_minute_without_a_good_read_and_comes_back_fresh()
+    public async Task The_source_goes_stale_after_two_read_intervals_without_a_good_read_and_comes_back_fresh()
     {
         _repos.Clone(Repo, "repo-001");
         await WatchAsync(Repo);
@@ -301,11 +330,11 @@ public sealed class LocalGitTests : SettingsTestKit
         var readAt = fresh.GetProperty("localGit").GetProperty("readAt").GetDateTimeOffset();
 
         _git.Fail = true;
-        _clock.Advance(TimeSpan.FromSeconds(50));
+        _clock.Advance(TimeSpan.FromMilliseconds(350));
         await Task.Delay(500);
         Assert.Equal("fresh", (await stream.NextEventAsync("sources", TimeSpan.FromSeconds(5))).GetProperty("localGit").GetProperty("status").GetString());
 
-        _clock.Advance(TimeSpan.FromSeconds(11));
+        _clock.Advance(TimeSpan.FromMilliseconds(100));
         var stale = await stream.SourcesWhereAsync(candidate => candidate.GetProperty("localGit").GetProperty("status").GetString() == "stale");
         var localGit = stale.GetProperty("localGit");
         // What it shows is the last good read, and says when that was.

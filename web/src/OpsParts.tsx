@@ -21,7 +21,7 @@ import {
   type WorkItem,
 } from './opsModel';
 import { taskProgress, type Board, type SourceView } from './sessionBoard';
-import { accountHref, type OpsCantRead, type OpsPointer, type Provider } from './settingsModel';
+import { accountHref, repoSettingsHref, type OpsCantRead, type OpsPointer, type Provider } from './settingsModel';
 import { TIME_ZONE, formatAge, formatClock } from './time';
 
 /** The anchor a failure pop-up links to: /ops#session-<id>. */
@@ -172,8 +172,8 @@ export function SessionsFreshness({ source, lostSince }: { source: SourceView; l
 
 /**
  * How fresh a polled source reads, the same words for every source, on its pill and its sections: "live" while
- * fresh (the read time on hover), "read 2 min ago" once the server says it is stale. A broken source isn't drawn
- * here: its sections say Can't read instead.
+ * fresh (the read time on hover), "read 2 min ago" once the server says it is stale (two of its read intervals with
+ * no good read). A broken source isn't drawn here: its sections say Can't read instead.
  */
 function freshnessWords(feed: Exclude<Feed<unknown>, { status: 'notConnected' }>, now: Date): string {
   if (!feed.readAt) return 'not read yet';
@@ -208,8 +208,30 @@ function folderWork(folder: LocalGitFolder, against: string): string {
   return parts.length === 0 ? `Clean, ${versus}` : [...parts, versus].join(' · ');
 }
 
-/** One folder on this PC: its branch, whether a session is in it, and what's left in it. */
-function FolderRow({ folder, against, session }: { folder: LocalGitFolder; against: string; session: boolean }) {
+/**
+ * One folder on this PC: its branch, whether a session is in it, and what's left in it. A folder that is gone (a
+ * deleted worktree) is normal, not a failure: the empty ring, and where to clear it. Red is only for a folder that
+ * is there but won't read.
+ */
+function FolderRow({ repo, folder, against, session }: { repo: string; folder: LocalGitFolder; against: string; session: boolean }) {
+  if (folder.gone) {
+    return (
+      <li className="ops-run ops-folder" data-status="gone">
+        <span className="ops-run-icon">
+          <span className="ops-hollow" />
+        </span>
+        <div className="ops-run-text">
+          <span className="ops-run-title">Folder missing</span>
+          <span className="ops-folder-path" title={folder.path}>
+            {folder.path}
+          </span>
+          <a className="ops-folder-clear" href={repoSettingsHref(repo)}>
+            Clear it in Settings
+          </a>
+        </div>
+      </li>
+    );
+  }
   const work = folder.uncommitted > 0 || folder.unpushed > 0;
   const status = folder.missing ? 'failed' : work ? 'work' : 'passed';
   return (
@@ -217,7 +239,7 @@ function FolderRow({ folder, against, session }: { folder: LocalGitFolder; again
       <span className="ops-run-icon">{folder.missing ? <CrossIcon size={15} /> : work ? <span className="ops-dot" /> : <CheckIcon size={14} />}</span>
       <div className="ops-run-text">
         <span className="ops-run-title">
-          <span className="ops-branch">{folder.missing ? 'Folder missing' : folder.branch || 'detached'}</span>
+          <span className="ops-branch">{folder.missing ? 'Can’t read' : folder.branch || 'detached'}</span>
           {!folder.isMain && !folder.missing && <span className="ops-folder-kind"> worktree</span>}
           {session && <span className="ops-folder-session">session here</span>}
         </span>
@@ -254,36 +276,33 @@ export function OnThisPcSection({ feed, now, sessionBranches, label = 'On this P
       </section>
     );
   }
-  // The whole source can't run git: say so in red, never the last folders as if they were current.
-  if (feed.status === 'broken') {
-    return (
-      <section className="ops-section" aria-label={label}>
-        {head(<CantReadHead cantRead={{ status: 'Can’t read', detail: '' }} />)}
-        <p className="ops-cant-read-detail">{feed.problem ?? 'Local git can’t read this PC’s folders'}</p>
-      </section>
-    );
-  }
   const repo = feed.data;
+  // The whole source can't run git: the red pill and why; the folders from its last read stay below, dimmed.
+  const sourceBroken = feed.status === 'broken';
   return (
     <section className="ops-section" aria-label={label}>
       {head(
-        repo.status === 'broken' ? (
+        sourceBroken ? (
+          <CantReadHead cantRead={CANT_READ} />
+        ) : repo.status === 'broken' ? (
+          // Only for a folder that is there but won't read: a folder that is gone leaves the head as it is.
           <span className="ops-cant-read" title={repo.problem ?? undefined}>
             <CrossIcon size={12} />
-            Can’t read · {repo.folders.some((folder) => folder.missing && !folder.branch) ? 'folder missing' : 'git failed'}
+            Can’t read · git failed
           </span>
         ) : (
           <FeedFreshness feed={feed} now={now} />
         ),
       )}
+      {sourceBroken && <p className="ops-cant-read-detail">{brokenLine(feed, feed.problem ?? 'Local git can’t read this PC’s folders', false)}</p>}
       {repo.status === 'notOnPc' ? (
         <p className="ops-none">Not on this PC. Its CI and deploys still show; git state needs a folder Wren can find.</p>
       ) : (
-        <>
-          {repo.status === 'broken' && repo.problem && <p className="ops-cant-read-detail">{repo.problem}</p>}
+        <LastRead dimmed={sourceBroken}>
+          {!sourceBroken && repo.status === 'broken' && repo.problem && <p className="ops-cant-read-detail">{repo.problem}</p>}
           <ul className="ops-runs">
             {repo.folders.map((folder) => (
-              <FolderRow key={folder.path} folder={folder} against={repo.against} session={!folder.missing && sessionBranches.has(folder.branch)} />
+              <FolderRow key={folder.path} repo={repo.repo} folder={folder} against={repo.against} session={!folder.missing && sessionBranches.has(folder.branch)} />
             ))}
           </ul>
           <p className="ops-run-meta ops-folder-foot">
@@ -296,10 +315,28 @@ export function OnThisPcSection({ feed, now, sessionBranches, label = 'On this P
             )}
             {repo.mergedBranches !== null && repo.mergedBranches > 0 && ` · ${plural(repo.mergedBranches, 'merged branch', 'merged branches')} could be cleaned up`}
           </p>
-        </>
+        </LastRead>
       )}
     </section>
   );
+}
+
+const CANT_READ: OpsCantRead = { status: 'Can’t read', detail: '' };
+
+type ConnectedFeed<T> = Exclude<Feed<T>, { status: 'notConnected' }>;
+
+/**
+ * Under a whole broken source's red pill: why, and when it last read ("No GitHub account can be read. Last read at
+ * 8:09 AM CT."), then where to fix it when the fix is in Settings. On the page, not only on the pill's hover.
+ */
+function brokenLine(feed: ConnectedFeed<unknown>, problem: string, fixInSettings: boolean): string {
+  const lastRead = feed.readAt ? `Last read at ${formatClock(new Date(feed.readAt))}.` : 'Never read.';
+  return `${problem.replace(/\.$/, '')}. ${lastRead}${fixInSettings ? ' Check the account in Settings.' : ''}`;
+}
+
+/** What a section shows from its source's last read; dimmed while the source is broken, so it doesn't read as current. */
+function LastRead({ dimmed, children }: { dimmed: boolean; children: ReactNode }) {
+  return dimmed ? <div className="ops-last-read">{children}</div> : <>{children}</>;
 }
 
 /** A section whose source isn't built yet: the layout, saying so, never sample data. */
@@ -320,7 +357,6 @@ function ActionsRunRow({ run, now }: { run: ActionsRun; now: Date }) {
   const started = ageSince(run.startedAt, now);
   const elapsed = (now.getTime() - new Date(run.startedAt).getTime()) / 1000;
   const slow = run.status === 'running' && run.usualSeconds && elapsed > run.usualSeconds * 2 ? Math.floor(elapsed / run.usualSeconds) : 0;
-  const branch = run.branch.match(/^issue-\d+/)?.[0] ?? run.branch;
 
   return (
     <li className="ops-run" data-status={run.status}>
@@ -332,7 +368,8 @@ function ActionsRunRow({ run, now }: { run: ActionsRun; now: Date }) {
           {run.status === 'failed' ? `Failed at ${steps(run)}` : run.status === 'queued' ? 'Queued, waiting for a runner' : steps(run)}
         </span>
         <span className="ops-run-meta">
-          {run.workflow} · {branch} ·{' '}
+          {/* The branch in full, never a short form: a long name wraps. */}
+          {run.workflow} · {run.branch} ·{' '}
           {run.status === 'failed'
             ? `${started} ago${run.ranSeconds !== null ? ` · ran ${seconds(run.ranSeconds)}` : ''}`
             : run.status === 'queued'
@@ -357,12 +394,14 @@ function CantReadHead({ cantRead }: { cantRead: OpsCantRead }) {
 }
 
 export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData>; now: Date; cantRead?: OpsCantRead }) {
-  // The whole source, or only this repo (no access, or its account is broken), can't be read: say so, never stale runs.
-  if (!cantRead && feed.status === 'broken') cantRead = { status: 'Can’t read', detail: checkSettings(feed.problem, 'GitHub can’t be read') };
-  if (!cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken') {
+  // The whole source is broken: it looks broken, not stale. The red pill, one line with the reason and when it last
+  // read, and the runs from that read below, dimmed.
+  const sourceBroken = feed.status === 'broken';
+  // Only this repo (no access, or its account is broken) can't be read: say so, never its last runs.
+  if (!cantRead && !sourceBroken && feed.status !== 'notConnected' && feed.data.status === 'broken') {
     cantRead = { status: 'Can’t read', detail: checkSettings(feed.data.problem ?? null, 'GitHub turned Wren away') };
   }
-  if (cantRead) {
+  if (cantRead && !sourceBroken) {
     return (
       <section className="ops-section" aria-label="GitHub Actions">
         <SectionHead label="GitHub Actions">
@@ -376,30 +415,37 @@ export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData
     <section className="ops-section" aria-label="GitHub Actions">
       <SectionHead label="GitHub Actions">
         {/* Not connected says so once, in the section's body. */}
-        {feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} />}
+        {sourceBroken ? <CantReadHead cantRead={cantRead ?? CANT_READ} /> : feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} />}
       </SectionHead>
+      {sourceBroken && (
+        <p className="ops-cant-read-detail">{cantRead?.detail || brokenLine(feed, feed.data.problem ?? feed.problem ?? 'GitHub can’t be read', true)}</p>
+      )}
       {feed.status === 'notConnected' ? (
         <NotConnected />
       ) : (
-        <ul className="ops-runs">
-          {feed.data.runs.map((run) => (
-            <ActionsRunRow key={`${run.workflow}-${run.branch}-${run.startedAt}`} run={run} now={now} />
-          ))}
-          {feed.data.passed && (
-            <li className="ops-run" data-status="passed">
-              <span className="ops-run-icon">
-                <CheckIcon size={14} />
-              </span>
-              <div className="ops-run-text">
-                <span className="ops-run-title">
-                  {feed.data.passed.count} {feed.data.passed.count === 1 ? 'run' : 'runs'} passed
-                </span>
-                <span className="ops-run-meta">{feed.data.passed.branches.join(', ')}</span>
-              </div>
-            </li>
-          )}
-          {feed.data.runs.length === 0 && !feed.data.passed && <li className="ops-none">No recent runs</li>}
-        </ul>
+        (!sourceBroken || feed.readAt) && (
+          <LastRead dimmed={sourceBroken}>
+            <ul className="ops-runs">
+              {feed.data.runs.map((run) => (
+                <ActionsRunRow key={`${run.workflow}-${run.branch}-${run.startedAt}`} run={run} now={now} />
+              ))}
+              {feed.data.passed && (
+                <li className="ops-run" data-status="passed">
+                  <span className="ops-run-icon">
+                    <CheckIcon size={14} />
+                  </span>
+                  <div className="ops-run-text">
+                    <span className="ops-run-title">
+                      {feed.data.passed.count} {feed.data.passed.count === 1 ? 'run' : 'runs'} passed
+                    </span>
+                    <span className="ops-run-meta">{feed.data.passed.branches.join(', ')}</span>
+                  </div>
+                </li>
+              )}
+              {feed.data.runs.length === 0 && !feed.data.passed && <li className="ops-none">No recent runs</li>}
+            </ul>
+          </LastRead>
+        )
       )}
     </section>
   );
@@ -492,12 +538,13 @@ export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
  */
 export function PipelineSection({ feed, now, cantRead, noPipelines = false }: { feed: Feed<PipelineData>; now: Date; cantRead?: OpsCantRead; noPipelines?: boolean }) {
   if (noPipelines) return null;
-  // The whole source, or only this repo's pipelines, can't be read: say so, never stale runs.
-  if (!cantRead && feed.status === 'broken') cantRead = { status: 'Can’t read', detail: checkSettings(feed.problem, 'AWS can’t be read') };
-  if (!cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken') {
+  // The whole source is broken: the red pill, the reason and when it last read, and that read's runs below, dimmed.
+  const sourceBroken = feed.status === 'broken';
+  // Only this repo's pipelines can't be read: say so, never its last runs.
+  if (!cantRead && !sourceBroken && feed.status !== 'notConnected' && feed.data.status === 'broken') {
     cantRead = { status: 'Can’t read', detail: checkSettings(feed.data.problem ?? null, 'AWS turned Wren away') };
   }
-  if (cantRead) {
+  if (cantRead && !sourceBroken) {
     return (
       <section className="ops-section" aria-label="Pipeline">
         <SectionHead label="Pipeline">
@@ -510,14 +557,23 @@ export function PipelineSection({ feed, now, cantRead, noPipelines = false }: { 
   return (
     <section className="ops-section" aria-label="Pipeline">
       <SectionHead label="Pipeline">
-        {feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} />}
+        {sourceBroken ? <CantReadHead cantRead={cantRead ?? CANT_READ} /> : feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} />}
       </SectionHead>
+      {sourceBroken && (
+        <p className="ops-cant-read-detail">{cantRead?.detail || brokenLine(feed, feed.data.problem ?? feed.problem ?? 'AWS can’t be read', true)}</p>
+      )}
       {feed.status === 'notConnected' ? (
         <NotConnected />
-      ) : feed.data.pipelines.length === 0 ? (
-        <p className="ops-none">Nothing deploying</p>
       ) : (
-        feed.data.pipelines.map((run) => <PipelineRunView key={run.name} run={run} now={now} />)
+        (!sourceBroken || feed.readAt) && (
+          <LastRead dimmed={sourceBroken}>
+            {feed.data.pipelines.length === 0 ? (
+              <p className="ops-none">Nothing deploying</p>
+            ) : (
+              feed.data.pipelines.map((run) => <PipelineRunView key={run.name} run={run} now={now} />)
+            )}
+          </LastRead>
+        )
       )}
     </section>
   );

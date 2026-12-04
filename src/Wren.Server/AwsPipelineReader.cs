@@ -90,11 +90,15 @@ public sealed class AwsPipelineReader(
         try
         {
             var aws = accounts.All().Where(account => account.Aws is not null).ToDictionary(account => account.Id);
-            var watched = repos.All().Where(repo => repo.AwsAccountId is { } id && aws.ContainsKey(id)).ToList();
+            // A repo whose account has no pipeline bound for it isn't read: Ops leaves out its Pipeline section, as
+            // Settings says, where a repo with a bound pipeline that hasn't run says nothing is deploying.
+            var watched = repos.All()
+                .Where(repo => repo.AwsAccountId is { } id && aws.ContainsKey(id) && repo.BoundPipelines().Any(bound => bound.Pipeline is not null))
+                .ToList();
             var groups = watched.GroupBy(repo => repo.AwsAccountId!).ToList();
             var results = await Task.WhenAll(groups.Select(group => readAccountAsync(aws[group.Key], [.. group], cancellationToken)));
 
-            // Repos no longer watched, or no longer on an AWS account, leave.
+            // Repos no longer watched, no longer on an AWS account, or with no pipeline bound any more, leave.
             foreach (var gone in _repos.Keys.Where(name => !watched.Any(repo => repo.FullName.Equals(name, StringComparison.OrdinalIgnoreCase))).ToList())
                 _repos.TryRemove(gone, out _);
 
@@ -138,7 +142,7 @@ public sealed class AwsPipelineReader(
 
     private async Task<AccountResult> readAccountAsync(StoredAccount account, IReadOnlyList<StoredRepo> watched, CancellationToken cancellationToken)
     {
-        var slot = _accountSlots.GetOrAdd(account.Id, _ => new SourceSlot<bool>(false));
+        var slot = _accountSlots.GetOrAdd(account.Id, _ => new SourceSlot<bool>(false, OpsOptions.StaleAfter(options.AwsInterval)));
         var aws = account.Aws!;
         try
         {
@@ -181,7 +185,7 @@ public sealed class AwsPipelineReader(
         }
         catch (AwsReadException exception)
         {
-            // No answer: waiting may fix it, and a minute of it makes the account stale.
+            // No answer: waiting may fix it, and two read intervals of it make the account stale.
             logger.LogInformation("AWS: couldn't read with account {AccountId}: {Message}", account.Id, exception.Message);
             lock (slot)
                 slot.Failed(clock.GetUtcNow());

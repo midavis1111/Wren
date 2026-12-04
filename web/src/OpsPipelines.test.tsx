@@ -153,13 +153,15 @@ test('stale, the AWS pill and section say when AWS last read, as the other sourc
   expect(pipelineSection().querySelector('[data-fresh="stale"]')?.textContent).toBe('read 2 min ago');
 });
 
-test('with the whole AWS source broken, Pipeline says can’t read in red with the problem and Settings, not the last runs', () => {
+test('with the whole AWS source broken, Pipeline looks broken, not stale: the red pill, the reason and when it last read, and its last runs dimmed', () => {
   show(aws({ pipelines: [staging] }, 'broken'));
 
   expect(pipelineSection().querySelector('.ops-cant-read')?.textContent).toBe('Can’t read');
-  expect(pipelineSection().textContent).toContain('Its AWS account can’t be read. Check the account in Settings.');
+  expect(pipelineSection().querySelector('.ops-cant-read-detail')?.textContent).toBe('Its AWS account can’t be read. Last read at 2:58 PM CT. Check the account in Settings.');
   expect(pipelineSection().querySelector('[data-fresh]')).toBeNull();
-  expect(pipelineSection().querySelector('.ops-pipeline')).toBeNull();
+  // The last read's runs stay, only inside the dimmed block.
+  expect(pipelineSection().querySelector('.ops-last-read .ops-pipeline')).toBeTruthy();
+  expect(pipelineSection().querySelectorAll('.ops-pipeline')).toHaveLength(1);
 });
 
 test('a repo with no AWS account, or one that never deploys, has no Pipeline section, as Settings says, so no AWS read is claimed', () => {
