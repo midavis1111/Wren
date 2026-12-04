@@ -1782,18 +1782,19 @@ kbd {
   gap: 5px;
 }
 
-/* One column per step: Claude, pushed, CI, then each deploy branch. */
+/* One column per step: Claude, pushed, CI, then each deploy branch. A column is never narrower than its longest
+   word, so a step's words wrap between words, never inside one. */
 .ops-path {
   grid-template-columns: none;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: minmax(min-content, 1fr);
 }
 
-/* A real pipeline has as many stages as it has (#32): one column each. */
+/* A real pipeline has as many stages as it has (#32): one column each, like the path's. */
 .ops-stages {
   grid-template-columns: none;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-columns: minmax(min-content, 1fr);
 }
 
 .ops-pipeline-status {
@@ -1833,7 +1834,7 @@ kbd {
 
 .ops-path[data-compact] {
   grid-auto-flow: row;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(min-content, 1fr));
 }
 
 .ops-stage,
@@ -1863,10 +1864,16 @@ kbd {
   font-size: 12px;
   line-height: 1.25;
   color: var(--muted);
-  overflow-wrap: anywhere;
+  /* Not "anywhere": that lets a column shrink below a word and break it ("Deployin / g"). */
+  overflow-wrap: break-word;
 }
 
 .ops-stage-box[data-state='done'] .icon { color: var(--status-ok); }
+
+/* Work left in a folder (uncommitted, unpushed): On this PC's amber dot, not the running look. */
+.ops-stage-box[data-state='work'] {
+  color: var(--text);
+}
 
 .ops-stage-box[data-state='running'] {
   background: var(--track);

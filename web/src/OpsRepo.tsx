@@ -6,6 +6,7 @@ import type { OpsPointer } from './settingsModel';
 import {
   SHOWN_LABELS,
   feedFor,
+  hasNoPipelines,
   NO_PIPELINES,
   localGitFor,
   planOps,
@@ -106,7 +107,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
 
   const cantRead = pointer?.repos.get(repo);
   const actions = <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} cantRead={cantRead?.github} />;
-  const pipeline = <PipelineSection feed={feedFor(feeds.aws, repo, NO_PIPELINES)} now={now} cantRead={cantRead?.aws} />;
+  const pipeline = <PipelineSection feed={feedFor(feeds.aws, repo, NO_PIPELINES)} now={now} cantRead={cantRead?.aws} noPipelines={hasNoPipelines(feeds, repo)} />;
   const inFlight = <WorkInFlight groups={groups} repo={repo} compact={layout === 'strip'} feeds={feeds} now={now} />;
   const sessionBranches = new Set(sessions.filter((item) => item.shown !== 'ended').map((item) => item.session.branch));
   const onThisPc = <OnThisPcSection feed={localGitFor(feeds, repo)} now={now} sessionBranches={sessionBranches} />;
@@ -284,7 +285,7 @@ function FlightRow({
               {step.state === 'done' && <CheckIcon size={13} />}
               {step.state === 'running' && <RunningIcon size={13} />}
               {step.state === 'failed' && <CrossIcon size={13} />}
-              {step.state === 'waiting' && <span className="ops-dot" />}
+              {(step.state === 'waiting' || step.state === 'work') && <span className="ops-dot" />}
               {(step.state === 'notStarted' || step.state === 'notReached') && <span className="ops-hollow" />}
               <span>{step.words}</span>
             </div>

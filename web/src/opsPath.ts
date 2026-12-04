@@ -9,7 +9,8 @@ import { planOps, type ActionsData, type Feed, type LocalGitRepo, type OpsFeeds,
 /** One step of a piece of work's path, as a stage box draws it. */
 export interface PathStep {
   name: string;
-  state: 'done' | 'running' | 'waiting' | 'failed' | 'notStarted' | 'notReached' | 'notConnected';
+  /** work: uncommitted or unpushed work left in a folder, drawn with On this PC's amber dot. */
+  state: 'done' | 'running' | 'waiting' | 'work' | 'failed' | 'notStarted' | 'notReached' | 'notConnected';
   words: string;
 }
 
@@ -62,8 +63,12 @@ function pipelineStep(run: PipelineRun): Omit<PathStep, 'name'> {
 export function pathOfWork(feeds: OpsFeeds, repo: string, branch: string): PathStep[] {
   const git = read<LocalGitRepo>(feeds.localGit, repo);
   const github = read<ActionsData>(feeds.github, repo);
-  const aws = read<PipelineData>(feeds.aws, repo);
   const local = git.data;
+  // A source can't be read for this repo when the whole source is broken, or only this repo's account is.
+  const githubBroken = github.feed === 'broken' || github.data?.status === 'broken';
+  // The pipelines from AWS's last read, kept while it is broken, say which deploy branches depend on AWS.
+  const awsLast = feeds.aws.status === 'notConnected' ? undefined : entry(feeds.aws.data, repo);
+  const awsBroken = feeds.aws.status === 'broken' || awsLast?.status === 'broken';
   const folder = local?.folders.find((candidate) => candidate.branch === branch && !candidate.missing);
 
   const pushed: PathStep =
@@ -74,16 +79,16 @@ export function pathOfWork(feeds: OpsFeeds, repo: string, branch: string): PathS
         : !folder
           ? { name: 'Pushed', state: 'notStarted', words: 'Not on this PC' }
           : folder.unpushed > 0
-            ? { name: 'Pushed', state: 'running', words: `${folder.unpushed} unpushed` }
+            ? { name: 'Pushed', state: 'work', words: `${folder.unpushed} unpushed` }
             : folder.uncommitted > 0
-              ? { name: 'Pushed', state: 'running', words: `${folder.uncommitted} uncommitted` }
+              ? { name: 'Pushed', state: 'work', words: `${folder.uncommitted} uncommitted` }
               : { name: 'Pushed', state: 'done', words: 'Pushed' };
   if (local && local.deploys === false) return [pushed];
 
   const deployBranches = local?.deployBranches ?? [];
   const steps: PathStep[] = [pushed];
   if (!deployBranches.includes(branch)) {
-    const own = github.feed === 'notConnected' ? NOT_CONNECTED : github.feed === 'broken' ? CANT_READ : (runStep(github.data, branch) ?? { state: 'notStarted' as const, words: 'No run' });
+    const own = github.feed === 'notConnected' ? NOT_CONNECTED : githubBroken ? CANT_READ : (runStep(github.data, branch) ?? { state: 'notStarted' as const, words: 'No run' });
     steps.push({ name: 'Actions', ...own });
   }
 
@@ -99,9 +104,14 @@ export function pathOfWork(feeds: OpsFeeds, repo: string, branch: string): PathS
       steps.push({ name: `On ${target}`, state: 'notReached', words: 'Not reached' });
       continue;
     }
-    const pipeline = aws.data?.pipelines.find((run) => run.branch === target);
+    const pipeline = awsLast?.pipelines.find((run) => run.branch === target);
     if (pipeline) {
-      steps.push({ name: `On ${target}`, ...pipelineStep(pipeline) });
+      steps.push({ name: `On ${target}`, ...(awsBroken ? CANT_READ : pipelineStep(pipeline)) });
+      continue;
+    }
+    // No pipeline on it: its GitHub run says how it went, or that it merged with nothing run.
+    if (githubBroken) {
+      steps.push({ name: `On ${target}`, ...CANT_READ });
       continue;
     }
     const run = runStep(github.data, target);

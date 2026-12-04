@@ -242,7 +242,7 @@ test('a connected source says how fresh it is, and shows stale when the server s
   const pills = within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem');
   expect(pills[2].textContent).toBe('GitHub · read 9 min ago');
   expect(pills[2].getAttribute('data-tone')).toBe('stale');
-  expect(pills[3].textContent).toBe('AWS · 1 min ago');
+  expect(pills[3].textContent).toBe('AWS · live');
   expect(pills[3].getAttribute('data-tone')).toBe('live');
   const actions = within(screen.getByRole('region', { name: 'a/b' })).getByRole('region', { name: 'GitHub Actions' });
   expect(actions.querySelector('[data-fresh="stale"]')?.textContent).toBe('read 9 min ago');

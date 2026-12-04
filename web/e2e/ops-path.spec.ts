@@ -106,7 +106,9 @@ function streams() {
 }
 
 /** Replaces the board stream with one that sends the faked board and sources once and stays open. */
-async function fakeStream(page: Page) {
+async function fakeStream(page: Page, edit: (events: ReturnType<typeof streams>) => void = () => {}) {
+  const events = streams();
+  edit(events);
   await page.addInitScript((events) => {
     class FakeStream extends EventTarget {
       readonly url: string;
@@ -121,8 +123,49 @@ async function fakeStream(page: Page) {
       close() {}
     }
     (window as unknown as { EventSource: unknown }).EventSource = FakeStream;
-  }, streams());
+  }, events);
 }
+
+/** The words in a path step that break across two lines: none should. */
+async function brokenWords(page: Page): Promise<string[]> {
+  return page.locator('.ops-path .ops-stage-box > span').evaluateAll((spans) =>
+    spans.flatMap((span) => {
+      const text = span.firstChild;
+      if (!text || text.nodeType !== Node.TEXT_NODE) return [];
+      const broken: string[] = [];
+      for (const match of (text.textContent ?? '').matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(text, match.index);
+        range.setEnd(text, match.index + match[0].length);
+        if (range.getClientRects().length > 1) broken.push(match[0]);
+      }
+      return broken;
+    }),
+  );
+}
+
+test('at 1440 wide with six steps, a deploying step wraps between words, never inside one', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1500 });
+  await fakeStream(page, (events) => {
+    events.sources.localGit.data[LH].deployBranches = ['staging', 'main', 'production'];
+    Object.assign(events.sources.aws.data.repos[LH].pipelines[0], {
+      status: 'running',
+      finishedAt: null,
+      stageNumber: 2,
+      stages: [
+        { name: 'Source', state: 'done', seconds: null },
+        { name: 'Build', state: 'running', seconds: 120 },
+        { name: 'Deploy', state: 'notReached', seconds: null },
+      ],
+    });
+  });
+  await page.goto(`/ops?repo=${encodeURIComponent(LH)}`);
+
+  const path = page.getByRole('group', { name: 'Path of issue-142-bins' });
+  await expect(path.locator('.ops-path-step')).toHaveCount(6);
+  await expect(path.locator('[data-step="On staging"]')).toContainText('Deploying, 2 of 3');
+  expect(await brokenWords(page)).toEqual([]);
+});
 
 for (const [layout, size] of LAYOUTS) {
   test(`${layout} layout: a branch merged into staging shows staging deployed and main not reached, with GitHub broken and AWS stale`, async ({ page }) => {
@@ -142,7 +185,7 @@ for (const [layout, size] of LAYOUTS) {
     if (layout === 'normal') {
       const pills = page.getByRole('list', { name: 'Sources' });
       await expect(pills).toContainText('GitHub broken');
-      await expect(pills.getByRole('listitem').filter({ hasText: 'AWS' })).toHaveText(/AWS · 3 min ago/);
+      await expect(pills.getByRole('listitem').filter({ hasText: 'AWS' })).toHaveText(/AWS · read 3 min ago/);
     }
   });
 

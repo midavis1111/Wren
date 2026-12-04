@@ -176,6 +176,58 @@ test('a branch with unpushed work but no session still shows its path, and a bro
   expect(path('issue-150-labels')).toEqual(['Claude: No session', 'Pushed: 1 unpushed', 'Actions: Can’t read', 'On staging: Not reached', 'On main: Not reached']);
 });
 
+test('unpushed work on Pushed has the amber dot of work left in a folder, not the running look', () => {
+  show(
+    board([[LIB, [session('s1', 'tidy-up')]]]),
+    feeds({ git: { [LIB]: local(LIB, ['main'], [folder('tidy-up', { unpushed: 2 })], false) } }),
+    { repo: LIB },
+  );
+
+  const box = screen.getByRole('group', { name: 'Path of tidy-up' }).querySelector('[data-step="Pushed"] .ops-stage-box')!;
+  expect(box.getAttribute('data-state')).toBe('work');
+  expect(box.querySelector('.ops-dot')).toBeTruthy();
+});
+
+test('a repo whose own GitHub and AWS data can’t be read, with both sources fresh, says can’t read on the steps that need them', () => {
+  show(
+    board([[LH, [session('s1', 'issue-142-bins')]]]),
+    feeds({
+      git: { [LH]: local(LH, ['staging', 'main'], [folder('issue-142-bins', { mergedInto: ['staging', 'main'] })]) },
+      github: {
+        [LH]: {
+          runs: [],
+          passed: null,
+          status: 'broken',
+          problem: 'Its token expired',
+          finished: [
+            { workflow: 'ci.yml', branch: 'issue-142-bins', passed: true, at: minutesAgo(40), headSha: 'a41c9e2' },
+            { workflow: 'ci.yml', branch: 'main', passed: true, at: minutesAgo(30), headSha: 'a41c9e2' },
+          ],
+        },
+      },
+      aws: { [LH]: { pipelines: [deployed('inventory-staging', 'staging')], status: 'broken', problem: 'Its profile may not read its pipelines' } },
+    }),
+    { repo: LH },
+  );
+
+  // Staging is deployed by its pipeline (AWS); main by its GitHub run.
+  expect(path('issue-142-bins')).toEqual(['Claude: 1 session · working', 'Pushed: Pushed', 'Actions: Can’t read', 'On staging: Can’t read', 'On main: Can’t read']);
+});
+
+test('with the whole GitHub source broken, a merged deploy branch that GitHub reports on says can’t read, not merged', () => {
+  show(
+    board([[LH, [session('s1', 'issue-142-bins')]]]),
+    feeds({
+      git: { [LH]: local(LH, ['staging', 'main'], [folder('issue-142-bins', { mergedInto: ['staging', 'main'] })]) },
+      aws: { [LH]: { pipelines: [deployed('inventory-staging', 'staging')] } },
+      githubStatus: 'broken',
+    }),
+    { repo: LH },
+  );
+
+  expect(path('issue-142-bins')).toEqual(['Claude: 1 session · working', 'Pushed: Pushed', 'Actions: Can’t read', 'On staging: Deployed', 'On main: Can’t read']);
+});
+
 test('a watched repo with nothing in the last 24 hours goes on the quiet line; one with unpushed work is busy; a new session brings it back', () => {
   const sources = feeds({
     git: {

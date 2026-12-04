@@ -119,7 +119,9 @@ test('AWS: a running and a failed pipeline show their stages, and the failed bui
     await expect(log).toBeVisible();
     await expect(log).toContainText('[Container] e2e build log line 25');
     expect((await log.textContent())?.split('\n')[0]).toBe('[Container] e2e build log line 6');
-    if (layout === 'normal') await expect(page.getByRole('list', { name: 'Sources' }).getByRole('listitem').nth(3)).toHaveText(/^AWS · \d+ sec ago$/);
+    // It opens at its end, where the lines that say why the build failed are.
+    expect(await log.evaluate((pre) => pre.scrollHeight > pre.clientHeight && pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 1)).toBe(true);
+    if (layout === 'normal') await expect(page.getByRole('list', { name: 'Sources' }).getByRole('listitem').nth(3)).toHaveText('AWS · live');
   }
 
   await page.setViewportSize(LAYOUTS[0][1]);

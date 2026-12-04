@@ -114,6 +114,21 @@ test('broken, the Local git pill is red and says so', () => {
   expect(pill.getAttribute('title')).toBe('git couldn’t be started');
 });
 
+test('with the whole Local git source broken, On this PC says can’t read in red with the problem, not the last folders', () => {
+  show(localGit([inventory], 'broken'));
+
+  expect(onThisPc().querySelector('.ops-cant-read')?.textContent).toBe('Can’t read');
+  expect(onThisPc().textContent).toContain('git couldn’t be started');
+  expect(onThisPc().querySelector('[data-fresh]')).toBeNull();
+  expect(within(onThisPc()).queryAllByRole('listitem')).toHaveLength(0);
+});
+
+test('a fresh Local git source reads live on the section too, like its pill', () => {
+  show(localGit([inventory]));
+
+  expect(onThisPc().querySelector('.ops-fresh')?.textContent).toBe('live');
+});
+
 test('a repo whose folder is gone says it can’t read that folder, and still lists the others', () => {
   const broken: LocalGitRepo = {
     ...inventory,

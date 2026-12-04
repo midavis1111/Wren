@@ -170,23 +170,28 @@ export function SessionsFreshness({ source, lostSince }: { source: SourceView; l
   );
 }
 
-/** How fresh a polled source is: "read 2 min ago", drawn stale when the server says it is, or broken. */
-export function FeedFreshness({ feed, now, prefix = 'read' }: { feed: Feed<unknown>; now: Date; prefix?: string }) {
+/**
+ * How fresh a polled source reads, the same words for every source, on its pill and its sections: "live" while
+ * fresh (the read time on hover), "read 2 min ago" once the server says it is stale. A broken source isn't drawn
+ * here: its sections say Can't read instead.
+ */
+function freshnessWords(feed: Exclude<Feed<unknown>, { status: 'notConnected' }>, now: Date): string {
+  if (!feed.readAt) return 'not read yet';
+  return isStale(feed) || feed.status === 'broken' ? `read ${ageSince(feed.readAt, now)} ago` : 'live';
+}
+
+export function FeedFreshness({ feed, now }: { feed: Feed<unknown>; now: Date }) {
   if (feed.status === 'notConnected') return <span className="ops-fresh" data-fresh="none">Not connected yet</span>;
-  if (feed.status === 'broken') {
-    return (
-      <span className="ops-fresh" data-fresh="stale" title={feed.problem ?? undefined}>
-        broken since {formatClock(new Date(feed.since))}
-      </span>
-    );
-  }
-  const stale = isStale(feed);
-  if (!feed.readAt) return <span className="ops-fresh" data-fresh={stale ? 'stale' : undefined}>not read yet</span>;
   return (
-    <span className="ops-fresh" data-fresh={stale ? 'stale' : undefined} title={`Read at ${formatClock(new Date(feed.readAt))}`}>
-      {prefix} {ageSince(feed.readAt, now)} ago
+    <span className="ops-fresh" data-fresh={feed.status === 'fresh' ? undefined : 'stale'} title={feed.readAt ? `Read at ${formatClock(new Date(feed.readAt))}` : undefined}>
+      {freshnessWords(feed, now)}
     </span>
   );
+}
+
+/** A source's problem, as a sentence, then where to fix it. */
+function checkSettings(problem: string | null, fallback: string): string {
+  return `${(problem ?? fallback).replace(/\.$/, '')}. Check the account in Settings.`;
 }
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -246,6 +251,15 @@ export function OnThisPcSection({ feed, now, sessionBranches, label = 'On this P
       <section className="ops-section" aria-label={label}>
         {head()}
         <NotConnected />
+      </section>
+    );
+  }
+  // The whole source can't run git: say so in red, never the last folders as if they were current.
+  if (feed.status === 'broken') {
+    return (
+      <section className="ops-section" aria-label={label}>
+        {head(<CantReadHead cantRead={{ status: 'Can’t read', detail: '' }} />)}
+        <p className="ops-cant-read-detail">{feed.problem ?? 'Local git can’t read this PC’s folders'}</p>
       </section>
     );
   }
@@ -343,10 +357,10 @@ function CantReadHead({ cantRead }: { cantRead: OpsCantRead }) {
 }
 
 export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData>; now: Date; cantRead?: OpsCantRead }) {
-  // The account reads, but this repo doesn't (no access, or its account is broken): say so, never stale runs.
-  const repoBroken = !cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken';
-  if (repoBroken) {
-    cantRead = { status: 'Can’t read', detail: `${feed.data.problem ?? 'GitHub turned Wren away'}. Check the account in Settings.` };
+  // The whole source, or only this repo (no access, or its account is broken), can't be read: say so, never stale runs.
+  if (!cantRead && feed.status === 'broken') cantRead = { status: 'Can’t read', detail: checkSettings(feed.problem, 'GitHub can’t be read') };
+  if (!cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken') {
+    cantRead = { status: 'Can’t read', detail: checkSettings(feed.data.problem ?? null, 'GitHub turned Wren away') };
   }
   if (cantRead) {
     return (
@@ -439,6 +453,12 @@ function runStatus(run: PipelineRun, now: Date): string | null {
   }
 }
 
+/** A build log opens at its end: the lines that say why the build failed are the last ones. */
+function openAtEnd(details: HTMLDetailsElement) {
+  const log = details.querySelector('pre');
+  if (details.open && log) log.scrollTop = log.scrollHeight;
+}
+
 /** One pipeline run: its name, where it stands, its change and commit, then its stages; a failed build shows its log's last lines. */
 export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
   const status = runStatus(run, now);
@@ -457,7 +477,7 @@ export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
       </div>
       {run.status === 'failed' && run.error && <div className="ops-run-failure">{run.error}</div>}
       {run.logLines && run.logLines.length > 0 && (
-        <details className="ops-log">
+        <details className="ops-log" onToggle={(event) => openAtEnd(event.currentTarget)}>
           <summary>Last {run.logLines.length} lines of the build log</summary>
           <pre aria-label={`${run.name} build log`}>{run.logLines.join('\n')}</pre>
         </details>
@@ -466,10 +486,16 @@ export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
   );
 }
 
-export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineData>; now: Date; cantRead?: OpsCantRead }) {
-  // The account reads, but this repo's pipelines don't: say so, never stale runs.
+/**
+ * A repo's pipelines. noPipelines: it has none (it never deploys, or has no AWS account), so the section is left out,
+ * as Settings tells Mike it will be, rather than claim an AWS read for it.
+ */
+export function PipelineSection({ feed, now, cantRead, noPipelines = false }: { feed: Feed<PipelineData>; now: Date; cantRead?: OpsCantRead; noPipelines?: boolean }) {
+  if (noPipelines) return null;
+  // The whole source, or only this repo's pipelines, can't be read: say so, never stale runs.
+  if (!cantRead && feed.status === 'broken') cantRead = { status: 'Can’t read', detail: checkSettings(feed.problem, 'AWS can’t be read') };
   if (!cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken') {
-    cantRead = { status: 'Can’t read', detail: `${feed.data.problem ?? 'AWS turned Wren away'}. Check the account in Settings.` };
+    cantRead = { status: 'Can’t read', detail: checkSettings(feed.data.problem ?? null, 'AWS turned Wren away') };
   }
   if (cantRead) {
     return (
@@ -484,7 +510,7 @@ export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineDa
   return (
     <section className="ops-section" aria-label="Pipeline">
       <SectionHead label="Pipeline">
-        {feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} prefix="AWS," />}
+        {feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} />}
       </SectionHead>
       {feed.status === 'notConnected' ? (
         <NotConnected />
@@ -505,18 +531,16 @@ export function SourcePills({ board, lostSince, feeds, now, pointer }: { board: 
     { name: 'Sessions', text: sessionsText, tone: sessionsOff ? 'stale' : 'live' },
     ...(
       [
-        ['Local git', feeds.localGit as Feed<unknown>, 'live'],
-        ['GitHub', feeds.github as Feed<unknown>, 'read'],
-        ['AWS', feeds.aws as Feed<unknown>, ''],
+        ['Local git', feeds.localGit as Feed<unknown>],
+        ['GitHub', feeds.github as Feed<unknown>],
+        ['AWS', feeds.aws as Feed<unknown>],
       ] as const
-    ).map(([name, feed, word]) => {
+    ).map(([name, feed]) => {
       if (feed.status === 'notConnected') return { name, text: 'not connected yet', tone: 'none' as const };
       if (feed.status === 'broken') return { name, text: 'broken', tone: 'broken' as const, title: feed.problem ?? undefined };
-      const age = feed.readAt ? `${ageSince(feed.readAt, now)} ago` : 'not read yet';
-      const stale = isStale(feed);
-      // Local git reads every 10 seconds, so while fresh it is simply live; stale, it says when it last read.
-      const text = word === 'live' ? (stale ? `read ${age}` : 'live') : word === 'read' ? `read ${age}` : age;
-      return { name, text, tone: stale ? ('stale' as const) : ('live' as const) };
+      // Every polled source in the same words: live while fresh, "read 3 min ago" once stale.
+      const title = feed.readAt ? `Read at ${formatClock(new Date(feed.readAt))}` : undefined;
+      return { name, text: freshnessWords(feed, now), tone: isStale(feed) ? ('stale' as const) : ('live' as const), title };
     }),
   ];
 
@@ -552,7 +576,7 @@ export function SourcePills({ board, lostSince, feeds, now, pointer }: { board: 
           ];
         }
         return [
-          <li key={pill.name} className="ops-source" data-tone={pill.tone}>
+          <li key={pill.name} className="ops-source" data-tone={pill.tone} title={pill.title}>
             {pill.tone === 'stale' ? <StaleIcon size={13} /> : <span className="ops-source-dot" />}
             {pill.name} · {pill.text}
           </li>,

@@ -431,6 +431,18 @@ export function feedFor<T>(feed: Feed<Record<string, T>>, repo: string, empty: T
   return { ...feed, data: found ?? empty };
 }
 
+/**
+ * A repo has no pipeline at all: Local git says it never deploys, or AWS has read and has no entry for it (the AWS
+ * source reads only repos with an AWS account). A repo with an AWS entry but no runs may still have a pipeline bound
+ * that has never run, which the front end can't tell from none bound.
+ */
+export function hasNoPipelines(feeds: OpsFeeds, repo: string): boolean {
+  const local = localGitFor(feeds, repo);
+  if (local && local.status !== 'notConnected' && local.data.deploys === false) return true;
+  const aws = feeds.aws;
+  return aws.status !== 'notConnected' && !Object.keys(aws.data).some((name) => name.toLowerCase() === repo.toLowerCase());
+}
+
 /** A repo's Local git, or null when Local git isn't connected or hasn't read it (it isn't watched). */
 export function localGitFor(feeds: OpsFeeds, repo: string): Feed<LocalGitRepo> | null {
   const feed = feeds.localGit;

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { OpsView } from './OpsBoard';
 import { NOT_CONNECTED, type ActionsData, type ActionsRun, type OpsFeeds } from './opsModel';
-import type { Board } from './sessionBoard';
+import type { Board, SessionView } from './sessionBoard';
 
 // GitHub Actions lit up (#31): the GitHub Actions section and the GitHub source pill, from the stream's sources.
 
@@ -12,6 +12,20 @@ const now = new Date(Date.UTC(2026, 11, 1, 21, 0, 0));
 const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
 const repo = 'laurenshope/inventory';
 const board: Board = { repos: [], failures: [], source: { status: 'ok', since: null } };
+const slimSession: SessionView = {
+  id: 's',
+  branch: 'main',
+  issue: null,
+  state: 'working',
+  stateSince: minutesAgo(1),
+  lastEventAt: minutesAgo(1),
+  lastKnown: false,
+  lastPrompt: null,
+  lastMessage: null,
+  request: null,
+  tasks: null,
+  subagents: 0,
+};
 
 function run(overrides: Partial<ActionsRun>): ActionsRun {
   return {
@@ -94,6 +108,32 @@ test('a broken GitHub source shows a red pill with its problem', () => {
 
   const pill = within(screen.getByRole('list', { name: 'Sources' })).getByText('GitHub broken').closest('li')!;
   expect(pill.getAttribute('title')).toBe('GitHub can’t be reached');
+});
+
+test('with the whole GitHub source broken, GitHub Actions says can’t read in red with the problem and Settings, not the last runs', () => {
+  show(github({ runs: [run({})], passed: { count: 2, branches: ['main'] } }, 'broken'));
+
+  expect(actions().querySelector('.ops-cant-read')?.textContent).toBe('Can’t read');
+  expect(actions().textContent).toContain('GitHub can’t be reached. Check the account in Settings.');
+  expect(actions().querySelector('[data-fresh]')).toBeNull();
+  expect(actions().textContent).not.toContain('runs passed');
+  expect(within(actions()).queryByText(/Unit tests/)).toBeNull();
+});
+
+test('a fresh GitHub source reads live, on its pill and on the section, like the other sources', () => {
+  show(github({ runs: [], passed: null }));
+
+  expect(within(screen.getByRole('list', { name: 'Sources' })).getAllByRole('listitem')[2].textContent).toBe('GitHub · live');
+  expect(actions().querySelector('.ops-fresh')?.textContent).toBe('live');
+});
+
+test('on the strip, a slim card whose GitHub can’t be read says so on its CI line', () => {
+  const names = [repo, 'a/one', 'a/two', 'a/three', 'a/four'];
+  const strip: Board = { repos: names.map((name, index) => ({ repo: name, sessions: [{ ...slimSession, id: `s${index}` }] })), failures: [], source: { status: 'ok', since: null } };
+  render(<OpsView board={strip} now={now} layout="strip" repo={null} feeds={github({ runs: [run({})], passed: null }, 'broken')} />);
+
+  const slim = screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim'));
+  expect(slim[0].textContent).toContain('CI · can’t read');
 });
 
 test('no runs on branches that matter reads as no recent runs', () => {
