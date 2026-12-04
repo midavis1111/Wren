@@ -73,6 +73,11 @@ public static class WrenApp
         builder.Services.AddHostedService<GitHubReader>();
         builder.Services.AddHostedService<AwsPipelineReader>();
 
+        // Test mode (#34): a second, simulated board and set of sources, and the simulator that feeds them.
+        builder.Services.AddSingleton<TestMode>();
+        builder.Services.AddSingleton<Simulator>();
+        builder.Services.AddHostedService<SimulatedReader>();
+
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>
         {
@@ -89,6 +94,7 @@ public static class WrenApp
 
         app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
         app.MapOps();
+        app.MapTest();
         app.MapSettings();
         // Unknown API paths are 404s; only non-API paths fall back to the front end.
         app.Map("/api/{**rest}", () => Results.NotFound());

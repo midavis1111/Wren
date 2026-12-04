@@ -178,6 +178,14 @@ public sealed class OpsSources(TimeProvider clock, OpsOptions options)
     /// <summary>No watched repo has an AWS account with a bound pipeline: AWS shows as not connected.</summary>
     public void AwsNotConnected() => change(_ => _aws.Reset(AwsSource.Empty));
 
+    /// <summary>Every source back to not connected, as before its first read: test mode's Reset.</summary>
+    public void Clear() => change(_ =>
+    {
+        _localGit.Reset(new Dictionary<string, LocalGitRepo>());
+        _github.Reset(GitHubSource.Empty);
+        _aws.Reset(AwsSource.Empty);
+    });
+
     /// <summary>Looks again at every source's state, and tells pages when one has gone stale.</summary>
     public void Evaluate()
     {
@@ -255,9 +263,9 @@ public sealed class OpsSources(TimeProvider clock, OpsOptions options)
 
 /// <summary>
 /// Looks at every source's state every <see cref="OpsOptions.SourceCheckInterval"/>, so a source whose reader has
-/// stopped answering still goes stale on time.
+/// stopped answering still goes stale on time. Test mode's simulated sources go stale by the same clock.
 /// </summary>
-public sealed class SourceSweeper(OpsSources sources, OpsOptions options) : BackgroundService
+public sealed class SourceSweeper(OpsSources sources, TestMode mode, OpsOptions options) : BackgroundService
 {
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -266,7 +274,10 @@ public sealed class SourceSweeper(OpsSources sources, OpsOptions options) : Back
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
                 sources.Evaluate();
+                mode.SimulatedSources.Evaluate();
+            }
         }
         catch (OperationCanceledException)
         {

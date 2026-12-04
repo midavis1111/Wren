@@ -44,8 +44,9 @@ if (process.env.TEST_WORKER_INDEX === undefined) {
 }
 
 // Pop-ups, the Waiting count and the source's health are shared by every window, so those tests run on their
-// own, one at a time, after the rest. So do the tests that add accounts to the real host.
-const sharedBoard = /(shared-board|settings-real|ops-sources)\.spec\.ts/;
+// own, one at a time, after the rest. So do the tests that add accounts to the real host, and test mode's, which
+// swaps every window to simulated data.
+const sharedBoard = /(shared-board|settings-real|ops-sources|test-mode)\.spec\.ts/;
 
 export default defineConfig({
   testDir: './e2e',

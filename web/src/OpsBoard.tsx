@@ -45,14 +45,26 @@ import { RepoPage } from './OpsRepo';
 import { planWatched } from './opsPath';
 import { useSettings } from './settingsApi';
 import { opsPointer, type OpsPointer } from './settingsModel';
+import { testApi } from './testApi';
 
 export { sessionAnchor };
 
 /**
  * The Ops page, from Design's chosen boards: the dashboard, grouped by repo, or one repo's drill-down at
  * /ops?repo=owner%2Fname. Claude sessions and the polled sources (Local git, GitHub, AWS) come on the board stream.
+ * In test mode both are simulated, and nothing is taken from Settings: its accounts and watched repos are real.
  */
-export function OpsBoard({ board, sources = null, streamDown = false }: { board: Board | null; sources?: Sources | null; streamDown?: boolean }) {
+export function OpsBoard({
+  board,
+  sources = null,
+  streamDown = false,
+  testMode = false,
+}: {
+  board: Board | null;
+  sources?: Sources | null;
+  streamDown?: boolean;
+  testMode?: boolean;
+}) {
   const now = useNow();
   const layout = useLayout();
   const lostSince = useLostSince(streamDown);
@@ -66,9 +78,27 @@ export function OpsBoard({ board, sources = null, streamDown = false }: { board:
     if (broken !== firstBroken.current) reload();
     firstBroken.current = broken;
   }, [broken, reload]);
-  const pointer = settings ? opsPointer(settings, now) : null;
+  const pointer = settings && !testMode ? opsPointer(settings, now) : null;
   const repo = new URLSearchParams(window.location.search).get('repo');
-  return <OpsView board={board} now={now} layout={layout} repo={repo} streamDown={streamDown} lostSince={lostSince} feeds={feedsFrom(sources)} pointer={pointer} />;
+  return (
+    <OpsView
+      board={board}
+      now={now}
+      layout={layout}
+      repo={repo}
+      streamDown={streamDown}
+      lostSince={lostSince}
+      feeds={feedsFrom(sources)}
+      pointer={pointer}
+      testMode={testMode}
+      onLeaveTestMode={leaveTestMode}
+    />
+  );
+}
+
+/** Turns test mode off for every window; the board stream then brings the real board back. */
+function leaveTestMode() {
+  void testApi.setMode(false).catch(() => undefined);
 }
 
 export interface OpsViewProps {
@@ -84,9 +114,43 @@ export interface OpsViewProps {
   feeds?: OpsFeeds;
   /** How Ops points to Settings while an account is broken; none by default. */
   pointer?: OpsPointer | null;
+  /** Test mode is on: everything shown is simulated, and every Ops screen says so. */
+  testMode?: boolean;
+  /** The marker's way out of test mode. */
+  onLeaveTestMode?: () => void;
 }
 
-export function OpsView({ board, now, layout, repo, streamDown = false, lostSince = null, feeds = NOT_CONNECTED, pointer = null }: OpsViewProps) {
+/** Any Ops screen; in test mode, under the test-data marker. */
+export function OpsView({ testMode = false, onLeaveTestMode, ...screen }: OpsViewProps) {
+  if (!testMode) return <OpsScreen {...screen} />;
+  return (
+    <div className="ops-test" data-layout={screen.layout}>
+      <TestDataMarker onTurnOff={onLeaveTestMode} />
+      <div className="ops-test-body">
+        <OpsScreen {...screen} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The test-data marker: across the top of every Ops screen in both layouts while test mode is on, large on the strip
+ * so it reads from arm's length, with the way out. No board from Design yet: flagged for the walk.
+ */
+function TestDataMarker({ onTurnOff }: { onTurnOff?: () => void }) {
+  return (
+    <div className="ops-test-marker" role="status" aria-label="Test data">
+      <strong className="ops-test-title">Test data</strong>
+      <span className="ops-test-words">Nothing on this screen is real.</span>
+      <span className="spacer" />
+      <button type="button" className="ops-test-off" onClick={onTurnOff}>
+        Turn off test mode
+      </button>
+    </div>
+  );
+}
+
+function OpsScreen({ board, now, layout, repo, streamDown = false, lostSince = null, feeds = NOT_CONNECTED, pointer = null }: Omit<OpsViewProps, 'testMode' | 'onLeaveTestMode'>) {
   const linkedRepo = useLinkedSession(board);
   if (board === null) return <p className="ops-connecting">Connecting to the session board…</p>;
   const shared = { board, now, streamDown, lostSince, feeds, pointer };
