@@ -324,6 +324,86 @@ test('every Local git event fires by its own id', () => {
   }
 });
 
+const SOURCE_EVENTS: [string, string, string][] = [
+  ['source-sessions-stale', 'Sessions goes degraded (session files can’t be read)', 'Sessions is already degraded'],
+  ['source-sessions-breaks', 'Sessions breaks (an event Wren can’t read)', 'Sessions is already broken'],
+  ['source-sessions-recovers', 'Sessions recovers', 'Sessions is live'],
+  ['source-local-git-stale', 'Local git goes stale (after two missed reads)', 'Local git has already stopped reading'],
+  ['source-local-git-breaks', 'Local git breaks', 'Local git is already broken'],
+  ['source-local-git-recovers', 'Local git recovers', 'Local git is live'],
+  ['source-github-stale', 'GitHub goes stale (after two missed reads)', 'GitHub has already stopped reading'],
+  ['source-github-breaks', 'GitHub breaks', 'GitHub is already broken'],
+  ['source-github-recovers', 'GitHub recovers', 'GitHub is live'],
+  ['source-aws-stale', 'AWS goes stale (after two missed reads)', 'AWS has already stopped reading'],
+  ['source-aws-breaks', 'AWS breaks', 'AWS is already broken'],
+  ['source-aws-recovers', 'AWS recovers', 'AWS is live'],
+  ['account-github-breaks', 'A GitHub account breaks (token expired)', 'The simulated GitHub account is already broken'],
+  ['account-github-recovers', 'The GitHub account recovers', 'No simulated GitHub account is broken'],
+  ['account-aws-breaks', 'An AWS account breaks (profile not found)', 'The simulated AWS account is already broken'],
+  ['account-aws-recovers', 'The AWS account recovers', 'No simulated AWS account is broken'],
+];
+
+/** The Sources and accounts group as the server sends it (#40): `available` says which events can apply. */
+function sourcesCatalog(available: (id: string) => boolean): TestState {
+  return {
+    testMode: true,
+    areas: [
+      {
+        id: 'ops',
+        name: 'Ops',
+        groups: [
+          { name: 'Local git', events: [{ id: 'git-uncommitted', label: 'A folder gets uncommitted files', available: true, unavailable: null }] },
+          {
+            name: 'Sources and accounts',
+            events: SOURCE_EVENTS.map(([id, label, why]) => ({ id, label, available: available(id), unavailable: available(id) ? null : why })),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test('the Sources and accounts group draws every source and account event; with everything live, nothing can recover', () => {
+  const calls = show(sourcesCatalog((id) => !id.endsWith('-recovers')));
+
+  const buttons = within(screen.getByRole('group', { name: 'Sources and accounts' })).getAllByRole('button') as HTMLButtonElement[];
+  expect(buttons.map((button) => button.textContent)).toEqual(SOURCE_EVENTS.map(([, label]) => label));
+  expect(buttons.filter((button) => button.disabled).map((button) => button.textContent)).toEqual([
+    'Sessions recovers',
+    'Local git recovers',
+    'GitHub recovers',
+    'AWS recovers',
+    'The GitHub account recovers',
+    'The AWS account recovers',
+  ]);
+  expect((screen.getByRole('button', { name: 'GitHub recovers' }) as HTMLButtonElement).title).toBe('GitHub is live');
+  expect((screen.getByRole('button', { name: 'The AWS account recovers' }) as HTMLButtonElement).title).toBe('No simulated AWS account is broken');
+
+  fireEvent.click(screen.getByRole('button', { name: 'GitHub recovers' }));
+  expect(calls.fire).not.toHaveBeenCalled();
+  for (const [id, label] of SOURCE_EVENTS.filter(([id]) => !id.endsWith('-recovers'))) {
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(calls.fire).toHaveBeenLastCalledWith(id);
+  }
+});
+
+test('with every source and account off, each recovers by its own id and none can go off again', () => {
+  const calls = show(sourcesCatalog((id) => id.endsWith('-recovers')));
+
+  const group = within(screen.getByRole('group', { name: 'Sources and accounts' }));
+  for (const [id, label, why] of SOURCE_EVENTS) {
+    const button = group.getByRole('button', { name: label }) as HTMLButtonElement;
+    if (id.endsWith('-recovers')) {
+      fireEvent.click(button);
+      expect(calls.fire).toHaveBeenLastCalledWith(id);
+    } else {
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe(why);
+    }
+  }
+  expect(calls.fire).toHaveBeenCalledTimes(6);
+});
+
 test('while test mode is off the switch says so, and nothing can be fired or reset', () => {
   const calls = show(catalog(false));
 

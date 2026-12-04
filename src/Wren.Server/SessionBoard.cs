@@ -195,7 +195,7 @@ public sealed partial class SessionBoard
     /// </summary>
     public static SessionBoard InMemory(TimeProvider clock) => new(clock);
 
-    /// <summary>Empties the board: every session, every pop-up, and a broken source.</summary>
+    /// <summary>Empties the board: every session, every pop-up, and a broken or degraded source.</summary>
     public void Clear()
     {
         lock (_lock)
@@ -204,6 +204,7 @@ public sealed partial class SessionBoard
             _repoOf.Clear();
             _failures.Clear();
             _brokenSince = null;
+            _degradedSince = null;
             changedBoard(save: true);
         }
     }

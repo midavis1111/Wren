@@ -93,6 +93,15 @@ public sealed class Simulator
     /// <summary>The group for simulated folders and worktrees on this PC.</summary>
     public const string LocalGitGroup = "Local git";
 
+    /// <summary>The group for a source or an account going stale, breaking and recovering.</summary>
+    public const string SourcesGroup = "Sources and accounts";
+
+    /// <summary>The simulated GitHub account whose token expires.</summary>
+    public const string BreakingGitHubAccount = "sim-gh-work";
+
+    /// <summary>The simulated AWS account whose profile isn't found.</summary>
+    public const string BreakingAwsAccount = "sim-aws-work";
+
     /// <summary>The design sample's pipeline: the first to start.</summary>
     public const string FirstPipeline = "laurens-hope-inventory-admin-deploy-production";
 
@@ -232,10 +241,28 @@ public sealed class Simulator
     // The branch each added worktree is on, in the order they are added; the list goes round, numbered from then on.
     private static readonly IReadOnlyList<string> WorktreeBranches = ["fix-flaky-tests", "try-the-new-cache", "docs-cleanup"];
 
+    // Why a source or an account can't be read, in the real readers' own words. A whole source is broken when every
+    // one of its accounts is turned away.
+    private const string GitProblem = "git couldn't be started";
+    private const string TokenExpired = "Its token expired";
+    private const string TokenRefused = "Its token isn’t accepted";
+    private const string NoGitHubAccount = "No GitHub account can be read";
+    private const string ProfileNotFound = "Its profile isn’t on this PC";
+    private const string ProfileSignedOut = "Its profile is signed out";
+    private const string NoAwsAccount = "No AWS account can be read";
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
     private readonly TimeProvider _clock;
+    private readonly OpsOptions _options;
+
+    // How each polled source's simulated reader is doing; one not listed reads well.
+    private readonly Dictionary<Polled, Reading> _reading = [];
+
+    // Each simulated account's state, kept as the real readers keep theirs: a slot of its own on the same clock.
+    private readonly Dictionary<string, SourceSlot<bool>> _accountSlots = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _brokenAccounts = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
     private readonly List<Simulation> _catalog = [];
     private readonly List<StartedSession> _sessions = [];
@@ -254,13 +281,13 @@ public sealed class Simulator
     private readonly Dictionary<string, DateTimeOffset> _fetchedAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _mergedBranches = new(StringComparer.Ordinal);
     private int _worktreesAdded;
-    private DateTimeOffset? _readingSince;
 
     /// <summary>Registers every simulation.</summary>
-    public Simulator(TestMode mode, TimeProvider clock)
+    public Simulator(TestMode mode, TimeProvider clock, OpsOptions options)
     {
         _mode = mode;
         _clock = clock;
+        _options = options;
 
         register("session-start", "A session starts", OpsArea, SessionsGroup, () => null, startSession);
         register("session-start-same-branch", "Another session starts on the same branch", OpsArea, SessionsGroup,
@@ -376,6 +403,35 @@ public sealed class Simulator
                 // pushes to its own, and stays ahead.
                 _folders[index] = folder with { Uncommitted = 0, Unpushed = 0, Ahead = folder.IsMain ? folder.Ahead - folder.Unpushed : folder.Ahead };
             });
+
+        // Sessions isn't polled, so it has no stale: its in-between state is degraded, when the process check can't
+        // read Claude Code's session files. Each goes through the entry point the real board is told by: a sweep's
+        // report, and an event Wren can't read. A sweep also drops sessions past their time limit, as a real one does.
+        register("source-sessions-stale", "Sessions goes degraded (session files can’t be read)", OpsArea, SourcesGroup,
+            () => sessionsStatus() switch
+            {
+                SourceStatus.Ok => null,
+                SourceStatus.Degraded => "Sessions is already degraded",
+                _ => "Sessions is broken",
+            },
+            () => _mode.SimulatedBoard.Sweep(LivenessReport.Unreadable));
+        register("source-sessions-breaks", "Sessions breaks (an event Wren can’t read)", OpsArea, SourcesGroup,
+            () => sessionsStatus() == SourceStatus.Broken ? "Sessions is already broken" : null,
+            () => _mode.SimulatedBoard.MarkNotUnderstood());
+        register("source-sessions-recovers", "Sessions recovers", OpsArea, SourcesGroup,
+            () => sessionsStatus() == SourceStatus.Ok ? "Sessions is live" : null,
+            () =>
+            {
+                // An event Wren understands ends broken, even one the board has no use for; a process check that
+                // reads its files again ends degraded.
+                _mode.SimulatedBoard.Apply(new SessionEvent("sim-source", "Notification", Repos[0].Name, "", NotificationType: "idle_prompt"));
+                _mode.SimulatedBoard.Sweep(LivenessReport.Off);
+            });
+        registerSource(Polled.LocalGit, "local-git", "Local git");
+        registerSource(Polled.GitHub, "github", "GitHub");
+        registerSource(Polled.Aws, "aws", "AWS");
+        registerAccount("github", "GitHub", BreakingGitHubAccount, "A GitHub account breaks (token expired)");
+        registerAccount("aws", "AWS", BreakingAwsAccount, "An AWS account breaks (profile not found)");
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -442,7 +498,9 @@ public sealed class Simulator
             _fetchedAt.Clear();
             _mergedBranches.Clear();
             _worktreesAdded = 0;
-            _readingSince = null;
+            _reading.Clear();
+            _accountSlots.Clear();
+            _brokenAccounts.Clear();
             _mode.SimulatedBoard.Clear();
             _mode.SimulatedSources.Clear();
             if (_mode.On)
@@ -498,6 +556,42 @@ public sealed class Simulator
             var index = folderInPlay();
             _folders[index] = change(_folders[index]);
         });
+
+    // A polled source's three events. Stale is the reader no longer answering: nothing shows until two of the
+    // source's read intervals have passed on the clock, as for a real source, and it then stays stale until it
+    // recovers. Broken shows at once.
+    private void registerSource(Polled source, string key, string name)
+    {
+        register($"source-{key}-stale", $"{name} goes stale (after two missed reads)", OpsArea, SourcesGroup,
+            () => reading(source) switch
+            {
+                Reading.Well => null,
+                Reading.NotAnswering => $"{name} has already stopped reading",
+                _ => $"{name} is broken",
+            },
+            () => _reading[source] = Reading.NotAnswering);
+        register($"source-{key}-breaks", $"{name} breaks", OpsArea, SourcesGroup,
+            () => reading(source) == Reading.Broken ? $"{name} is already broken" : null,
+            () => _reading[source] = Reading.Broken);
+        register($"source-{key}-recovers", $"{name} recovers", OpsArea, SourcesGroup,
+            () => reading(source) == Reading.Well ? $"{name} is live" : null,
+            () => _reading.Remove(source));
+    }
+
+    // One account's two events: it is turned away while its source's other account still reads, and reads again.
+    private void registerAccount(string key, string name, string accountId, string breaks)
+    {
+        register($"account-{key}-breaks", breaks, OpsArea, SourcesGroup,
+            () => _brokenAccounts.Contains(accountId) ? $"The simulated {name} account is already broken" : null,
+            () => _brokenAccounts.Add(accountId));
+        register($"account-{key}-recovers", $"The {name} account recovers", OpsArea, SourcesGroup,
+            () => _brokenAccounts.Contains(accountId) ? null : $"No simulated {name} account is broken",
+            () => _brokenAccounts.Remove(accountId));
+    }
+
+    private Reading reading(Polled source) => _reading.GetValueOrDefault(source, Reading.Well);
+
+    private SourceStatus sessionsStatus() => _mode.SimulatedBoard.Current().Source.Status;
 
     private static SimulationView view(Simulation simulation)
     {
@@ -719,18 +813,92 @@ public sealed class Simulator
     private void read()
     {
         var now = _clock.GetUtcNow();
-        _readingSince ??= now;
         var sources = _mode.SimulatedSources;
+        var last = sources.Current();
 
-        sources.LocalGitRead(Repos.ToDictionary(repo => repo.Name, repo => localGit(repo, now), StringComparer.OrdinalIgnoreCase));
-        sources.GitHubRead(new GitHubSource(
-            Repos.ToDictionary(repo => repo.Name, actions, StringComparer.OrdinalIgnoreCase),
-            accountReads(Repos.Select(repo => repo.GitHubAccountId), now)));
+        switch (reading(Polled.LocalGit))
+        {
+            case Reading.Well:
+                sources.LocalGitRead(Repos.ToDictionary(repo => repo.Name, repo => localGit(repo, now), StringComparer.OrdinalIgnoreCase));
+                break;
+            case Reading.NotAnswering:
+                sources.LocalGitFailed();
+                break;
+            default:
+                sources.LocalGitBroken(GitProblem);
+                break;
+        }
+
+        // A repo whose account is turned away keeps the runs it last read, as the real reader's does.
+        var lastActions = last.GitHub?.Data.Repos;
+        var github = accountReads(
+            Polled.GitHub, Repos.Select(repo => repo.GitHubAccountId), _options.GitHubInterval, BreakingGitHubAccount, TokenExpired, TokenRefused, now);
+        if (reading(Polled.GitHub) == Reading.NotAnswering)
+            sources.GitHubFailed(last.GitHub is { } shown ? shown.Data with { Accounts = github } : null);
+        else
+        {
+            var data = new GitHubSource(
+                Repos.ToDictionary(
+                    repo => repo.Name,
+                    repo => github[repo.GitHubAccountId] is { Status: SourceState.Broken } account
+                        ? cantRead(repo, account, lastActions?.GetValueOrDefault(repo.Name))
+                        : actions(repo),
+                    StringComparer.OrdinalIgnoreCase),
+                github);
+            if (reading(Polled.GitHub) == Reading.Broken)
+                sources.GitHubBroken(NoGitHubAccount, data);
+            else
+                sources.GitHubRead(data);
+        }
+
         var deploying = Repos.Where(repo => repo.AwsAccountId is not null && repo.Pipelines.Count > 0).ToList();
-        sources.AwsRead(new AwsSource(
-            deploying.ToDictionary(repo => repo.Name, repo => pipelines(repo, now), StringComparer.OrdinalIgnoreCase),
-            accountReads(deploying.Select(repo => repo.AwsAccountId!), now)));
+        var lastPipelines = last.Aws?.Data.Repos;
+        var aws = accountReads(
+            Polled.Aws, deploying.Select(repo => repo.AwsAccountId!), _options.AwsInterval, BreakingAwsAccount, ProfileNotFound, ProfileSignedOut, now);
+        if (reading(Polled.Aws) == Reading.NotAnswering)
+            sources.AwsFailed(last.Aws is { } shownAws ? shownAws.Data with { Accounts = aws } : null);
+        else
+        {
+            var data = new AwsSource(
+                deploying.ToDictionary(
+                    repo => repo.Name,
+                    repo => aws[repo.AwsAccountId!] is { Status: SourceState.Broken } account
+                        ? new AwsRepo(repo.Name, repo.AwsAccountId!, "broken", account.Since, account.Problem, lastPipelines?.GetValueOrDefault(repo.Name)?.Pipelines ?? [])
+                        : pipelines(repo, now),
+                    StringComparer.OrdinalIgnoreCase),
+                aws);
+            if (reading(Polled.Aws) == Reading.Broken)
+                sources.AwsBroken(NoAwsAccount, data);
+            else
+                sources.AwsRead(data);
+        }
     }
+
+    // A simulated repo whose GitHub account is turned away: broken since its account was, for its account's reason.
+    private static ActionsRepo cantRead(SimulatedRepo repo, AccountRead account, ActionsRepo? last) => new(
+        repo.Name, repo.GitHubAccountId, "broken", account.Since, account.Problem, last?.Runs ?? [], last?.Passed, last?.Finished ?? []);
+
+    // One source's read with each of its accounts, reported to the account's slot as the real readers report theirs:
+    // no answer while the source's reader isn't answering, turned away while the whole source is broken (for
+    // `sourceProblem`) or the breaking account is (for `accountProblem`), and a good read otherwise.
+    private Dictionary<string, AccountRead> accountReads(
+        Polled source, IEnumerable<string> ids, TimeSpan interval, string breaking, string accountProblem, string sourceProblem, DateTimeOffset now) =>
+        ids.Distinct().ToDictionary(id => id, id =>
+        {
+            if (!_accountSlots.TryGetValue(id, out var slot))
+                _accountSlots[id] = slot = new SourceSlot<bool>(false, OpsOptions.StaleAfter(interval));
+            var state = reading(source);
+            if (state == Reading.NotAnswering)
+                slot.Failed(now);
+            else if (id == breaking && _brokenAccounts.Contains(id))
+                slot.Broken(now, accountProblem);
+            else if (state == Reading.Broken)
+                slot.Broken(now, sourceProblem);
+            else
+                slot.Good(now, true);
+            var view = slot.View(now)!;
+            return new AccountRead(view.Status, view.Since, view.ReadAt, view.Problem);
+        });
 
     // Every simulated repo's main clone, clean on its first deploy branch: the folders an empty board has.
     private static IEnumerable<StartedFolder> mainClones() =>
@@ -771,8 +939,31 @@ public sealed class Simulator
             folder.Path, folder.Branch, folder.IsMain, Missing: false, folder.Uncommitted, folder.Unpushed, folder.Ahead, folder.Behind,
             folder.IsMain && folder.Ahead == 0 ? repo.DeployBranches : []);
 
-    private Dictionary<string, AccountRead> accountReads(IEnumerable<string> ids, DateTimeOffset now) =>
-        ids.Distinct().ToDictionary(id => id, _ => new AccountRead(SourceState.Fresh, _readingSince!.Value, now, null));
+    /// <summary>A polled source the simulator reads for.</summary>
+    private enum Polled
+    {
+        /// <summary>Folders on this PC.</summary>
+        LocalGit,
+
+        /// <summary>GitHub Actions.</summary>
+        GitHub,
+
+        /// <summary>AWS pipelines.</summary>
+        Aws,
+    }
+
+    /// <summary>How a polled source's simulated reader is doing.</summary>
+    private enum Reading
+    {
+        /// <summary>Every read is a good one.</summary>
+        Well,
+
+        /// <summary>No read gets an answer: the source goes stale by the clock.</summary>
+        NotAnswering,
+
+        /// <summary>It can't read at all.</summary>
+        Broken,
+    }
 
     /// <summary>One registered simulation.</summary>
     /// <param name="Id">What the page sends to fire it.</param>
