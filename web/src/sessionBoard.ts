@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { Sources } from './opsModel';
 
 /** Where the server streams the session board (Server-Sent Events, one `board` event per change). */
 export const BOARD_STREAM = '/api/ops/board';
@@ -130,8 +131,9 @@ export function taskProgress(tasks: TaskStep[] | null): TaskProgress | null {
  * stream is broken, a second sign (beside the health check) that what's on screen is stale. EventSource
  * reconnects on its own, and the server sends the whole board again when it does.
  */
-export function useBoard(): { board: Board | null; streamDown: boolean } {
+export function useBoard(): { board: Board | null; sources: Sources | null; streamDown: boolean } {
   const [board, setBoard] = useState<Board | null>(null);
+  const [sources, setSources] = useState<Sources | null>(null);
   const [streamDown, setStreamDown] = useState(false);
 
   useEffect(() => {
@@ -141,11 +143,13 @@ export function useBoard(): { board: Board | null; streamDown: boolean } {
       setBoard(JSON.parse((event as MessageEvent<string>).data) as Board);
       setStreamDown(false);
     });
+    // The polled sources (Local git, GitHub, AWS) come on the same stream, whole, after each read.
+    source.addEventListener('sources', (event) => setSources(JSON.parse((event as MessageEvent<string>).data) as Sources));
     source.addEventListener('error', () => setStreamDown(true));
     return () => source.close();
   }, []);
 
-  return { board, streamDown };
+  return { board, sources, streamDown };
 }
 
 /** Dismisses a failure pop-up in every window; keepalive so it lands even as the page navigates away. */

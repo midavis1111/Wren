@@ -80,7 +80,8 @@ public static class OpsEndpoints
     /// <param name="SessionId">The session id the pop-up names.</param>
     private sealed record DismissRequest(string? SessionId);
 
-    private static async Task streamBoardAsync(HttpContext context, SessionBoard board, IHostApplicationLifetime lifetime)
+    // One stream carries both: a board event on each session change, and a sources event after each source read.
+    private static async Task streamBoardAsync(HttpContext context, SessionBoard board, OpsSources sources, IHostApplicationLifetime lifetime)
     {
         var response = context.Response;
         response.ContentType = "text/event-stream";
@@ -90,16 +91,36 @@ public static class OpsEndpoints
 
         // A stream stays open until the page goes, so shutting down must end it too.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
-        using var subscription = board.Subscribe();
-        try
+        using var boards = board.Subscribe();
+        using var polled = sources.Subscribe();
+        using var writing = new SemaphoreSlim(1, 1);
+
+        async Task pumpAsync<T>(System.Threading.Channels.ChannelReader<T> reader, string name)
         {
-            await foreach (var view in subscription.Boards.ReadAllAsync(stop.Token))
+            await foreach (var view in reader.ReadAllAsync(stop.Token))
             {
-                await response.WriteAsync($"event: board\ndata: {JsonSerializer.Serialize(view, BoardJson)}\n\n", stop.Token);
-                await response.Body.FlushAsync(stop.Token);
+                await writing.WaitAsync(stop.Token);
+                try
+                {
+                    await response.WriteAsync($"event: {name}\ndata: {JsonSerializer.Serialize(view, BoardJson)}\n\n", stop.Token);
+                    await response.Body.FlushAsync(stop.Token);
+                }
+                finally
+                {
+                    writing.Release();
+                }
             }
         }
-        catch (OperationCanceledException)
+
+        var pumps = new[] { pumpAsync(boards.Boards, "board"), pumpAsync(polled.Views, "sources") };
+        try
+        {
+            // Either ending (the page went, Wren is stopping, a write failed) ends both.
+            await Task.WhenAny(pumps);
+            await stop.CancelAsync();
+            await Task.WhenAll(pumps);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException)
         {
             // The page went away or Wren is stopping.
         }

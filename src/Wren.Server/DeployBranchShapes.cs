@@ -116,11 +116,9 @@ public static partial class SettingsEndpoints
     /// <summary>A repo's deploy branches as Settings lists them, each with the first pipeline (not left out) that builds it.</summary>
     private static DeployBranchView[] deployBranchViews(StoredRepo repo)
     {
-        var leftOut = repo.LeftOutPipelines ?? [];
-        var pipelines = (repo.Pipelines ?? []).Where(pipeline => !leftOut.Contains(pipeline.Name)).ToList();
-        return [.. (repo.DeployBranches ?? ["main"]).Select(name =>
+        return [.. repo.BoundPipelines().Select(bound =>
         {
-            var pipeline = pipelines.FirstOrDefault(candidate => candidate.Branch.Equals(name, StringComparison.OrdinalIgnoreCase));
+            var (name, pipeline) = bound;
             var exists = repo.RemoteBranches is not { } remote || remote.Contains(name, StringComparer.OrdinalIgnoreCase);
             return new DeployBranchView(name, exists, null, [], pipeline is null ? null : new PipelineInfoView(pipeline.Name, pipeline.Stages, pipeline.Approval));
         })];

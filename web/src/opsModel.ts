@@ -212,23 +212,106 @@ function planRow(kinds: ('full' | 'slim')[], width: number): StripPlan {
   return { kinds, mode: 'row', fits, fullWidth, slimArea: null };
 }
 
+/** How far a polled source can be trusted, as the server decides it: stale after a minute with no good read. */
+export type SourceState = 'fresh' | 'stale' | 'broken';
+
 /**
- * A source Ops reads, other than Claude sessions. Not connected until it is built; then live while fresh, and
- * stale once its last read is older than it should be.
+ * A source Ops reads, other than Claude sessions: as the server sends it on the board stream, or Not connected
+ * until it has read once. What it shows is from its last good read, whatever its state.
  */
-export type Feed<T> = { status: 'notConnected' } | { status: 'connected'; readAt: string; data: T };
+export type Feed<T> =
+  | { status: 'notConnected' }
+  | {
+      status: SourceState;
+      /** When it entered its state, ISO 8601. */
+      since: string;
+      /** Its last good read; null when it has never read well. */
+      readAt: string | null;
+      /** Why it is broken; null otherwise. */
+      problem: string | null;
+      data: T;
+    };
 
-/** GitHub is polled about once a minute; AWS the same. A read older than this is stale. */
-export const STALE_AFTER_MS = 3 * 60_000;
+export function isStale(feed: Feed<unknown>): boolean {
+  return feed.status === 'stale';
+}
 
-export function isStale(feed: Feed<unknown>, now: Date): boolean {
-  return feed.status === 'connected' && now.getTime() - new Date(feed.readAt).getTime() > STALE_AFTER_MS;
+/** One folder of a watched repo, as Local git last read it. */
+export interface LocalGitFolder {
+  path: string;
+  /** A short commit id when detached; empty for a missing folder. */
+  branch: string;
+  /** The main clone, not a worktree. */
+  isMain: boolean;
+  /** The folder is gone or won't read. */
+  missing: boolean;
+  uncommitted: number;
+  /** Commits on no branch of origin, as last fetched. */
+  unpushed: number;
+  /** Against origin's first deploy branch as last fetched; null when never fetched. */
+  ahead: number | null;
+  behind: number | null;
+  /** The deploy branches, as last fetched, that already have every commit on its branch; absent when not read. */
+  mergedInto?: string[] | null;
+}
+
+/** A watched repo's folders on this PC. */
+export interface LocalGitRepo {
+  repo: string;
+  status: 'ok' | 'broken' | 'notOnPc';
+  /** When it went broken. */
+  since: string | null;
+  /** What is broken, in a few words. */
+  problem: string | null;
+  /** The deploy branch ahead and behind count against. */
+  against: string;
+  /** When Mike last fetched; null when never. Wren never fetches. */
+  lastFetchAt: string | null;
+  /** Merged branches that could be cleaned up; null when unknown. */
+  mergedBranches: number | null;
+  folders: LocalGitFolder[];
+  /** Its deploy branches in order: the path of work's steps. */
+  deployBranches?: string[];
+  /** A pipeline is bound to a deploy branch, or it has workflows; false means it never deploys. */
+  deploys?: boolean;
+}
+
+/** Every polled source, as the board stream's `sources` event carries it; null until a source has read once. */
+export interface Sources {
+  localGit: Connected<Record<string, LocalGitRepo>> | null;
+  github?: Connected<GitHubSource> | null;
+  aws?: Connected<AwsSource> | null;
+}
+
+type Connected<T> = Exclude<Feed<T>, { status: 'notConnected' }>;
+
+/** The feeds Ops shows, from the stream's sources; those not built or not read yet are Not connected yet. */
+export function feedsFrom(sources: Sources | null): OpsFeeds {
+  const github = sources?.github;
+  const aws = sources?.aws;
+  return {
+    localGit: sources?.localGit ?? { status: 'notConnected' },
+    github: github ? { ...github, data: github.data.repos } : { status: 'notConnected' },
+    aws: aws ? { ...aws, data: aws.data.repos } : { status: 'notConnected' },
+  };
+}
+
+/** The accounts the stream says are broken, sorted, as one key: Settings is read again when it changes. */
+export function brokenAccountsKey(sources: Sources | null): string {
+  const accounts = { ...(sources?.github?.data.accounts ?? {}), ...(sources?.aws?.data.accounts ?? {}) };
+  return Object.entries(accounts)
+    .filter(([, read]) => read.status === 'broken')
+    .map(([id]) => id)
+    .sort()
+    .join(',');
 }
 
 export interface ActionsRun {
   workflow: string;
   branch: string;
   status: 'failed' | 'running' | 'queued';
+  /** The job it is on, or failed in; null before one starts. */
+  job?: string | null;
   /** The step it is on, or failed at. */
   step: { name: string; number: number; total: number } | null;
   /** ISO 8601: started, or queued. */
@@ -241,17 +324,45 @@ export interface ActionsRun {
   failure: string | null;
 }
 
-export interface ActionsData {
-  runs: ActionsRun[];
-  /** Recent runs that passed, summed up in one line. */
-  passed: { count: number; branch: string } | null;
+/** The latest finished run of a workflow on a branch that matters. */
+export interface FinishedRun {
+  workflow: string;
+  branch: string;
+  passed: boolean;
+  /** When it finished, ISO 8601. */
+  at: string;
+  headSha: string;
 }
 
-export type StageName = 'Source' | 'Build' | 'Staging' | 'Approval' | 'Production';
-export const STAGES: StageName[] = ['Source', 'Build', 'Staging', 'Approval', 'Production'];
+export interface ActionsData {
+  /** Every queued or running run, then the latest failed ones on branches that matter. */
+  runs: ActionsRun[];
+  /** The latest finished runs that passed on branches that matter, summed up in one line. */
+  passed: { count: number; branches: string[] } | null;
+  /** Broken when its account, or the repo, can't be read; ok (or absent) otherwise. */
+  status?: 'ok' | 'broken';
+  problem?: string | null;
+  /** The latest finished run of each workflow on each branch that matters. */
+  finished?: FinishedRun[];
+}
+
+/** One GitHub account as the GitHub source last read with it. */
+export interface AccountRead {
+  status: SourceState;
+  since: string;
+  readAt: string | null;
+  problem: string | null;
+}
+
+/** What the GitHub source sends: each watched repo's runs, and each account's state. */
+export interface GitHubSource {
+  repos: Record<string, ActionsData>;
+  accounts: Record<string, AccountRead>;
+}
 
 export interface PipelineStage {
-  name: StageName;
+  /** The stage's name in the pipeline. */
+  name: string;
   state: 'done' | 'running' | 'waiting' | 'failed' | 'notStarted' | 'notReached';
   /** How long it took, or has been in this state, in seconds. */
   seconds: number | null;
@@ -259,18 +370,49 @@ export interface PipelineStage {
 
 export interface PipelineRun {
   name: string;
-  /** The change it's deploying, its commit, and when it started. */
-  title: string;
-  commit: string;
+  /** The deploy branch it is bound to. */
+  branch?: string;
+  /** running, waiting (on an approval), failed, succeeded, stopped or superseded. */
+  status?: 'running' | 'waiting' | 'failed' | 'succeeded' | 'stopped' | 'superseded';
+  /** The change it's deploying, its commit, and when it started; null when AWS doesn't say. */
+  title: string | null;
+  commit: string | null;
   startedAt: string;
+  /** When it ended; null while it runs. */
+  finishedAt?: string | null;
+  /** The stage it is on, or failed at, counted from 1. */
+  stageNumber?: number | null;
+  /** Every stage, in order. */
   stages: PipelineStage[];
+  failedStage?: string | null;
+  /** The failed action's message. */
+  error?: string | null;
+  /** A failed build's last log lines. */
+  logLines?: string[] | null;
 }
 
-/** The sources Ops shows beside Claude sessions. None is built yet, so each reads Not connected yet. */
+/** A watched repo's bound pipelines, as the AWS source read them. */
+export interface PipelineData {
+  pipelines: PipelineRun[];
+  /** Broken when its AWS account can't be read; ok (or absent) otherwise. */
+  status?: 'ok' | 'broken';
+  problem?: string | null;
+}
+
+/** What the AWS source sends: each watched repo's pipelines, and each account's state. */
+export interface AwsSource {
+  repos: Record<string, PipelineData>;
+  accounts: Record<string, AccountRead>;
+}
+
+/** The empty pipeline data for a repo the AWS source knows nothing about. */
+export const NO_PIPELINES: PipelineData = { pipelines: [] };
+
+/** The sources Ops shows beside Claude sessions; one not built or not read yet reads Not connected yet. */
 export interface OpsFeeds {
-  localGit: Feed<never>;
+  localGit: Feed<Record<string, LocalGitRepo>>;
   github: Feed<Record<string, ActionsData>>;
-  aws: Feed<Record<string, PipelineRun[]>>;
+  aws: Feed<Record<string, PipelineData>>;
 }
 
 export const NOT_CONNECTED: OpsFeeds = {
@@ -279,7 +421,20 @@ export const NOT_CONNECTED: OpsFeeds = {
   aws: { status: 'notConnected' },
 };
 
-/** A repo's slice of a connected feed; repos the feed knows nothing about get the empty value. */
+/**
+ * A repo's slice of a connected feed; repos the feed knows nothing about get the empty value. Matched without
+ * regard to case: a session and Settings may spell the repo differently.
+ */
 export function feedFor<T>(feed: Feed<Record<string, T>>, repo: string, empty: T): Feed<T> {
-  return feed.status === 'notConnected' ? feed : { status: 'connected', readAt: feed.readAt, data: feed.data[repo] ?? empty };
+  if (feed.status === 'notConnected') return feed;
+  const found = feed.data[repo] ?? Object.entries(feed.data).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1];
+  return { ...feed, data: found ?? empty };
+}
+
+/** A repo's Local git, or null when Local git isn't connected or hasn't read it (it isn't watched). */
+export function localGitFor(feeds: OpsFeeds, repo: string): Feed<LocalGitRepo> | null {
+  const feed = feeds.localGit;
+  if (feed.status === 'notConnected') return feed;
+  const found = Object.entries(feed.data).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1];
+  return found ? { ...feed, data: found } : null;
 }

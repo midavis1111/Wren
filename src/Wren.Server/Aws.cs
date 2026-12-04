@@ -1,5 +1,10 @@
 using System.Net;
+using System.Text.Json;
 using Amazon;
+using Amazon.CloudWatchLogs;
+using Amazon.CloudWatchLogs.Model;
+using Amazon.CodeBuild;
+using Amazon.CodeBuild.Model;
 using Amazon.CodePipeline;
 using Amazon.CodePipeline.Model;
 using Amazon.Runtime;
@@ -29,7 +34,7 @@ public sealed record AwsOptions(string? CredentialsFile, Uri? ServiceUrl = null)
         if (!string.IsNullOrWhiteSpace(url))
         {
             if (!Uri.TryCreate(url, UriKind.Absolute, out serviceUrl) || serviceUrl.Scheme != Uri.UriSchemeHttp || !serviceUrl.IsLoopback)
-                throw new InvalidOperationException("Wren:Aws:ServiceUrl must be an http address on this PC (loopback).");
+                throw new System.InvalidOperationException("Wren:Aws:ServiceUrl must be an http address on this PC (loopback).");
         }
         return new AwsOptions(string.IsNullOrWhiteSpace(file) ? null : file, serviceUrl);
     }
@@ -77,7 +82,41 @@ public interface IAwsReader
 
     /// <summary>CodePipeline GetPipeline: one pipeline's stages and where its source actions read from.</summary>
     Task<AwsPipeline> GetPipelineAsync(string name, CancellationToken cancellationToken);
+
+    /// <summary>CodePipeline ListPipelineExecutions: a pipeline's latest executions, newest first, at most <paramref name="max"/>.</summary>
+    Task<IReadOnlyList<AwsExecution>> ListPipelineExecutionsAsync(string pipeline, int max, CancellationToken cancellationToken);
+
+    /// <summary>CodePipeline GetPipelineState: each stage's latest execution and its actions, in order.</summary>
+    Task<IReadOnlyList<AwsStageState>> GetPipelineStateAsync(string pipeline, CancellationToken cancellationToken);
+
+    /// <summary>CodeBuild BatchGetBuilds, then CloudWatch Logs GetLogEvents: the last <paramref name="lines"/> lines of a build's log.</summary>
+    Task<IReadOnlyList<string>> GetBuildLogTailAsync(string buildId, int lines, CancellationToken cancellationToken);
 }
+
+/// <summary>One pipeline execution, as ListPipelineExecutions lists it.</summary>
+/// <param name="Id">Its execution id.</param>
+/// <param name="Status">AWS's word for it: InProgress, Succeeded, Failed, Stopped, Stopping, Superseded or Cancelled.</param>
+/// <param name="StartedAt">When it started.</param>
+/// <param name="UpdatedAt">When it last changed.</param>
+/// <param name="Commit">The commit its source revision names; null when it has none.</param>
+/// <param name="Title">The first line of that commit's message; null when AWS doesn't give it.</param>
+public sealed record AwsExecution(string Id, string Status, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, string? Commit, string? Title);
+
+/// <summary>One stage of a pipeline, as GetPipelineState gives it.</summary>
+/// <param name="Name">The stage's name.</param>
+/// <param name="ExecutionId">The pipeline execution it last ran for; null if it never ran.</param>
+/// <param name="Status">Its last run's status (InProgress, Succeeded, Failed, Stopped...); null if it never ran.</param>
+/// <param name="Actions">Its actions.</param>
+public sealed record AwsStageState(string Name, string? ExecutionId, string? Status, IReadOnlyList<AwsActionState> Actions);
+
+/// <summary>One action of a stage, as GetPipelineState gives it.</summary>
+/// <param name="Name">The action's name.</param>
+/// <param name="Status">Its latest status; null if it never ran.</param>
+/// <param name="ChangedAt">When its status last changed.</param>
+/// <param name="AwaitingApproval">A manual approval waiting on someone (AWS gives it a token).</param>
+/// <param name="BuildId">The CodeBuild build it ran, "project:uuid"; null for another kind of action.</param>
+/// <param name="Error">Its error message, when it failed.</param>
+public sealed record AwsActionState(string Name, string? Status, DateTimeOffset? ChangedAt, bool AwaitingApproval, string? BuildId, string? Error);
 
 /// <summary>A pipeline as GetPipeline describes it.</summary>
 /// <param name="Name">Its name.</param>
@@ -187,6 +226,82 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
             return new AwsPipeline(name, stages.Count, approval, sources);
         }, cancellationToken);
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AwsExecution>> ListPipelineExecutionsAsync(string pipeline, int max, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<AwsExecution>>("codepipeline:ListPipelineExecutions", async () =>
+        {
+            using var pipelines = codePipeline();
+            var answer = await pipelines.ListPipelineExecutionsAsync(new ListPipelineExecutionsRequest { PipelineName = pipeline, MaxResults = max }, cancellationToken);
+            return [.. (answer.PipelineExecutionSummaries ?? []).Select(summary =>
+            {
+                var revision = summary.SourceRevisions?.FirstOrDefault();
+                var started = summary.StartTime is { } start ? new DateTimeOffset(DateTime.SpecifyKind(start, DateTimeKind.Utc)) : DateTimeOffset.UtcNow;
+                var updated = summary.LastUpdateTime is { } last ? new DateTimeOffset(DateTime.SpecifyKind(last, DateTimeKind.Utc)) : started;
+                return new AwsExecution(summary.PipelineExecutionId, summary.Status?.Value ?? "", started, updated, revision?.RevisionId, title(revision?.RevisionSummary));
+            })];
+        }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AwsStageState>> GetPipelineStateAsync(string pipeline, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<AwsStageState>>("codepipeline:GetPipelineState", async () =>
+        {
+            using var pipelines = codePipeline();
+            var answer = await pipelines.GetPipelineStateAsync(new GetPipelineStateRequest { Name = pipeline }, cancellationToken);
+            return [.. (answer.StageStates ?? []).Select(stage => new AwsStageState(
+                stage.StageName,
+                stage.LatestExecution?.PipelineExecutionId,
+                stage.LatestExecution?.Status?.Value,
+                [.. (stage.ActionStates ?? []).Select(action =>
+                {
+                    var latest = action.LatestExecution;
+                    var codeBuild = action.EntityUrl?.Contains("codebuild", StringComparison.OrdinalIgnoreCase) == true;
+                    return new AwsActionState(
+                        action.ActionName,
+                        latest?.Status?.Value,
+                        latest?.LastStatusChange is { } changed ? new DateTimeOffset(DateTime.SpecifyKind(changed, DateTimeKind.Utc)) : null,
+                        !string.IsNullOrEmpty(latest?.Token),
+                        codeBuild ? latest?.ExternalExecutionId : null,
+                        latest?.ErrorDetails?.Message);
+                })]))];
+        }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<string>> GetBuildLogTailAsync(string buildId, int lines, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<string>>("logs:GetLogEvents", async () =>
+        {
+            using var builds = new AmazonCodeBuildClient(credentials, configure(new AmazonCodeBuildConfig()));
+            var found = await builds.BatchGetBuildsAsync(new BatchGetBuildsRequest { Ids = [buildId] }, cancellationToken);
+            var logs = found.Builds?.FirstOrDefault()?.Logs;
+            if (string.IsNullOrEmpty(logs?.GroupName) || string.IsNullOrEmpty(logs.StreamName))
+                return [];
+            using var cloudWatch = new AmazonCloudWatchLogsClient(credentials, configure(new AmazonCloudWatchLogsConfig()));
+            var events = await cloudWatch.GetLogEventsAsync(
+                new GetLogEventsRequest { LogGroupName = logs.GroupName, LogStreamName = logs.StreamName, StartFromHead = false, Limit = lines }, cancellationToken);
+            return [.. (events.Events ?? []).Select(line => line.Message.TrimEnd('\r', '\n'))];
+        }, cancellationToken);
+
+    // CodePipeline's revision summary from a CodeStar connection is JSON with the commit message; older sources give the message itself.
+    private static string? title(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary))
+            return null;
+        var message = summary;
+        if (summary.TrimStart().StartsWith('{'))
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(summary);
+                message = json.RootElement.TryGetProperty("CommitMessage", out var commit) ? commit.GetString() ?? "" : "";
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+        var first = message.Split('\n', 2)[0].Trim();
+        return first.Length == 0 ? null : first;
+    }
+
     // A CodeStar connection names the repo as FullRepositoryId and BranchName; the old GitHub (v1) action as Owner, Repo and Branch.
     private static AwsPipelineSource? source(Dictionary<string, string> configuration)
     {
@@ -212,15 +327,20 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
         return names;
     }
 
-    private AmazonCodePipelineClient codePipeline()
+    private AmazonCodePipelineClient codePipeline() => new(credentials, configure(new AmazonCodePipelineConfig()));
+
+    // Every client: this region, Wren's timeout, one retry, and the browser tests' fake when there is one.
+    private T configure<T>(T config) where T : ClientConfig
     {
-        var config = new AmazonCodePipelineConfig { RegionEndpoint = region, Timeout = ProfileAwsCredentials.Timeout, MaxErrorRetry = 1 };
+        config.RegionEndpoint = region;
+        config.Timeout = ProfileAwsCredentials.Timeout;
+        config.MaxErrorRetry = 1;
         if (serviceUrl is not null)
         {
             config.ServiceURL = serviceUrl.ToString();
             config.AuthenticationRegion = region.SystemName;
         }
-        return new AmazonCodePipelineClient(credentials, config);
+        return config;
     }
 
     /// <summary>What a failed AWS call means to Settings. Read, not run against real AWS: the tests fake the reader.</summary>
@@ -230,6 +350,11 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
         {
             AmazonServiceException { StatusCode: >= HttpStatusCode.InternalServerError } => "unreachable",
             AmazonServiceException { ErrorCode: "ExpiredToken" or "ExpiredTokenException" } => "signedOut",
+            // The pipeline is gone from AWS: only it can't be read, the profile is fine.
+            AmazonServiceException { ErrorCode: "PipelineNotFoundException" } => "notFound",
+            // Too many calls at once: waiting fixes it.
+            AmazonServiceException { ErrorCode: "ThrottlingException" or "Throttling" or "TooManyRequestsException" } => "unreachable",
+            AmazonServiceException { StatusCode: HttpStatusCode.TooManyRequests } => "unreachable",
             // AccessDenied, and keys AWS doesn't take (InvalidClientTokenId, SignatureDoesNotMatch): this profile may not read.
             AmazonServiceException => "accessDenied",
             // No answer: the SDK wraps the network error, or gives up on time.

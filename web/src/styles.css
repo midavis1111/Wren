@@ -1010,16 +1010,49 @@ kbd {
   font-weight: 600;
 }
 
-.ops-quiet {
+/* Repos without a live session (#33): busy ones one per line, then one "N quiet repos" line that opens.
+   No board of its own yet: flagged for the walk. */
+.ops-others {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  color: var(--faint);
+  flex-direction: column;
+  gap: 8px;
   font-size: 14px;
 }
 
+.ops-busy,
+.ops-quiet ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ops-others a {
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.ops-others a:hover {
+  text-decoration: underline;
+}
+
+.ops-busy-why {
+  color: var(--muted);
+}
+
+.ops-quiet {
+  color: var(--faint);
+}
+
+.ops-quiet ul {
+  margin-top: 6px;
+}
+
 .ops-quiet-label {
+  cursor: pointer;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.05em;
@@ -1118,7 +1151,8 @@ kbd {
   font-weight: 700;
 }
 
-.ops-source[data-tone='broken'] a {
+.ops-source[data-tone='broken'] a,
+.ops-source[data-tone='broken'] .ops-source-broken {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1671,6 +1705,40 @@ kbd {
   border-color: color-mix(in srgb, var(--status-failed) 50%, transparent);
 }
 
+/* On this PC (#30): one row per folder, after the run list; no board of its own yet, flagged for the walk. */
+.ops-folder[data-status='work'] .ops-run-icon {
+  color: var(--waiting);
+}
+
+.ops-folder[data-status='passed'] .ops-run-icon {
+  color: var(--status-ok);
+}
+
+.ops-folder-kind {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.ops-folder-session {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+
+.ops-folder-work {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.ops-folder-foot {
+  margin: 6px 0 0;
+}
+
 .ops-hollow {
   width: 8px;
   height: 8px;
@@ -1714,11 +1782,57 @@ kbd {
   gap: 5px;
 }
 
+/* One column per step: Claude, pushed, CI, then each deploy branch. */
 .ops-path {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+/* A real pipeline has as many stages as it has (#32): one column each. */
+.ops-stages {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+.ops-pipeline-status {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.ops-pipeline[data-status='failed'] .ops-pipeline-status {
+  color: var(--status-failed);
+}
+
+.ops-pipeline[data-status='waiting'] .ops-pipeline-status {
+  color: var(--waiting);
+}
+
+/* A failed build's last log lines (#32): no board of its own yet, flagged for the walk. */
+.ops-log summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ops-log pre {
+  margin: 6px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .ops-path[data-compact] {
+  grid-auto-flow: row;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 

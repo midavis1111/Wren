@@ -95,7 +95,9 @@ public sealed class PipelineCheck(RepoStore repos, AccountStore accounts, IAwsCr
         catch (AwsReadException exception)
         {
             logger.LogInformation("Couldn't check the pipelines in account {AccountId}: {Message}", account.Id, exception.Message);
-            return new AccountRead(account.Id, null, new PipelineCheckFailure(exception.Kind, exception.Action, default));
+            // A pipeline deleted between the list and its read: the next check lists without it.
+            var kind = exception.Kind == "notFound" ? "unreachable" : exception.Kind;
+            return new AccountRead(account.Id, null, new PipelineCheckFailure(kind, exception.Action, default));
         }
     }
 

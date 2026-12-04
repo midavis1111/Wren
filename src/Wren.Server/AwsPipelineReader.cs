@@ -1,0 +1,310 @@
+using System.Collections.Concurrent;
+
+namespace Wren.Server;
+
+/// <summary>One stage of a pipeline run, as Ops shows it.</summary>
+/// <param name="Name">The stage's name in the pipeline.</param>
+/// <param name="State">done, running, waiting (an approval waiting on someone), failed, notStarted or notReached.</param>
+/// <param name="Seconds">How long it has been running or waiting; null otherwise.</param>
+public sealed record PipelineStageView(string Name, string State, int? Seconds);
+
+/// <summary>A bound pipeline's latest run, as Ops shows it.</summary>
+/// <param name="Name">The pipeline's name.</param>
+/// <param name="Branch">The deploy branch it is bound to.</param>
+/// <param name="Status">running, waiting (on an approval), failed, succeeded, stopped or superseded.</param>
+/// <param name="Title">The first line of the commit message it deploys; null when AWS doesn't say.</param>
+/// <param name="Commit">The commit it deploys, seven characters; null when AWS doesn't say.</param>
+/// <param name="StartedAt">When the run started.</param>
+/// <param name="FinishedAt">When it ended; null while it runs.</param>
+/// <param name="StageNumber">The stage it is on, or failed at, counted from 1; null when finished well.</param>
+/// <param name="Stages">Every stage, in order.</param>
+/// <param name="FailedStage">The stage it failed at; null otherwise.</param>
+/// <param name="Error">The failed action's message; null otherwise.</param>
+/// <param name="LogLines">For a failed CodeBuild action, the last lines of its build's log; null otherwise.</param>
+public sealed record PipelineRunView(
+    string Name, string Branch, string Status, string? Title, string? Commit, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int? StageNumber,
+    IReadOnlyList<PipelineStageView> Stages, string? FailedStage, string? Error, IReadOnlyList<string>? LogLines);
+
+/// <summary>A watched repo's bound pipelines, as the AWS source last read them.</summary>
+/// <param name="Repo">owner/name.</param>
+/// <param name="AccountId">The AWS account it is read with.</param>
+/// <param name="Status">ok, or broken when its account can't be read.</param>
+/// <param name="Since">When it went broken; null otherwise.</param>
+/// <param name="Problem">Why it is broken, in a few words; null otherwise.</param>
+/// <param name="Pipelines">The latest run of each bound pipeline that has run.</param>
+public sealed record AwsRepo(string Repo, string AccountId, string Status, DateTimeOffset? Since, string? Problem, IReadOnlyList<PipelineRunView> Pipelines);
+
+/// <summary>What the AWS source read: each watched repo's pipelines, and each AWS account's state.</summary>
+/// <param name="Repos">By owner/name.</param>
+/// <param name="Accounts">By account id.</param>
+public sealed record AwsSource(IReadOnlyDictionary<string, AwsRepo> Repos, IReadOnlyDictionary<string, AccountRead> Accounts)
+{
+    /// <summary>Nothing read yet.</summary>
+    public static AwsSource Empty { get; } = new(new Dictionary<string, AwsRepo>(), new Dictionary<string, AccountRead>());
+}
+
+/// <summary>
+/// Reads the pipelines bound to every watched repo's deploy branches every <see cref="OpsOptions.AwsInterval"/>, signed in
+/// as its AWS account's profile, and reports to <see cref="OpsSources"/>. A running pipeline's state is read every time; a
+/// finished one's state, and a failed build's log, are read once. A profile AWS turns away marks only its own repos broken,
+/// and its health in Settings.
+/// </summary>
+public sealed class AwsPipelineReader(
+    RepoStore repos, AccountStore accounts, IAwsCredentials credentials, OpsSources sources, TimeProvider clock, OpsOptions options,
+    ILogger<AwsPipelineReader> logger) : BackgroundService
+{
+    /// <summary>How many of a pipeline's latest executions are listed.</summary>
+    public const int ExecutionsPerRead = 5;
+
+    /// <summary>How many lines of a failed build's log show.</summary>
+    public const int LogLines = 20;
+
+    // The failures this reader puts on an account's health, and so may take off again.
+    private static readonly string[] OwnKinds = ["accessDenied", "signedOut", "profileNotFound", "unreachable"];
+
+    private readonly ConcurrentDictionary<string, PipelineRunView> _finished = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SourceSlot<bool>> _accountSlots = new();
+    private readonly ConcurrentDictionary<string, byte> _healthSet = new();
+    private readonly ConcurrentDictionary<string, AwsRepo> _repos = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _brokenSince = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <inheritdoc />
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(options.AwsInterval);
+        try
+        {
+            do
+                await ReadOnceAsync(stoppingToken);
+            while (await timer.WaitForNextTickAsync(stoppingToken));
+        }
+        catch (OperationCanceledException)
+        {
+            // Wren is stopping.
+        }
+    }
+
+    /// <summary>Reads every watched repo's bound pipelines once, account by account, and reports the result.</summary>
+    public async Task ReadOnceAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var aws = accounts.All().Where(account => account.Aws is not null).ToDictionary(account => account.Id);
+            var watched = repos.All().Where(repo => repo.AwsAccountId is { } id && aws.ContainsKey(id)).ToList();
+            var groups = watched.GroupBy(repo => repo.AwsAccountId!).ToList();
+            var results = await Task.WhenAll(groups.Select(group => readAccountAsync(aws[group.Key], [.. group], cancellationToken)));
+
+            // Repos no longer watched, or no longer on an AWS account, leave.
+            foreach (var gone in _repos.Keys.Where(name => !watched.Any(repo => repo.FullName.Equals(name, StringComparison.OrdinalIgnoreCase))).ToList())
+                _repos.TryRemove(gone, out _);
+
+            var now = clock.GetUtcNow();
+            var accountViews = new Dictionary<string, AccountRead>();
+            foreach (var group in groups)
+            {
+                if (_accountSlots.TryGetValue(group.Key, out var slot))
+                {
+                    lock (slot)
+                    {
+                        if (slot.View(now) is { } view)
+                            accountViews[group.Key] = new AccountRead(view.Status, view.Since, view.ReadAt, view.Problem);
+                    }
+                }
+            }
+            var data = new AwsSource(new Dictionary<string, AwsRepo>(_repos, StringComparer.OrdinalIgnoreCase), accountViews);
+
+            if (groups.Count == 0)
+                sources.AwsNotConnected();
+            else if (results.Contains(AccountResult.Read))
+                sources.AwsRead(data);
+            else if (results.All(result => result == AccountResult.Broken))
+                sources.AwsBroken(groups.Count == 1 ? "Its AWS account can’t be read" : "No AWS account can be read", data);
+            else
+                sources.AwsFailed(data);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(exception, "AWS: the read failed");
+            sources.AwsFailed(null);
+        }
+    }
+
+    private enum AccountResult
+    {
+        Read,
+        Failed,
+        Broken,
+    }
+
+    private async Task<AccountResult> readAccountAsync(StoredAccount account, IReadOnlyList<StoredRepo> watched, CancellationToken cancellationToken)
+    {
+        var slot = _accountSlots.GetOrAdd(account.Id, _ => new SourceSlot<bool>(false));
+        var aws = account.Aws!;
+        try
+        {
+            var reader = credentials.ReaderFor(aws.Profile, aws.Region);
+            if (reader is null)
+                return brokenAccount(account.Id, slot, watched, "Its profile isn’t on this PC", "profileNotFound");
+
+            var read = new Dictionary<string, AwsRepo>(StringComparer.OrdinalIgnoreCase);
+            foreach (var repo in watched)
+            {
+                var runs = new List<PipelineRunView>();
+                foreach (var (branch, pipeline) in repo.BoundPipelines())
+                {
+                    if (pipeline is null)
+                        continue;
+                    try
+                    {
+                        if (await readPipelineAsync(reader, pipeline.Name, branch, cancellationToken) is { } run)
+                            runs.Add(run);
+                    }
+                    catch (AwsReadException exception) when (exception.Kind == "notFound")
+                    {
+                        // Deleted or renamed in AWS: only it stops showing, until Settings' next check drops it.
+                        logger.LogInformation("AWS: pipeline {Pipeline} is no longer in account {AccountId}", pipeline.Name, account.Id);
+                    }
+                }
+                read[repo.FullName] = new AwsRepo(repo.FullName, account.Id, "ok", null, null, runs);
+            }
+            foreach (var (name, repo) in read)
+            {
+                _brokenSince.TryRemove(name, out _);
+                _repos[name] = repo;
+            }
+        }
+        catch (AwsReadException exception) when (exception.Kind is "accessDenied" or "signedOut")
+        {
+            logger.LogInformation("AWS: account {AccountId} can't read its pipelines: {Message}", account.Id, exception.Message);
+            var problem = exception.Kind == "signedOut" ? "Its profile is signed out" : "Its profile may not read its pipelines";
+            return brokenAccount(account.Id, slot, watched, problem, exception.Kind);
+        }
+        catch (AwsReadException exception)
+        {
+            // No answer: waiting may fix it, and a minute of it makes the account stale.
+            logger.LogInformation("AWS: couldn't read with account {AccountId}: {Message}", account.Id, exception.Message);
+            lock (slot)
+                slot.Failed(clock.GetUtcNow());
+            return AccountResult.Failed;
+        }
+
+        lock (slot)
+            slot.Good(clock.GetUtcNow(), true);
+        clearHealth(account.Id);
+        return AccountResult.Read;
+    }
+
+    // The pipeline's latest execution: read every time while it runs, once when it has finished.
+    private async Task<PipelineRunView?> readPipelineAsync(IAwsReader reader, string pipeline, string branch, CancellationToken cancellationToken)
+    {
+        var executions = await reader.ListPipelineExecutionsAsync(pipeline, ExecutionsPerRead, cancellationToken);
+        if (executions.FirstOrDefault() is not { } latest)
+            return null;
+
+        var key = $"{pipeline}/{latest.Id}";
+        var running = latest.Status is "InProgress" or "Stopping";
+        if (!running && _finished.TryGetValue(key, out var finished))
+            return finished with { Branch = branch };
+
+        var states = await reader.GetPipelineStateAsync(pipeline, cancellationToken);
+        var run = view(pipeline, branch, latest, states, clock.GetUtcNow());
+        if (running)
+            return run;
+
+        if (run.Status == "failed" && failedBuild(latest, states) is { } buildId)
+            run = run with { LogLines = await logTailAsync(reader, buildId, cancellationToken) };
+
+        // Only the latest finished execution of each pipeline is kept.
+        foreach (var old in _finished.Keys.Where(candidate => candidate.StartsWith(pipeline + "/", StringComparison.Ordinal) && candidate != key).ToList())
+            _finished.TryRemove(old, out _);
+        _finished[key] = run;
+        return run;
+    }
+
+    // A log Wren may not read (no CloudWatch Logs permission) shows nothing; the pipeline still shows.
+    private async Task<IReadOnlyList<string>?> logTailAsync(IAwsReader reader, string buildId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await reader.GetBuildLogTailAsync(buildId, LogLines, cancellationToken);
+        }
+        catch (AwsReadException exception) when (exception.Kind == "accessDenied")
+        {
+            logger.LogInformation("AWS: can't read the log of build {BuildId}: {Message}", buildId, exception.Message);
+            return null;
+        }
+    }
+
+    private static string? failedBuild(AwsExecution execution, IReadOnlyList<AwsStageState> states) =>
+        states.Where(stage => stage.ExecutionId == execution.Id && stage.Status == "Failed")
+            .SelectMany(stage => stage.Actions)
+            .FirstOrDefault(action => action.Status == "Failed" && action.BuildId is not null)?.BuildId;
+
+    private static PipelineRunView view(string pipeline, string branch, AwsExecution execution, IReadOnlyList<AwsStageState> states, DateTimeOffset now)
+    {
+        var stages = states.Select(stage =>
+        {
+            if (stage.ExecutionId != execution.Id)
+                return new PipelineStageView(stage.Name, execution.Status == "Succeeded" ? "done" : "notReached", null);
+            var waiting = stage.Actions.Any(action => action.AwaitingApproval);
+            var state = stage.Status switch
+            {
+                "InProgress" or "Stopping" => waiting ? "waiting" : "running",
+                "Succeeded" => "done",
+                "Failed" or "Stopped" or "Cancelled" => "failed",
+                _ => "notStarted",
+            };
+            int? seconds = null;
+            if (state is "running" or "waiting"
+                && stage.Actions.Where(action => action.Status == "InProgress" && action.ChangedAt is not null).Select(action => action.ChangedAt!.Value).DefaultIfEmpty().Min() is { } since
+                && since != default)
+                seconds = (int)Math.Max(0, (now - since).TotalSeconds);
+            return new PipelineStageView(stage.Name, state, seconds);
+        }).ToList();
+
+        var current = stages.FindIndex(stage => stage.State is "running" or "waiting" or "failed");
+        var failed = stages.FirstOrDefault(stage => stage.State == "failed");
+        var error = failed is null ? null
+            : states.Single(stage => stage.Name == failed.Name).Actions.FirstOrDefault(action => action.Error is not null)?.Error;
+        var status = execution.Status switch
+        {
+            "InProgress" or "Stopping" => stages.Any(stage => stage.State == "waiting") ? "waiting" : "running",
+            "Succeeded" => "succeeded",
+            "Failed" => "failed",
+            "Superseded" => "superseded",
+            _ => "stopped",
+        };
+        var commit = execution.Commit is { Length: > 7 } full ? full[..7] : execution.Commit;
+        return new PipelineRunView(
+            pipeline, branch, status, execution.Title, commit, execution.StartedAt, status is "running" or "waiting" ? null : execution.UpdatedAt,
+            current < 0 ? null : current + 1, stages, failed?.Name, error, null);
+    }
+
+    private AccountResult brokenAccount(string accountId, SourceSlot<bool> slot, IReadOnlyList<StoredRepo> watched, string problem, string kind)
+    {
+        var now = clock.GetUtcNow();
+        lock (slot)
+            slot.Broken(now, problem);
+        foreach (var repo in watched)
+        {
+            var since = _brokenSince.GetOrAdd(repo.FullName, _ => now);
+            var last = _repos.TryGetValue(repo.FullName, out var known) ? known.Pipelines : [];
+            _repos[repo.FullName] = new AwsRepo(repo.FullName, accountId, "broken", since, problem, last);
+        }
+        // Settings shows the account's health from this, as if its own check had failed.
+        _healthSet[accountId] = 0;
+        accounts.Update(accountId, current => current.Failure?.Kind == kind ? current : current with { CheckedAt = now, Failure = new AccountFailure(kind, now) });
+        return AccountResult.Broken;
+    }
+
+    // A good read proves the profile works again, if this reader was the one that said it didn't.
+    private void clearHealth(string accountId)
+    {
+        if (!_healthSet.TryRemove(accountId, out _))
+            return;
+        var now = clock.GetUtcNow();
+        accounts.Update(accountId, current => current.Failure is { } failure && OwnKinds.Contains(failure.Kind)
+            ? current with { CheckedAt = now, LastGoodAt = now, Failure = null }
+            : current);
+    }
+}

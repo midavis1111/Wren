@@ -18,6 +18,25 @@ public sealed record FakeAwsAccount(string Account, string Arn, int Pipelines, s
 /// <param name="Approval">One stage waits for approval.</param>
 public sealed record FakePipeline(string Name, string Repo, string Branch, int Stages = 3, bool Approval = false);
 
+/// <summary>One execution of a fake pipeline, as ListPipelineExecutions lists it.</summary>
+/// <param name="Id">Its execution id.</param>
+/// <param name="Status">InProgress, Succeeded, Failed, Stopped or Superseded.</param>
+/// <param name="StartedAt">When it started.</param>
+/// <param name="UpdatedAt">When it last changed: when it ended, once it has.</param>
+/// <param name="Commit">The commit it deploys.</param>
+/// <param name="Title">The commit's message.</param>
+public sealed record FakeExecution(string Id, string Status, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, string Commit = "9f3c2a1b7e", string Title = "Merge pull request #12");
+
+/// <summary>One stage of a fake pipeline, as GetPipelineState gives it, with its one action.</summary>
+/// <param name="Name">The stage's name.</param>
+/// <param name="ExecutionId">The execution it last ran for; null if it never ran.</param>
+/// <param name="Status">InProgress, Succeeded, Failed or Stopped; null if it never ran.</param>
+/// <param name="ChangedAt">When its action last changed state.</param>
+/// <param name="AwaitingApproval">Its action is a manual approval waiting on someone.</param>
+/// <param name="BuildId">The CodeBuild build its action ran; null for another kind of action.</param>
+/// <param name="Error">Its action's error message, when it failed.</param>
+public sealed record FakeStageState(string Name, string? ExecutionId, string? Status, DateTimeOffset? ChangedAt = null, bool AwaitingApproval = false, string? BuildId = null, string? Error = null);
+
 /// <summary>
 /// AWS faked behind the credentials piece. Profiles are read for real, by Wren's own
 /// <see cref="ProfileAwsCredentials"/> from the test's AWS files, so a profile that isn't there is not found; only
@@ -33,7 +52,19 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
     /// <summary>The pipelines each profile's account has, for ListPipelines and GetPipeline; none for a profile not here.</summary>
     public ConcurrentDictionary<string, FakePipeline[]> Pipelines { get; } = new();
 
-    /// <summary>Every call made to AWS: "profile region action".</summary>
+    /// <summary>Each pipeline's executions, newest first, by pipeline name.</summary>
+    public ConcurrentDictionary<string, FakeExecution[]> Executions { get; } = new();
+
+    /// <summary>Each pipeline's stages as GetPipelineState gives them, by pipeline name.</summary>
+    public ConcurrentDictionary<string, FakeStageState[]> States { get; } = new();
+
+    /// <summary>Pipelines deleted from AWS since Wren saved them, by name: reading one answers not found.</summary>
+    public ConcurrentDictionary<string, byte> GonePipelines { get; } = new();
+
+    /// <summary>Each CodeBuild build's CloudWatch log, oldest line first, by build id.</summary>
+    public ConcurrentDictionary<string, string[]> BuildLogs { get; } = new();
+
+    /// <summary>Every call made to AWS: "profile region action", with the pipeline or build it names after that.</summary>
     public ConcurrentQueue<string> Calls { get; } = new();
 
     /// <inheritdoc />
@@ -67,11 +98,36 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
             return Task.FromResult(new AwsPipeline(pipeline.Name, pipeline.Stages, pipeline.Approval, [new AwsPipelineSource(pipeline.Repo, pipeline.Branch)]));
         }
 
+        public Task<IReadOnlyList<AwsExecution>> ListPipelineExecutionsAsync(string pipeline, int max, CancellationToken cancellationToken)
+        {
+            answer("codepipeline:ListPipelineExecutions", pipeline);
+            if (aws.GonePipelines.ContainsKey(pipeline))
+                throw new AwsReadException("notFound", "codepipeline:ListPipelineExecutions");
+            var found = aws.Executions.TryGetValue(pipeline, out var executions) ? executions : [];
+            return Task.FromResult<IReadOnlyList<AwsExecution>>([.. found.Take(max).Select(execution =>
+                new AwsExecution(execution.Id, execution.Status, execution.StartedAt, execution.UpdatedAt, execution.Commit, execution.Title))]);
+        }
+
+        public Task<IReadOnlyList<AwsStageState>> GetPipelineStateAsync(string pipeline, CancellationToken cancellationToken)
+        {
+            answer("codepipeline:GetPipelineState", pipeline);
+            var found = aws.States.TryGetValue(pipeline, out var stages) ? stages : [];
+            return Task.FromResult<IReadOnlyList<AwsStageState>>([.. found.Select(stage => new AwsStageState(stage.Name, stage.ExecutionId, stage.Status,
+                [new AwsActionState(stage.Name, stage.Status, stage.ChangedAt, stage.AwaitingApproval, stage.BuildId, stage.Error)]))]);
+        }
+
+        public Task<IReadOnlyList<string>> GetBuildLogTailAsync(string buildId, int lines, CancellationToken cancellationToken)
+        {
+            answer("logs:GetLogEvents", buildId);
+            var found = aws.BuildLogs.TryGetValue(buildId, out var log) ? log : [];
+            return Task.FromResult<IReadOnlyList<string>>([.. found.TakeLast(lines)]);
+        }
+
         private IReadOnlyList<FakePipeline> definitions() => aws.Pipelines.TryGetValue(profile, out var found) ? found : [];
 
-        private FakeAwsAccount answer(string action)
+        private FakeAwsAccount answer(string action, string? what = null)
         {
-            aws.Calls.Enqueue($"{profile} {region} {action}");
+            aws.Calls.Enqueue(what is null ? $"{profile} {region} {action}" : $"{profile} {region} {action} {what}");
             if (!aws.Accounts.TryGetValue(profile, out var account) || account.Unreachable)
                 throw new AwsReadException("unreachable", action);
             if (account.DeniedAction == action)

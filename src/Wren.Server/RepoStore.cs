@@ -41,6 +41,24 @@ public sealed record StoredRepo(
     bool AwsChosen = false)
 {
     /// <summary>
+    /// Its deploy branches in order, for every reader: main for a repo saved before they were (#26), and none for a
+    /// repo Mike removed them all from.
+    /// </summary>
+    public IReadOnlyList<string> DeployBranchList() => DeployBranches ?? ["main"];
+
+    /// <summary>
+    /// Each deploy branch with the pipeline bound to it: the first pipeline, not left out, that builds that branch.
+    /// Settings shows these; Ops reads only these.
+    /// </summary>
+    public IReadOnlyList<(string Branch, StoredPipeline? Pipeline)> BoundPipelines()
+    {
+        var leftOut = LeftOutPipelines ?? [];
+        var pipelines = (Pipelines ?? []).Where(pipeline => !leftOut.Contains(pipeline.Name)).ToList();
+        return [.. DeployBranchList().Select(name =>
+            (name, pipelines.FirstOrDefault(candidate => candidate.Branch.Equals(name, StringComparison.OrdinalIgnoreCase))))];
+    }
+
+    /// <summary>
     /// The repo on another AWS account (or none), without the pipelines the old one had: they no longer describe it.
     /// Left-out names are kept, so a pipeline left out stays out if its account comes back.
     /// </summary>

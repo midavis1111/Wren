@@ -272,6 +272,13 @@ public sealed partial class SessionBoard
         }
     }
 
+    /// <summary>The whole board as a page would get it now: the GitHub reader asks which branches have sessions.</summary>
+    public BoardView Current()
+    {
+        lock (_lock)
+            return view();
+    }
+
     /// <summary>
     /// Subscribes one page. The reader gets the whole board at once, then the whole board after each change.
     /// Only the latest board matters, so a slow reader skips boards it hasn't read yet.
