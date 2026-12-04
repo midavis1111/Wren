@@ -110,7 +110,7 @@ test('two pipelines running at once both show their stages, and the one at its a
   const [first, second] = [...pipelineSection().querySelectorAll('.ops-pipeline')];
   expect(first.textContent).toContain('inventory-staging · Stage 2 of 3');
   expect(first.textContent).toContain('staging · Bin transfer cleanup · a41c9e2 · started 3 min ago');
-  expect(stages(first)).toEqual(['SourceDone', 'BuildDeploying, 2 min', 'DeployNot reached']);
+  expect(stages(first)).toEqual(['SourceDone', 'BuildRunning, 2 min', 'DeployNot reached']);
   expect(second.textContent).toContain('inventory-production · Waiting on approval');
   expect(stages(second)).toEqual(['SourceDone', 'BuildDone', 'ApprovalWaiting on you, 30 min', 'DeployNot reached']);
 });

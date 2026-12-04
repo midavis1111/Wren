@@ -453,7 +453,7 @@ export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData
 
 const STAGE_WORDS: Record<PipelineStage['state'], string> = {
   done: 'Done',
-  running: 'Deploying',
+  running: 'Running',
   waiting: 'Waiting on you',
   failed: 'Failed',
   notStarted: 'Not started',
