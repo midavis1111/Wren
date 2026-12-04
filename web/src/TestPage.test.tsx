@@ -254,6 +254,76 @@ test('with a pipeline running its events can be fired, each by its own id', () =
   expect(starts.title).toBe('Every simulated pipeline is running');
 });
 
+/** The Local git group as the server sends it (#39): `available` names the folder events that have a target. */
+function localGitCatalog(available: string[]): TestState {
+  const events: [string, string, string][] = [
+    ['git-uncommitted', 'A folder gets uncommitted files', ''],
+    ['git-unpushed', 'A folder gets unpushed commits', ''],
+    ['git-ahead', 'A folder goes ahead of its deploy branch', ''],
+    ['git-behind', 'A folder goes behind its deploy branch', ''],
+    ['git-fetch-old', 'A folder’s last fetch becomes old', ''],
+    ['git-worktree-added', 'A worktree is added', ''],
+    ['git-worktree-missing', 'A worktree’s folder goes missing', 'No simulated worktree is on this PC'],
+    ['git-branch-merged', 'A branch becomes merged and could be cleaned up', ''],
+    ['git-clean', 'Everything in a folder is committed and pushed', 'No simulated folder has uncommitted or unpushed work'],
+  ];
+  return {
+    testMode: true,
+    areas: [
+      {
+        id: 'ops',
+        name: 'Ops',
+        groups: [
+          { name: 'AWS', events: [{ id: 'pipeline-starts', label: 'A pipeline starts', available: true, unavailable: null }] },
+          {
+            name: 'Local git',
+            events: events.map(([id, label, why]) => ({ id, label, available: available.includes(id), unavailable: available.includes(id) ? null : why })),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const ALWAYS_LOCAL_GIT = ['git-uncommitted', 'git-unpushed', 'git-ahead', 'git-behind', 'git-fetch-old', 'git-worktree-added', 'git-branch-merged'];
+
+test('the Local git group draws every folder event; with clean main clones only, a worktree can’t go missing and nothing can be committed', () => {
+  const calls = show(localGitCatalog(ALWAYS_LOCAL_GIT));
+
+  const buttons = within(screen.getByRole('group', { name: 'Local git' })).getAllByRole('button') as HTMLButtonElement[];
+  expect(buttons).toHaveLength(9);
+  expect(buttons.filter((button) => button.disabled).map((button) => button.textContent)).toEqual([
+    'A worktree’s folder goes missing',
+    'Everything in a folder is committed and pushed',
+  ]);
+  expect((screen.getByRole('button', { name: 'A worktree’s folder goes missing' }) as HTMLButtonElement).title).toBe('No simulated worktree is on this PC');
+  expect((screen.getByRole('button', { name: 'Everything in a folder is committed and pushed' }) as HTMLButtonElement).title).toBe(
+    'No simulated folder has uncommitted or unpushed work',
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Everything in a folder is committed and pushed' }));
+  expect(calls.fire).not.toHaveBeenCalled();
+});
+
+test('every Local git event fires by its own id', () => {
+  const calls = show(localGitCatalog([...ALWAYS_LOCAL_GIT, 'git-worktree-missing', 'git-clean']));
+
+  for (const [name, id] of [
+    ['A folder gets uncommitted files', 'git-uncommitted'],
+    ['A folder gets unpushed commits', 'git-unpushed'],
+    ['A folder goes ahead of its deploy branch', 'git-ahead'],
+    ['A folder goes behind its deploy branch', 'git-behind'],
+    ['A folder’s last fetch becomes old', 'git-fetch-old'],
+    ['A worktree is added', 'git-worktree-added'],
+    ['A worktree’s folder goes missing', 'git-worktree-missing'],
+    ['A branch becomes merged and could be cleaned up', 'git-branch-merged'],
+    ['Everything in a folder is committed and pushed', 'git-clean'],
+  ]) {
+    fireEvent.click(within(screen.getByRole('group', { name: 'Local git' })).getByRole('button', { name }));
+    expect(calls.fire).toHaveBeenLastCalledWith(id);
+  }
+});
+
 test('while test mode is off the switch says so, and nothing can be fired or reset', () => {
   const calls = show(catalog(false));
 

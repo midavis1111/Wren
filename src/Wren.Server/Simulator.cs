@@ -90,6 +90,9 @@ public sealed class Simulator
     /// <summary>The group for simulated AWS pipelines and builds.</summary>
     public const string AwsGroup = "AWS";
 
+    /// <summary>The group for simulated folders and worktrees on this PC.</summary>
+    public const string LocalGitGroup = "Local git";
+
     /// <summary>The design sample's pipeline: the first to start.</summary>
     public const string FirstPipeline = "laurens-hope-inventory-admin-deploy-production";
 
@@ -214,6 +217,21 @@ public sealed class Simulator
         "[Container] Phase complete: UPLOAD_ARTIFACTS State: SUCCEEDED",
     ];
 
+    private const string NoWorktree = "No simulated worktree is on this PC";
+    private const string NoFolderWork = "No simulated folder has uncommitted or unpushed work";
+
+    // How much each press adds to a folder's counts.
+    private const int UncommittedFiles = 3;
+    private const int UnpushedCommits = 2;
+    private const int CommitsAhead = 3;
+    private const int CommitsBehind = 5;
+
+    // How long ago an old fetch was: long enough that ahead and behind can't be trusted.
+    private static readonly TimeSpan OldFetch = TimeSpan.FromDays(3);
+
+    // The branch each added worktree is on, in the order they are added; the list goes round, numbered from then on.
+    private static readonly IReadOnlyList<string> WorktreeBranches = ["fix-flaky-tests", "try-the-new-cache", "docs-cleanup"];
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
@@ -229,6 +247,13 @@ public sealed class Simulator
     private readonly List<StartedPipeline> _pipelines = [];
     private int _pipelinesStarted;
     private int _pipelinesUsed;
+
+    // Every simulated folder: each repo's main clone first, then worktrees in the order they came (a session's when it
+    // starts, or one added by its own event).
+    private readonly List<StartedFolder> _folders = [.. mainClones()];
+    private readonly Dictionary<string, DateTimeOffset> _fetchedAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _mergedBranches = new(StringComparer.Ordinal);
+    private int _worktreesAdded;
     private DateTimeOffset? _readingSince;
 
     /// <summary>Registers every simulation.</summary>
@@ -318,6 +343,39 @@ public sealed class Simulator
                 Error = "Build terminated with state: FAILED",
                 LogLines = BuildLog,
             });
+
+        registerFolder("git-uncommitted", "A folder gets uncommitted files",
+            folder => folder with { Uncommitted = folder.Uncommitted + UncommittedFiles });
+        // A commit on no branch of origin isn't on its deploy branch either: it is ahead as well.
+        registerFolder("git-unpushed", "A folder gets unpushed commits",
+            folder => folder with { Unpushed = folder.Unpushed + UnpushedCommits, Ahead = folder.Ahead + UnpushedCommits });
+        registerFolder("git-ahead", "A folder goes ahead of its deploy branch", folder => folder with { Ahead = folder.Ahead + CommitsAhead });
+        registerFolder("git-behind", "A folder goes behind its deploy branch", folder => folder with { Behind = folder.Behind + CommitsBehind });
+        register("git-fetch-old", "A folder’s last fetch becomes old", OpsArea, LocalGitGroup, () => null,
+            () => _fetchedAt[_folders[folderInPlay()].Repo] = _clock.GetUtcNow() - OldFetch);
+        register("git-worktree-added", "A worktree is added", OpsArea, LocalGitGroup, () => null, addWorktree);
+        register("git-worktree-missing", "A worktree’s folder goes missing", OpsArea, LocalGitGroup,
+            () => _folders.Any(worktreeHere) ? null : NoWorktree,
+            () =>
+            {
+                var index = _folders.FindLastIndex(worktreeHere);
+                _folders[index] = _folders[index] with { Gone = true };
+            });
+        register("git-branch-merged", "A branch becomes merged and could be cleaned up", OpsArea, LocalGitGroup, () => null, () =>
+        {
+            var repo = _folders[folderInPlay()].Repo;
+            _mergedBranches[repo] = _mergedBranches.GetValueOrDefault(repo) + 1;
+        });
+        register("git-clean", "Everything in a folder is committed and pushed", OpsArea, LocalGitGroup,
+            () => _folders.Any(hasWork) ? null : NoFolderWork,
+            () =>
+            {
+                var index = _folders.FindLastIndex(hasWork);
+                var folder = _folders[index];
+                // A main clone pushes to its deploy branch, so it is no longer ahead by those commits; a work branch
+                // pushes to its own, and stays ahead.
+                _folders[index] = folder with { Uncommitted = 0, Unpushed = 0, Ahead = folder.IsMain ? folder.Ahead - folder.Unpushed : folder.Ahead };
+            });
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -379,6 +437,11 @@ public sealed class Simulator
             _pipelines.Clear();
             _pipelinesStarted = 0;
             _pipelinesUsed = 0;
+            _folders.Clear();
+            _folders.AddRange(mainClones());
+            _fetchedAt.Clear();
+            _mergedBranches.Clear();
+            _worktreesAdded = 0;
             _readingSince = null;
             _mode.SimulatedBoard.Clear();
             _mode.SimulatedSources.Clear();
@@ -428,6 +491,14 @@ public sealed class Simulator
             _pipelines[index] = change(_pipelines[index]);
         });
 
+    // A folder event: it acts on the folder in play, and can always apply (a main clone is always there).
+    private void registerFolder(string id, string label, Func<StartedFolder, StartedFolder> change) =>
+        register(id, label, OpsArea, LocalGitGroup, () => null, () =>
+        {
+            var index = folderInPlay();
+            _folders[index] = change(_folders[index]);
+        });
+
     private static SimulationView view(Simulation simulation)
     {
         var problem = simulation.CantApply();
@@ -459,6 +530,12 @@ public sealed class Simulator
         _started++;
         var session = new StartedSession($"sim-{_started:0000}", repo, branch, prompt);
         _sessions.Add(session);
+
+        // A session works in its branch's worktree: the folder is there, new if it had gone missing.
+        var path = worktreeOf(session);
+        _folders.RemoveAll(folder => folder.Path == path && folder.Gone);
+        if (_folders.All(folder => folder.Path != path))
+            _folders.Add(new StartedFolder(repo, path, branch, IsMain: false));
         apply(session, "SessionStart", hookEvent => hookEvent with { Source = "startup" });
     }
 
@@ -655,19 +732,44 @@ public sealed class Simulator
             accountReads(deploying.Select(repo => repo.AwsAccountId!), now)));
     }
 
-    // A simulated repo's folders: its main clone, clean on its first deploy branch, and a worktree for each simulated
-    // session's branch.
-    private LocalGitRepo localGit(SimulatedRepo repo, DateTimeOffset now)
+    // Every simulated repo's main clone, clean on its first deploy branch: the folders an empty board has.
+    private static IEnumerable<StartedFolder> mainClones() =>
+        Repos.Select(repo => new StartedFolder(repo.Name, repo.Folder, repo.DeployBranches[0], IsMain: true));
+
+    private static bool worktreeHere(StartedFolder folder) => !folder.IsMain && !folder.Gone;
+
+    private static bool hasWork(StartedFolder folder) => !folder.Gone && (folder.Uncommitted > 0 || folder.Unpushed > 0);
+
+    // The index of the folder a folder event acts on: the newest worktree that is there, so it joins the newest
+    // session's situation; with none, the first repo's main clone.
+    private int folderInPlay() => Math.Max(0, _folders.FindLastIndex(worktreeHere));
+
+    // A new, clean worktree beside the folder in play, on a branch of its own.
+    private void addWorktree()
     {
-        var first = repo.DeployBranches[0];
-        var folders = new List<LocalGitFolder> { new(repo.Folder, first, IsMain: true, Missing: false, 0, 0, 0, 0, repo.DeployBranches) };
-        foreach (var session in _sessions.Where(session => session.Repo == repo.Name))
-        {
-            if (folders.All(folder => folder.Branch != session.Branch))
-                folders.Add(new LocalGitFolder(worktreeOf(session), session.Branch, IsMain: false, Missing: false, 0, 0, 0, 0, []));
-        }
-        return new LocalGitRepo(repo.Name, LocalGitStatus.Ok, null, null, first, now, 0, folders, repo.DeployBranches, Deploys: true);
+        var beside = _folders[folderInPlay()].Repo;
+        var repo = Repos.First(candidate => candidate.Name == beside);
+        var name = WorktreeBranches[_worktreesAdded % WorktreeBranches.Count];
+        var round = _worktreesAdded / WorktreeBranches.Count;
+        var branch = round == 0 ? name : $"{name}-{round + 1}";
+        _worktreesAdded++;
+        _folders.Add(new StartedFolder(repo.Name, $"{repo.Folder}-{branch}", branch, IsMain: false));
     }
+
+    // A simulated repo's folders, shaped as the real reader shapes what git answers: its main clone first, then its
+    // worktrees. Its last fetch is just now until it is made old.
+    private LocalGitRepo localGit(SimulatedRepo repo, DateTimeOffset now) => new(
+        repo.Name, LocalGitStatus.Ok, null, null, repo.DeployBranches[0], _fetchedAt.GetValueOrDefault(repo.Name, now),
+        _mergedBranches.GetValueOrDefault(repo.Name),
+        [.. _folders.Where(folder => folder.Repo == repo.Name).Select(folder => shown(folder, repo))], repo.DeployBranches, Deploys: true);
+
+    // One folder as the real reader reports it: a folder that is gone has no branch and no counts, and isn't a failure.
+    // A main clone level with its deploy branch has its commits on every deploy branch; a work branch's have reached none.
+    private static LocalGitFolder shown(StartedFolder folder, SimulatedRepo repo) => folder.Gone
+        ? new LocalGitFolder(folder.Path, "", IsMain: false, Missing: true, 0, 0, null, null, Gone: true)
+        : new LocalGitFolder(
+            folder.Path, folder.Branch, folder.IsMain, Missing: false, folder.Uncommitted, folder.Unpushed, folder.Ahead, folder.Behind,
+            folder.IsMain && folder.Ahead == 0 ? repo.DeployBranches : []);
 
     private Dictionary<string, AccountRead> accountReads(IEnumerable<string> ids, DateTimeOffset now) =>
         ids.Distinct().ToDictionary(id => id, _ => new AccountRead(SourceState.Fresh, _readingSince!.Value, now, null));
@@ -687,6 +789,19 @@ public sealed class Simulator
     /// <param name="Branch">Its branch.</param>
     /// <param name="Prompt">What it is asked each time it goes Working.</param>
     private sealed record StartedSession(string Id, string Repo, string Branch, string Prompt);
+
+    /// <summary>A simulated folder on this PC: a repo's main clone, or a worktree.</summary>
+    /// <param name="Repo">Its simulated repo.</param>
+    /// <param name="Path">The made-up folder.</param>
+    /// <param name="Branch">The branch checked out in it.</param>
+    /// <param name="IsMain">The main clone, not a worktree.</param>
+    /// <param name="Gone">The folder isn't there any more: a deleted worktree.</param>
+    /// <param name="Uncommitted">Files changed and not committed.</param>
+    /// <param name="Unpushed">Commits on no branch of origin.</param>
+    /// <param name="Ahead">Commits not on the repo's first deploy branch.</param>
+    /// <param name="Behind">Commits on the repo's first deploy branch it doesn't have.</param>
+    private sealed record StartedFolder(
+        string Repo, string Path, string Branch, bool IsMain, bool Gone = false, int Uncommitted = 0, int Unpushed = 0, int Ahead = 0, int Behind = 0);
 
     /// <summary>One job of a simulated workflow.</summary>
     /// <param name="Name">The job's name.</param>
