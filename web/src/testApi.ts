@@ -7,7 +7,9 @@ import { useCallback, useEffect, useState } from 'react';
  *   GET  /api/test              → TestState
  *   PUT  /api/test/mode  {on}   → TestState (test mode on or off, for every window)
  *   POST /api/test/events {id}  → 204; 409 while test mode is off or the event can't apply; 404 for an unknown id
- *   POST /api/test/reset        → 204: the simulated board cleared to empty
+ *   POST /api/test/scenarios {id} → 204: the board cleared and the scenario playing, any other stopped; 409 while test mode is off; 404 for an unknown id
+ *   POST /api/test/scenarios/stop → 204: nothing playing, the board left as it stands
+ *   POST /api/test/reset        → 204: the simulated board cleared to empty, and nothing playing
  */
 
 /** One thing the server can make happen on the simulated board. */
@@ -27,16 +29,37 @@ export interface SimulationGroup {
   events: Simulation[];
 }
 
-/** One area's simulations; an area with none yet has no groups. */
+/** A scenario: scripted steps the server plays on its own clock, one scenario at a time. */
+export interface Scenario {
+  id: string;
+  /** The words it goes by. */
+  label: string;
+  /** What it shows, in a line. */
+  about: string;
+}
+
+/** The scenario that is playing, and how far along it is. */
+export interface Playing {
+  id: string;
+  label: string;
+  /** How many of its steps have played. */
+  step: number;
+  steps: number;
+}
+
+/** One area's simulations; an area with none yet has no scenarios and no groups. */
 export interface SimulationArea {
   id: string;
   name: string;
+  scenarios: Scenario[];
   groups: SimulationGroup[];
 }
 
 export interface TestState {
   testMode: boolean;
   areas: SimulationArea[];
+  /** Null when no scenario is playing. */
+  playing: Playing | null;
 }
 
 const BASE = '/api/test';
@@ -56,6 +79,8 @@ export const testApi = {
   state: () => call<TestState>('GET', ''),
   setMode: (on: boolean) => call<TestState>('PUT', '/mode', { on }),
   fire: (id: string) => call<void>('POST', '/events', { id }),
+  play: (id: string) => call<void>('POST', '/scenarios', { id }),
+  stop: () => call<void>('POST', '/scenarios/stop'),
   reset: () => call<void>('POST', '/reset'),
 };
 

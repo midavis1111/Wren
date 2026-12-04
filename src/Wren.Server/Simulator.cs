@@ -38,16 +38,31 @@ public sealed record SimulationView(string Id, string Label, bool Available, str
 /// <param name="Events">Its single events.</param>
 public sealed record SimulationGroupView(string Name, IReadOnlyList<SimulationView> Events);
 
-/// <summary>One area's simulations. An area with none yet (Work) is listed with no groups.</summary>
+/// <summary>One scenario as the Test page lists it: scripted steps that play on the server's clock.</summary>
+/// <param name="Id">What the page sends to start it.</param>
+/// <param name="Label">The words on its button.</param>
+/// <param name="About">What it shows, in a line.</param>
+public sealed record ScenarioView(string Id, string Label, string About);
+
+/// <summary>The scenario that is playing, and how far along it is.</summary>
+/// <param name="Id">Its id in the catalog.</param>
+/// <param name="Label">Its name.</param>
+/// <param name="Step">How many of its steps have played.</param>
+/// <param name="Steps">How many steps it has.</param>
+public sealed record PlayingView(string Id, string Label, int Step, int Steps);
+
+/// <summary>One area's simulations. An area with none yet (Work) is listed with no scenarios and no groups.</summary>
 /// <param name="Id">The area's id, as the front end's registry names it.</param>
 /// <param name="Name">The area's name.</param>
+/// <param name="Scenarios">Its scenarios, in the order they were registered.</param>
 /// <param name="Groups">Its groups, by source.</param>
-public sealed record SimulationAreaView(string Id, string Name, IReadOnlyList<SimulationGroupView> Groups);
+public sealed record SimulationAreaView(string Id, string Name, IReadOnlyList<ScenarioView> Scenarios, IReadOnlyList<SimulationGroupView> Groups);
 
-/// <summary>What the Test page reads: the mode, and the catalog of what the server can simulate.</summary>
+/// <summary>What the Test page reads: the mode, the catalog of what the server can simulate, and the scenario playing.</summary>
 /// <param name="TestMode">True while test mode is on.</param>
 /// <param name="Areas">Every area, each with its simulations.</param>
-public sealed record TestStateView(bool TestMode, IReadOnlyList<SimulationAreaView> Areas);
+/// <param name="Playing">The scenario that is playing; null when none is.</param>
+public sealed record TestStateView(bool TestMode, IReadOnlyList<SimulationAreaView> Areas, PlayingView? Playing);
 
 /// <summary>What became of a request to fire a simulation.</summary>
 public enum FireResult
@@ -71,7 +86,8 @@ public enum FireResult
 /// <see cref="SessionBoard.Restore"/>, as the saved board is loaded), and simulated repos are
 /// reported to the simulated sources as reads, as the real readers report theirs. Holds the one catalog of
 /// simulations: a later feature adds its own by registering them in the constructor here, and nowhere else. Each
-/// simulation picks its own target on the simulated board as it stands.
+/// simulation picks its own target on the simulated board as it stands. A scenario is scripted steps of the same
+/// simulations, played on the server's clock, one scenario at a time.
 /// </summary>
 public sealed class Simulator
 {
@@ -95,6 +111,9 @@ public sealed class Simulator
 
     /// <summary>The group for a source or an account going stale, breaking and recovering.</summary>
     public const string SourcesGroup = "Sources and accounts";
+
+    /// <summary>The group for a branch moving along its path of work, through every source.</summary>
+    public const string PathGroup = "Path of work";
 
     /// <summary>The simulated GitHub account whose token expires.</summary>
     public const string BreakingGitHubAccount = "sim-gh-work";
@@ -251,6 +270,16 @@ public sealed class Simulator
     private const string ProfileSignedOut = "Its profile is signed out";
     private const string NoAwsAccount = "No AWS account can be read";
 
+    private const string NoBranch = "No simulated branch is on this PC";
+    private const string PathEnded = "The simulated branch is at the end of its path";
+
+    // The workflow that runs on a branch when it is pushed, and on a deploy branch with no pipeline when work is merged there.
+    private static readonly SimulatedWorkflow Ci = Workflows[0];
+
+    // Busy afternoon's second branch on a repo: a session of its own, beside the sample's.
+    private static readonly (string Branch, string Prompt) SiteSecond = ("issue-325", "Show the engraving preview on the product page");
+    private static readonly (string Branch, string Prompt) MorningWordSecond = ("issue-61", "Add the weekly summary email");
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
@@ -267,6 +296,9 @@ public sealed class Simulator
     private readonly List<Simulation> _catalog = [];
     private readonly List<StartedSession> _sessions = [];
     private readonly List<StartedRun> _runs = [];
+
+    // The repos a run has been simulated on: they have workflows from then on, whatever became of the run.
+    private readonly HashSet<string> _withWorkflows = new(StringComparer.Ordinal);
     private int _started;
     private int _samplesUsed;
     private int _runsStarted;
@@ -282,6 +314,12 @@ public sealed class Simulator
     private readonly Dictionary<string, int> _mergedBranches = new(StringComparer.Ordinal);
     private int _worktreesAdded;
 
+    // The scenario that is playing, when it started by the server's clock, and how many of its steps have played.
+    private readonly List<Scenario> _scenarios = [];
+    private Scenario? _playing;
+    private DateTimeOffset _playingSince;
+    private int _played;
+
     /// <summary>Registers every simulation.</summary>
     public Simulator(TestMode mode, TimeProvider clock, OpsOptions options)
     {
@@ -293,15 +331,9 @@ public sealed class Simulator
         register("session-start-same-branch", "Another session starts on the same branch", OpsArea, SessionsGroup,
             () => _sessions.Count == 0 ? "No simulated session to start beside" : null, startBeside);
         registerSession("session-working", "A session goes Working", "No simulated session is waiting",
-            view => view.State is SessionState.YourTurn or SessionState.NeedsYou,
-            session => apply(session, "UserPromptSubmit", hookEvent => hookEvent with { Prompt = session.Prompt }));
-        registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working,
-            session => apply(session, "Stop", hookEvent => hookEvent with
-            {
-                LastAssistantMessage = "That’s built and the tests pass. Have a look, and say the word when you want it committed.",
-            }));
-        registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working,
-            session => apply(session, "PermissionRequest", hookEvent => hookEvent with { ToolName = "Bash", ToolInput = json(new { command = LongCommand }) }));
+            view => view.State is SessionState.YourTurn or SessionState.NeedsYou, goWorking);
+        registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working, goYourTurn);
+        registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working, needYou);
         registerSession("session-fails", "A session’s turn fails (rate limit)", NoneWorking, working,
             session => apply(session, "StopFailure", hookEvent => hookEvent with
             {
@@ -310,7 +342,7 @@ public sealed class Simulator
             }));
         registerSession("session-tasks", "A session’s task list appears", "No Working simulated session needs a task list",
             view => working(view) && (view.Tasks is null || view.Tasks.All(step => step.Status == TaskLists.Completed)),
-            session => taskList(session, new { items = TaskSample.Select((content, index) => new { content, status = index == 0 ? TaskLists.InProgress : TaskLists.Pending }) }));
+            newTaskList);
         registerSession("session-task-advance", "A session’s task list advances a step", "No Working simulated session has a step left",
             view => working(view) && view.Tasks is not null && view.Tasks.Any(step => step.Status != TaskLists.Completed),
             session => taskList(session, new { advance = true }));
@@ -373,10 +405,11 @@ public sealed class Simulator
 
         registerFolder("git-uncommitted", "A folder gets uncommitted files",
             folder => folder with { Uncommitted = folder.Uncommitted + UncommittedFiles });
-        // A commit on no branch of origin isn't on its deploy branch either: it is ahead as well.
+        // A commit on no branch of origin isn't on its deploy branch either: it is ahead as well. New commits have
+        // reached no deploy branch, wherever the branch's earlier ones got to.
         registerFolder("git-unpushed", "A folder gets unpushed commits",
-            folder => folder with { Unpushed = folder.Unpushed + UnpushedCommits, Ahead = folder.Ahead + UnpushedCommits });
-        registerFolder("git-ahead", "A folder goes ahead of its deploy branch", folder => folder with { Ahead = folder.Ahead + CommitsAhead });
+            folder => folder with { Unpushed = folder.Unpushed + UnpushedCommits, Ahead = folder.Ahead + UnpushedCommits, Reached = 0 });
+        registerFolder("git-ahead", "A folder goes ahead of its deploy branch", folder => folder with { Ahead = folder.Ahead + CommitsAhead, Reached = 0 });
         registerFolder("git-behind", "A folder goes behind its deploy branch", folder => folder with { Behind = folder.Behind + CommitsBehind });
         register("git-fetch-old", "A folder’s last fetch becomes old", OpsArea, LocalGitGroup, () => null,
             () => _fetchedAt[_folders[folderInPlay()].Repo] = _clock.GetUtcNow() - OldFetch);
@@ -432,6 +465,27 @@ public sealed class Simulator
         registerSource(Polled.Aws, "aws", "AWS");
         registerAccount("github", "GitHub", BreakingGitHubAccount, "A GitHub account breaks (token expired)");
         registerAccount("aws", "AWS", BreakingAwsAccount, "An AWS account breaks (profile not found)");
+
+        // The path of work: the newest branch on this PC moves one step, through Local git, GitHub and AWS together.
+        register("path-advances", "A branch moves one step along its path", OpsArea, PathGroup,
+            () => !_folders.Any(worktreeHere) ? NoBranch : nextPathStep() is null ? PathEnded : null,
+            () => nextPathStep()!());
+
+        registerScenario("busy-afternoon", "Busy afternoon", "Four repos, one of them quiet, with seven sessions, runs and pipelines, loaded at once.",
+            new ScenarioStep(TimeSpan.Zero, busyAfternoon));
+        registerScenario("quiet-morning", "Quiet morning", "Nothing running and no sessions.");
+        registerScenario("deploy-to-live", "Deploy from branch to live", "One branch travels its repo’s whole path, over a minute and a half.",
+            [
+                step(0, "session-start", "session-working", "git-unpushed"),
+                step(10, "session-your-turn", "path-advances"),
+                .. Enumerable.Range(2, 8).Select(press => step(press * 10, "path-advances")),
+            ]);
+        registerScenario("bad-day", "Bad day", "A failed run, a failed deploy, one source gone stale and one account broken, over half a minute.",
+            new ScenarioStep(TimeSpan.Zero, badDayStarts),
+            step(5, "source-local-git-stale"),
+            step(10, "run-advances", "run-fails"),
+            step(20, "pipeline-advances", "build-fails"),
+            step(30, "account-github-breaks"));
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -439,17 +493,22 @@ public sealed class Simulator
     {
         lock (_lock)
         {
-            var areas = Areas.Select(area => new SimulationAreaView(area.Id, area.Name, _catalog
-                .Where(simulation => simulation.Area == area.Id)
-                .GroupBy(simulation => simulation.Group)
-                .Select(group => new SimulationGroupView(group.Key, group.Select(view).ToList()))
-                .ToList())).ToList();
-            return new TestStateView(_mode.On, areas);
+            var areas = Areas.Select(area => new SimulationAreaView(
+                area.Id, area.Name,
+                [.. _scenarios.Where(scenario => scenario.Area == area.Id).Select(scenario => new ScenarioView(scenario.Id, scenario.Label, scenario.About))],
+                _catalog
+                    .Where(simulation => simulation.Area == area.Id)
+                    .GroupBy(simulation => simulation.Group)
+                    .Select(group => new SimulationGroupView(group.Key, group.Select(view).ToList()))
+                    .ToList())).ToList();
+            var playing = _playing is { } scenario ? new PlayingView(scenario.Id, scenario.Label, _played, scenario.Steps.Count) : null;
+            return new TestStateView(_mode.On, areas, playing);
         }
     }
 
     /// <summary>
-    /// Turns test mode on or off. Turning it on reads the simulated sources first, so pages get them fresh.
+    /// Turns test mode on or off. Turning it on reads the simulated sources first, so pages get them fresh; turning
+    /// it off stops a playing scenario.
     /// </summary>
     public void SetMode(bool on)
     {
@@ -457,7 +516,56 @@ public sealed class Simulator
         {
             if (on)
                 read();
+            else
+                _playing = null;
             _mode.Set(on);
+        }
+    }
+
+    /// <summary>
+    /// Starts a scenario by id: the simulated board is cleared first, and a scenario already playing stops. Steps due
+    /// at once play now; the rest play as the server's clock reaches them. Refused while test mode is off.
+    /// </summary>
+    public FireResult Play(string id)
+    {
+        lock (_lock)
+        {
+            var scenario = _scenarios.FirstOrDefault(candidate => candidate.Id == id);
+            if (scenario is null)
+                return FireResult.Unknown;
+            if (!_mode.On)
+                return FireResult.Off;
+            clear();
+            _playing = scenario;
+            _playingSince = _clock.GetUtcNow();
+            _played = 0;
+            playDue();
+            read();
+            return FireResult.Fired;
+        }
+    }
+
+    /// <summary>Stops the playing scenario, leaving the simulated board as it stands. Nothing playing is fine.</summary>
+    public void Stop()
+    {
+        lock (_lock)
+        {
+            if (_playing is null)
+                return;
+            _playing = null;
+            // Tells every open page, so each Test page reads that nothing is playing.
+            if (_mode.On)
+                read();
+        }
+    }
+
+    /// <summary>Plays the steps of the playing scenario that the server's clock has reached.</summary>
+    public void PlayDue()
+    {
+        lock (_lock)
+        {
+            if (_mode.On && playDue())
+                read();
         }
     }
 
@@ -479,30 +587,16 @@ public sealed class Simulator
         }
     }
 
-    /// <summary>Clears the simulated board and sources to empty, as when test mode was first turned on.</summary>
+    /// <summary>
+    /// Clears the simulated board and sources to empty, as when test mode was first turned on, and stops a playing
+    /// scenario.
+    /// </summary>
     public void Reset()
     {
         lock (_lock)
         {
-            _sessions.Clear();
-            _runs.Clear();
-            _started = 0;
-            _samplesUsed = 0;
-            _runsStarted = 0;
-            _workflowsUsed = 0;
-            _pipelines.Clear();
-            _pipelinesStarted = 0;
-            _pipelinesUsed = 0;
-            _folders.Clear();
-            _folders.AddRange(mainClones());
-            _fetchedAt.Clear();
-            _mergedBranches.Clear();
-            _worktreesAdded = 0;
-            _reading.Clear();
-            _accountSlots.Clear();
-            _brokenAccounts.Clear();
-            _mode.SimulatedBoard.Clear();
-            _mode.SimulatedSources.Clear();
+            _playing = null;
+            clear();
             if (_mode.On)
                 read();
         }
@@ -510,15 +604,148 @@ public sealed class Simulator
 
     /// <summary>
     /// The simulated readers' turn: reports every simulated source's read, as the real readers do on their timers, so
-    /// a simulated source stays fresh by the same clock a real one does.
+    /// a simulated source stays fresh by the same clock a real one does. A playing scenario's due steps play first.
     /// </summary>
     public void Read()
     {
         lock (_lock)
         {
-            if (_mode.On)
-                read();
+            if (!_mode.On)
+                return;
+            playDue();
+            read();
         }
+    }
+
+    // Everything simulated back to empty. Called under the lock; the caller reads afterwards.
+    private void clear()
+    {
+        _sessions.Clear();
+        _runs.Clear();
+        _withWorkflows.Clear();
+        _started = 0;
+        _samplesUsed = 0;
+        _runsStarted = 0;
+        _workflowsUsed = 0;
+        _pipelines.Clear();
+        _pipelinesStarted = 0;
+        _pipelinesUsed = 0;
+        _folders.Clear();
+        _folders.AddRange(mainClones());
+        _fetchedAt.Clear();
+        _mergedBranches.Clear();
+        _worktreesAdded = 0;
+        _reading.Clear();
+        _accountSlots.Clear();
+        _brokenAccounts.Clear();
+        _mode.SimulatedBoard.Clear();
+        _mode.SimulatedSources.Clear();
+    }
+
+    // Plays every step of the playing scenario that is due by the server's clock, and ends the scenario after its
+    // last. Answers whether any step played. Called under the lock.
+    private bool playDue()
+    {
+        var played = false;
+        while (_playing is { } scenario)
+        {
+            if (_played == scenario.Steps.Count)
+            {
+                _playing = null;
+                break;
+            }
+            var next = scenario.Steps[_played];
+            if (_clock.GetUtcNow() - _playingSince < next.At)
+                break;
+            _played++;
+            next.Play();
+            played = true;
+        }
+        return played;
+    }
+
+    private void registerScenario(string id, string label, string about, params ScenarioStep[] steps) =>
+        _scenarios.Add(new Scenario(id, label, about, OpsArea, steps));
+
+    // A scenario step that fires catalog simulations in order, `seconds` after the scenario starts. One that can't
+    // apply is skipped: the board may have been changed by hand since the scenario started.
+    private ScenarioStep step(int seconds, params string[] ids) => new(TimeSpan.FromSeconds(seconds), () =>
+    {
+        foreach (var id in ids)
+            fireIfItApplies(id);
+    });
+
+    private void fireIfItApplies(string id)
+    {
+        var simulation = _catalog.First(candidate => candidate.Id == id);
+        if (simulation.CantApply() is null)
+            simulation.Fire();
+    }
+
+    // Busy afternoon, loaded at once: a coordinator and two side sessions on one Lauren's Hope branch with CI running
+    // and production waiting on approval, two more branches in play on each of two other repos, and one repo quiet.
+    private void busyAfternoon()
+    {
+        var (site, inventory, morningWord) = (Repos[0], Repos[1], Repos[2]);
+        var now = _clock.GetUtcNow();
+
+        var coordinator = start(inventory.Name, SessionSamples[0].Branch, SessionSamples[0].Prompt);
+        goWorking(coordinator);
+        newTaskList(coordinator);
+        taskList(coordinator, new { advance = true });
+        taskList(coordinator, new { advance = true });
+        apply(coordinator, "SubagentStart", hookEvent => hookEvent with { AgentId = "sim-agent" });
+        var needing = start(inventory.Name, coordinator.Branch, SidePrompts[0]);
+        goWorking(needing);
+        needYou(needing);
+        var reviewing = start(inventory.Name, coordinator.Branch, SidePrompts[1]);
+        goWorking(reviewing);
+        goYourTurn(reviewing);
+
+        goWorking(start(site.Name, SessionSamples[1].Branch, SessionSamples[1].Prompt));
+        var siteSecond = start(site.Name, SiteSecond.Branch, SiteSecond.Prompt);
+        goWorking(siteSecond);
+        goYourTurn(siteSecond);
+
+        goWorking(start(morningWord.Name, SessionSamples[2].Branch, SessionSamples[2].Prompt));
+        var morningWordSecond = start(morningWord.Name, MorningWordSecond.Branch, MorningWordSecond.Prompt);
+        goWorking(morningWordSecond);
+        goYourTurn(morningWordSecond);
+
+        changeFolder(coordinator, folder => folder with { Uncommitted = UncommittedFiles });
+        changeFolder(siteSecond, folder => folder with { Unpushed = UnpushedCommits, Ahead = UnpushedCommits });
+
+        // CI running on the coordinator's branch, a failed end-to-end run on the site, and a pass on Morning Word.
+        addRun(Ci, RunStatus.Running, inventory.Name, coordinator.Branch);
+        _runs[^1] = _runs[^1] with { Job = 1, StartedAt = now - TimeSpan.FromSeconds(100) };
+        addRun(Workflows[1], RunStatus.Failed, site.Name, SessionSamples[1].Branch);
+        _runs[^1] = _runs[^1] with { Step = 2, StartedAt = now - TimeSpan.FromMinutes(9), FinishedAt = now - TimeSpan.FromMinutes(4) };
+        addRun(Ci, RunStatus.Passed, morningWord.Name, SessionSamples[2].Branch);
+        _runs[^1] = _runs[^1] with { StartedAt = now - TimeSpan.FromMinutes(24), FinishedAt = now - TimeSpan.FromMinutes(20) };
+
+        // Staging deployed an hour ago, production holds for its approval, and Morning Word is deploying.
+        runPipeline(inventory.Pipelines[0]);
+        _pipelines[^1] = _pipelines[^1] with
+        {
+            Status = PipelineStatus.Succeeded, Stage = Stages.Count - 1, StartedAt = now - TimeSpan.FromMinutes(68), FinishedAt = now - TimeSpan.FromMinutes(60),
+        };
+        runPipeline(inventory.Pipelines[1]);
+        _pipelines[^1] = onStage(_pipelines[^1], approvalOf(_pipelines[^1])) with { StartedAt = now - TimeSpan.FromMinutes(18), StageSince = now - TimeSpan.FromMinutes(12) };
+        runPipeline(morningWord.Pipelines[0]);
+        _pipelines[^1] = onStage(_pipelines[^1], 2) with { StartedAt = now - TimeSpan.FromMinutes(3), StageSince = now - TimeSpan.FromSeconds(50) };
+    }
+
+    // Bad day's first step: a session Working on each of three repos, with CI running and a deploy under way on
+    // Morning Word, whose accounts stay live through what follows.
+    private void badDayStarts()
+    {
+        foreach (var _ in Enumerable.Range(0, 3))
+        {
+            startSession();
+            goWorking(_sessions[^1]);
+        }
+        addRun(Ci, RunStatus.Running, _sessions[^1].Repo, _sessions[^1].Branch);
+        runPipeline(Repos.First(repo => repo.Name == _sessions[^1].Repo).Pipelines[0]);
     }
 
     private void register(string id, string label, string area, string group, Func<string?> cantApply, Action fire) =>
@@ -619,7 +846,21 @@ public sealed class Simulator
         start(beside.Repo, beside.Branch, SidePrompts[(sharing - 1) % SidePrompts.Count]);
     }
 
-    private void start(string repo, string branch, string prompt)
+    private void goWorking(StartedSession session) =>
+        apply(session, "UserPromptSubmit", hookEvent => hookEvent with { Prompt = session.Prompt });
+
+    private void goYourTurn(StartedSession session) => apply(session, "Stop", hookEvent => hookEvent with
+    {
+        LastAssistantMessage = "That’s built and the tests pass. Have a look, and say the word when you want it committed.",
+    });
+
+    private void needYou(StartedSession session) =>
+        apply(session, "PermissionRequest", hookEvent => hookEvent with { ToolName = "Bash", ToolInput = json(new { command = LongCommand }) });
+
+    private void newTaskList(StartedSession session) =>
+        taskList(session, new { items = TaskSample.Select((content, index) => new { content, status = index == 0 ? TaskLists.InProgress : TaskLists.Pending }) });
+
+    private StartedSession start(string repo, string branch, string prompt)
     {
         _started++;
         var session = new StartedSession($"sim-{_started:0000}", repo, branch, prompt);
@@ -631,6 +872,14 @@ public sealed class Simulator
         if (_folders.All(folder => folder.Path != path))
             _folders.Add(new StartedFolder(repo, path, branch, IsMain: false));
         apply(session, "SessionStart", hookEvent => hookEvent with { Source = "startup" });
+        return session;
+    }
+
+    // Changes the folder a session works in.
+    private void changeFolder(StartedSession session, Func<StartedFolder, StartedFolder> change)
+    {
+        var index = _folders.FindIndex(folder => folder.Path == worktreeOf(session));
+        _folders[index] = change(_folders[index]);
     }
 
     // One hook event for a simulated session, through the entry point the hook's own events use. `with` adds the
@@ -697,8 +946,88 @@ public sealed class Simulator
     private void addRun(SimulatedWorkflow workflow, RunStatus status)
     {
         var (repo, branch) = _sessions.Count > 0 ? (_sessions[^1].Repo, _sessions[^1].Branch) : (Repos[0].Name, Repos[0].DeployBranches[0]);
+        addRun(workflow, status, repo, branch);
+    }
+
+    // A new run on a repo's branch, on its first job's first step; one added already finished ends now.
+    private void addRun(SimulatedWorkflow workflow, RunStatus status, string repo, string branch)
+    {
+        var now = _clock.GetUtcNow();
         _runsStarted++;
-        _runs.Add(new StartedRun(1000 + _runsStarted, repo, branch, workflow, status, 0, 0, _clock.GetUtcNow(), null));
+        _withWorkflows.Add(repo);
+        _runs.Add(new StartedRun(1000 + _runsStarted, repo, branch, workflow, status, 0, 0, now, status is RunStatus.Failed or RunStatus.Passed ? now : null));
+    }
+
+    // A simulated repo deploys when a pipeline is bound to it or it has workflows, as the real reader has it: here,
+    // once any run of it has been simulated.
+    private bool deploys(SimulatedRepo repo) => repo.Pipelines.Count > 0 || _withWorkflows.Contains(repo.Name);
+
+    // The newest queued or running run on a repo's branch, or null.
+    private StartedRun? liveRun(string repo, string branch) => _runs.LastOrDefault(run => live(run) && run.Repo == repo && run.Branch == branch);
+
+    private void pass(StartedRun run)
+    {
+        _runs[_runs.IndexOf(run)] = run with { Status = RunStatus.Passed, FinishedAt = _clock.GetUtcNow() };
+        forgetOlderRuns();
+    }
+
+    // The next step along its path for the newest branch on this PC, or null when it has none left (or there is no
+    // such branch). In order: its work is committed and pushed, and its own CI run starts; that run passes; then for
+    // each of its repo's deploy branches in turn, it is merged there and pushed, which starts what runs there (the
+    // bound pipeline, else a CI run), and that finishes, a pipeline with an approval holding on it first. A repo
+    // that never deploys ends at pushed. Whatever is found already running on the way is moved along, not restarted.
+    private Action? nextPathStep()
+    {
+        var index = _folders.FindLastIndex(worktreeHere);
+        if (index < 0)
+            return null;
+        var folder = _folders[index];
+        var repo = Repos.First(candidate => candidate.Name == folder.Repo);
+
+        if (folder.Uncommitted > 0 || folder.Unpushed > 0 || (folder.Reached == 0 && folder.Ahead == 0))
+        {
+            return () =>
+            {
+                _folders[index] = folder with { Uncommitted = 0, Unpushed = 0, Reached = 0, Ahead = folder.Ahead > 0 ? folder.Ahead : CommitsAhead };
+                if (deploys(repo) && liveRun(repo.Name, folder.Branch) is null)
+                    addRun(Ci, RunStatus.Running, repo.Name, folder.Branch);
+            };
+        }
+        if (!deploys(repo))
+            return null;
+        if (liveRun(repo.Name, folder.Branch) is { } own)
+            return () => pass(own);
+
+        if (folder.Reached > 0)
+        {
+            var reached = repo.DeployBranches[folder.Reached - 1];
+            var deploying = _pipelines.FindLastIndex(run => live(run) && run.Pipeline.Branch == reached && repo.Pipelines.Contains(run.Pipeline));
+            if (deploying >= 0)
+            {
+                var run = _pipelines[deploying];
+                return () => _pipelines[deploying] = run.Status == PipelineStatus.Running && approvalOf(run) > run.Stage
+                    ? onStage(run, approvalOf(run))
+                    : run with { Status = PipelineStatus.Succeeded, FinishedAt = _clock.GetUtcNow() };
+            }
+            if (liveRun(repo.Name, reached) is { } building)
+                return () => pass(building);
+        }
+        if (folder.Reached == repo.DeployBranches.Count)
+            return null;
+
+        return () =>
+        {
+            var target = repo.DeployBranches[folder.Reached];
+            // Merged into the first deploy branch, it is level with what ahead is counted against.
+            _folders[index] = folder with { Reached = folder.Reached + 1, Ahead = 0 };
+            if (repo.Pipelines.FirstOrDefault(bound => bound.Branch == target) is { } pipeline)
+            {
+                if (!_pipelines.Any(run => run.Pipeline == pipeline && live(run)))
+                    runPipeline(pipeline);
+            }
+            else if (liveRun(repo.Name, target) is null)
+                addRun(Ci, RunStatus.Running, repo.Name, target);
+        };
     }
 
     // GitHub shows only the latest finished run of a workflow on a branch: an older one is never read again.
@@ -767,13 +1096,18 @@ public sealed class Simulator
         return null;
     }
 
-    // A new run of the next pipeline, on its first stage. AWS shows only a pipeline's latest run: an earlier, finished
-    // one is never read again.
+    // A new run of the next pipeline.
     private void startPipeline()
     {
         var index = nextPipeline()!.Value;
-        var pipeline = BoundPipelines[index];
         _pipelinesUsed = index + 1;
+        runPipeline(BoundPipelines[index]);
+    }
+
+    // A new run of a pipeline, on its first stage. AWS shows only a pipeline's latest run: an earlier one is never
+    // read again.
+    private void runPipeline(SimulatedPipeline pipeline)
+    {
         _pipelines.RemoveAll(earlier => earlier.Pipeline == pipeline);
         var now = _clock.GetUtcNow();
         _pipelines.Add(new StartedPipeline(_pipelinesStarted, pipeline, PipelineStatus.Running, 0, now, now, null, null, null));
@@ -929,15 +1263,16 @@ public sealed class Simulator
     private LocalGitRepo localGit(SimulatedRepo repo, DateTimeOffset now) => new(
         repo.Name, LocalGitStatus.Ok, null, null, repo.DeployBranches[0], _fetchedAt.GetValueOrDefault(repo.Name, now),
         _mergedBranches.GetValueOrDefault(repo.Name),
-        [.. _folders.Where(folder => folder.Repo == repo.Name).Select(folder => shown(folder, repo))], repo.DeployBranches, Deploys: true);
+        [.. _folders.Where(folder => folder.Repo == repo.Name).Select(folder => shown(folder, repo))], repo.DeployBranches, deploys(repo));
 
     // One folder as the real reader reports it: a folder that is gone has no branch and no counts, and isn't a failure.
-    // A main clone level with its deploy branch has its commits on every deploy branch; a work branch's have reached none.
+    // A main clone level with its deploy branch has its commits on every deploy branch; a work branch's are on the
+    // deploy branches it has reached along its path.
     private static LocalGitFolder shown(StartedFolder folder, SimulatedRepo repo) => folder.Gone
         ? new LocalGitFolder(folder.Path, "", IsMain: false, Missing: true, 0, 0, null, null, Gone: true)
         : new LocalGitFolder(
             folder.Path, folder.Branch, folder.IsMain, Missing: false, folder.Uncommitted, folder.Unpushed, folder.Ahead, folder.Behind,
-            folder.IsMain && folder.Ahead == 0 ? repo.DeployBranches : []);
+            folder.IsMain ? (folder.Ahead == 0 ? repo.DeployBranches : []) : [.. repo.DeployBranches.Take(folder.Reached)]);
 
     /// <summary>A polled source the simulator reads for.</summary>
     private enum Polled
@@ -991,8 +1326,23 @@ public sealed class Simulator
     /// <param name="Unpushed">Commits on no branch of origin.</param>
     /// <param name="Ahead">Commits not on the repo's first deploy branch.</param>
     /// <param name="Behind">Commits on the repo's first deploy branch it doesn't have.</param>
+    /// <param name="Reached">How many of the repo's deploy branches, in order, a work branch's commits are on.</param>
     private sealed record StartedFolder(
-        string Repo, string Path, string Branch, bool IsMain, bool Gone = false, int Uncommitted = 0, int Unpushed = 0, int Ahead = 0, int Behind = 0);
+        string Repo, string Path, string Branch, bool IsMain, bool Gone = false, int Uncommitted = 0, int Unpushed = 0, int Ahead = 0, int Behind = 0,
+        int Reached = 0);
+
+    /// <summary>One registered scenario.</summary>
+    /// <param name="Id">What the page sends to start it.</param>
+    /// <param name="Label">The words on its button.</param>
+    /// <param name="About">What it shows, in a line.</param>
+    /// <param name="Area">The area it belongs to.</param>
+    /// <param name="Steps">Its steps, in the order they play.</param>
+    private sealed record Scenario(string Id, string Label, string About, string Area, IReadOnlyList<ScenarioStep> Steps);
+
+    /// <summary>One step of a scenario.</summary>
+    /// <param name="At">How long after the scenario starts it plays, by the server's clock.</param>
+    /// <param name="Play">Applies it to the simulated set.</param>
+    private sealed record ScenarioStep(TimeSpan At, Action Play);
 
     /// <summary>One job of a simulated workflow.</summary>
     /// <param name="Name">The job's name.</param>
@@ -1085,18 +1435,29 @@ public sealed class Simulator
 
 /// <summary>
 /// The simulated sources' reader: while test mode is on, reports their reads every
-/// <see cref="OpsOptions.SourceCheckInterval"/>, well inside every source's own interval, so they stay fresh.
+/// <see cref="OpsOptions.SourceCheckInterval"/>, well inside every source's own interval, so they stay fresh. It is
+/// also what plays a scenario: at least once a second it plays the steps the server's clock has reached.
 /// </summary>
 public sealed class SimulatedReader(Simulator simulator, OpsOptions options) : BackgroundService
 {
+    // A scenario's step plays within this long of its time.
+    private static readonly TimeSpan ScenarioTick = TimeSpan.FromSeconds(1);
+
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(options.SourceCheckInterval);
+        var tick = options.SourceCheckInterval < ScenarioTick ? options.SourceCheckInterval : ScenarioTick;
+        var ticksPerRead = Math.Max(1, (int)Math.Round(options.SourceCheckInterval / tick));
+        using var timer = new PeriodicTimer(tick);
         try
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken))
-                simulator.Read();
+            for (var ticks = 1; await timer.WaitForNextTickAsync(stoppingToken); ticks++)
+            {
+                if (ticks % ticksPerRead == 0)
+                    simulator.Read();
+                else
+                    simulator.PlayDue();
+            }
         }
         catch (OperationCanceledException)
         {

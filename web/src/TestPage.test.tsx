@@ -13,10 +13,12 @@ afterEach(() => {
 function catalog(testMode: boolean): TestState {
   return {
     testMode,
+    playing: null,
     areas: [
       {
         id: 'ops',
         name: 'Ops',
+        scenarios: [],
         groups: [
           {
             name: 'Claude sessions',
@@ -28,16 +30,107 @@ function catalog(testMode: boolean): TestState {
           { name: 'GitHub Actions', events: [{ id: 'run-queue', label: 'A run is queued', available: true, unavailable: null }] },
         ],
       },
-      { id: 'work', name: 'Work', groups: [] },
+      { id: 'work', name: 'Work', scenarios: [], groups: [] },
     ],
   };
 }
 
 function show(state: TestState, layout: Layout = 'normal') {
-  const calls = { mode: vi.fn(), fire: vi.fn(), reset: vi.fn() };
-  render(<TestView state={state} layout={layout} onMode={calls.mode} onFire={calls.fire} onReset={calls.reset} />);
+  const calls = { mode: vi.fn(), fire: vi.fn(), reset: vi.fn(), play: vi.fn(), stop: vi.fn() };
+  render(
+    <TestView state={state} layout={layout} onMode={calls.mode} onFire={calls.fire} onReset={calls.reset} onPlay={calls.play} onStop={calls.stop} />,
+  );
   return calls;
 }
+
+const SCENARIOS: [string, string, string][] = [
+  ['busy-afternoon', 'Busy afternoon', 'Four repos, one of them quiet, with seven sessions, runs and pipelines, loaded at once.'],
+  ['quiet-morning', 'Quiet morning', 'Nothing running and no sessions.'],
+  ['deploy-to-live', 'Deploy from branch to live', 'One branch travels its repo’s whole path, over a minute and a half.'],
+  ['bad-day', 'Bad day', 'A failed run, a failed deploy, one source gone stale and one account broken, over half a minute.'],
+];
+
+/** The catalog with Ops's scenarios as the server sends them (#41); `playing` is the one under way, if any. */
+function scenariosCatalog(testMode: boolean, playing: TestState['playing'] = null): TestState {
+  const state = catalog(testMode);
+  state.areas[0].scenarios = SCENARIOS.map(([id, label, about]) => ({ id, label, about }));
+  return { ...state, playing };
+}
+
+test('the scenarios are drawn from the catalog, above the single events, and each plays by its id', () => {
+  const calls = show(scenariosCatalog(true));
+
+  const ops = screen.getByRole('region', { name: 'Ops simulations' });
+  const scenarios = within(ops).getByRole('group', { name: 'Ops scenarios' });
+  expect(within(scenarios).getAllByRole('listitem').map((item) => item.textContent)).toEqual(SCENARIOS.map(([, label, about]) => `${label}${about}Play`));
+  // Above the single events.
+  expect(scenarios.compareDocumentPosition(within(ops).getByRole('group', { name: 'Claude sessions' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Work has no scenarios, so no empty panel for them.
+  expect(screen.queryByRole('group', { name: 'Work scenarios' })).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+
+  for (const [id, label] of SCENARIOS) {
+    fireEvent.click(screen.getByRole('button', { name: `Play ${label}` }));
+    expect(calls.play).toHaveBeenLastCalledWith(id);
+  }
+  expect(calls.stop).not.toHaveBeenCalled();
+});
+
+test('the playing scenario shows how far along it is and a Stop button; the others can still be started', () => {
+  const calls = show(scenariosCatalog(true, { id: 'deploy-to-live', label: 'Deploy from branch to live', step: 3, steps: 10 }));
+
+  const playing = screen.getByRole('listitem', { current: true });
+  expect(playing.textContent).toContain('Deploy from branch to live');
+  expect(within(playing).getByRole('status').textContent).toBe('Playing: step 3 of 10');
+  const bar = within(playing).getByRole('progressbar') as HTMLProgressElement;
+  expect([bar.value, bar.max]).toEqual([3, 10]);
+  expect(within(playing).queryByRole('button', { name: 'Play Deploy from branch to live' })).toBeNull();
+  expect(screen.getAllByRole('status')).toHaveLength(1);
+
+  fireEvent.click(within(playing).getByRole('button', { name: 'Stop Deploy from branch to live' }));
+  expect(calls.stop).toHaveBeenCalledOnce();
+  // Starting another stops this one, on the server.
+  fireEvent.click(screen.getByRole('button', { name: 'Play Bad day' }));
+  expect(calls.play).toHaveBeenLastCalledWith('bad-day');
+});
+
+test('while test mode is off no scenario can be started', () => {
+  const calls = show(scenariosCatalog(false));
+
+  for (const [, label] of SCENARIOS) {
+    const button = screen.getByRole('button', { name: `Play ${label}` }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('Turn test mode on first');
+    fireEvent.click(button);
+  }
+  expect(calls.play).not.toHaveBeenCalled();
+});
+
+test('the page starts and stops a scenario through the server, and reads again', async () => {
+  let state = scenariosCatalog(true);
+  const calls: { method: string; url: string; body?: string }[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      calls.push({ method, url, body: init?.body as string | undefined });
+      if (method === 'POST' && url === '/api/test/scenarios') state = scenariosCatalog(true, { id: 'bad-day', label: 'Bad day', step: 1, steps: 5 });
+      if (method === 'POST' && url === '/api/test/scenarios/stop') state = scenariosCatalog(true);
+      return method === 'GET' ? new Response(JSON.stringify(state), { status: 200 }) : new Response(null, { status: 204 });
+    }),
+  );
+
+  render(<TestPage testMode board={null} sources={null} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Play Bad day' }));
+
+  expect((await screen.findByRole('status')).textContent).toBe('Playing: step 1 of 5');
+  expect(calls).toContainEqual({ method: 'POST', url: '/api/test/scenarios', body: JSON.stringify({ id: 'bad-day' }) });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Stop Bad day' }));
+
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  expect(calls).toContainEqual({ method: 'POST', url: '/api/test/scenarios/stop', body: undefined });
+});
 
 test('the buttons are drawn from the catalog, grouped by area and source', () => {
   show(catalog(true));
@@ -81,10 +174,12 @@ function sessionsCatalog(available: string[]): TestState {
   ];
   return {
     testMode: true,
+    playing: null,
     areas: [
       {
         id: 'ops',
         name: 'Ops',
+        scenarios: [],
         groups: [
           {
             name: 'Claude sessions',
@@ -144,10 +239,12 @@ function gitHubCatalog(available: string[]): TestState {
   ];
   return {
     testMode: true,
+    playing: null,
     areas: [
       {
         id: 'ops',
         name: 'Ops',
+        scenarios: [],
         groups: [
           { name: 'Claude sessions', events: [{ id: 'session-start', label: 'A session starts', available: true, unavailable: null }] },
           {
@@ -204,10 +301,12 @@ function awsCatalog(available: string[]): TestState {
   ];
   return {
     testMode: true,
+    playing: null,
     areas: [
       {
         id: 'ops',
         name: 'Ops',
+        scenarios: [],
         groups: [
           { name: 'GitHub', events: [{ id: 'run-queued', label: 'A run is queued', available: true, unavailable: null }] },
           {
@@ -269,10 +368,12 @@ function localGitCatalog(available: string[]): TestState {
   ];
   return {
     testMode: true,
+    playing: null,
     areas: [
       {
         id: 'ops',
         name: 'Ops',
+        scenarios: [],
         groups: [
           { name: 'AWS', events: [{ id: 'pipeline-starts', label: 'A pipeline starts', available: true, unavailable: null }] },
           {
@@ -347,10 +448,12 @@ const SOURCE_EVENTS: [string, string, string][] = [
 function sourcesCatalog(available: (id: string) => boolean): TestState {
   return {
     testMode: true,
+    playing: null,
     areas: [
       {
         id: 'ops',
         name: 'Ops',
+        scenarios: [],
         groups: [
           { name: 'Local git', events: [{ id: 'git-uncommitted', label: 'A folder gets uncommitted files', available: true, unavailable: null }] },
           {

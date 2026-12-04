@@ -101,6 +101,52 @@
   gap: 8px;
 }
 
+/* Scenarios: one row each, its name and what it shows on the left, Play (or Stop while it plays) on the right. */
+.st-scenarios {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.st-scenario {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.st-scenario-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-scenario-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* The playing scenario's progress, in the amber the switch and the test-data marker use. */
+.st-progress {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.st-progress progress {
+  flex: 1;
+  max-width: 240px;
+  height: 6px;
+  accent-color: var(--waiting);
+}
+
 .st-empty {
   margin: 0;
   font-size: 14px;
