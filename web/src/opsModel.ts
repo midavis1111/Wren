@@ -421,9 +421,14 @@ export const NOT_CONNECTED: OpsFeeds = {
   aws: { status: 'notConnected' },
 };
 
-/** A repo's slice of a connected feed; repos the feed knows nothing about get the empty value. */
+/**
+ * A repo's slice of a connected feed; repos the feed knows nothing about get the empty value. Matched without
+ * regard to case: a session and Settings may spell the repo differently.
+ */
 export function feedFor<T>(feed: Feed<Record<string, T>>, repo: string, empty: T): Feed<T> {
-  return feed.status === 'notConnected' ? feed : { ...feed, data: feed.data[repo] ?? empty };
+  if (feed.status === 'notConnected') return feed;
+  const found = feed.data[repo] ?? Object.entries(feed.data).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1];
+  return { ...feed, data: found ?? empty };
 }
 
 /** A repo's Local git, or null when Local git isn't connected or hasn't read it (it isn't watched). */

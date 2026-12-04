@@ -84,7 +84,8 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
                 found[repo.FullName] = await readRepoAsync(repo, pass, token));
 
             // git was tried and never answered (hung, say): not a good read, so the last good one stays on show.
-            if (pass.Tried > 0 && pass.Read == 0)
+            // A git error is an answer: its folder shows as one that won't read.
+            if (pass.Tried > 0 && pass.Answered == 0)
             {
                 logger.LogWarning("Local git: no folder could be read with git");
                 sources.LocalGitFailed();
@@ -105,11 +106,11 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
         }
     }
 
-    // How many folders one pass tried with git, and how many read.
+    // How many folders one pass tried with git, and how many git answered for (with a read or an error).
     private sealed class Pass
     {
         public int Tried;
-        public int Read;
+        public int Answered;
     }
 
     private async Task<LocalGitRepo> readRepoAsync(StoredRepo repo, Pass pass, CancellationToken cancellationToken)
@@ -141,10 +142,12 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
             {
                 read.Add(await readFolderAsync(folder, deploy, cancellationToken));
                 inspected.Add(folder);
-                Interlocked.Increment(ref pass.Read);
+                Interlocked.Increment(ref pass.Answered);
             }
             catch (Exception exception) when (exception is GitCommandException or TimeoutException)
             {
+                if (exception is GitCommandException)
+                    Interlocked.Increment(ref pass.Answered);
                 logger.LogInformation(exception, "Local git: couldn't read {Folder}", path);
                 read.Add(new LocalGitFolder(path, folder.Branch, folder.IsMain, true, 0, 0, null, null));
                 problem ??= $"Couldn’t read {path}";
@@ -153,7 +156,8 @@ public sealed class LocalGitReader(RepoStore repos, IGitRunner git, OpsSources s
 
         var home = inspected.FirstOrDefault(folder => folder.IsMain) ?? inspected.FirstOrDefault();
         var merged = home is null ? null : await mergedAsync(home.Path, deploy, inspected.Select(folder => folder.Branch), cancellationToken);
-        var lastFetch = inspected.Select(folder => folder.CommonDir).OfType<string>().Select(fetchedAt).Max();
+        // FETCH_HEAD is per folder: a fetch run in a worktree writes the worktree's own, not the main clone's.
+        var lastFetch = inspected.SelectMany(folder => new[] { folder.CommonDir, folder.GitDir }).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Select(fetchedAt).Max();
 
         DateTimeOffset? since = null;
         if (problem is not null)

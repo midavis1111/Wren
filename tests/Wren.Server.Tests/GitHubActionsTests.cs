@@ -179,6 +179,45 @@ public sealed class GitHubActionsTests : SettingsTestKit
         Assert.Equal("expired", health.GetProperty("state").GetString());
     }
 
+    /// <summary>A failed run that is run again and fails at another step shows the new step: a re-run keeps the run's id.</summary>
+    [Fact]
+    public async Task A_rerun_that_fails_again_shows_the_step_its_latest_attempt_failed_at()
+    {
+        var first = Finished(4, 10, "ci.yml", "main", passed: false, minutesAgo: 9, jobs: [new FakeJob("test", "completed", "failure", Steps(7, 5, "Integration tests", "completed", "failure"))]);
+        GitHub.Runs[Repo] = [first];
+        await WatchAsync(WorkToken, "laurenshope", Repo);
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Runs(found) is [var run] && run.GetProperty("step").GetProperty("name").GetString() == "Integration tests");
+
+        GitHub.Runs[Repo] = [first with { Attempt = 2, UpdatedAt = Now, Jobs = [new FakeJob("build", "completed", "failure", Steps(4, 2, "Compile", "completed", "failure"))] }];
+
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Runs(found) is [var run] && run.GetProperty("step").GetProperty("name").GetString() == "Compile"), Repo)!.Value;
+        Assert.Equal("build", Runs(repo)[0].GetProperty("job").GetString());
+    }
+
+    /// <summary>GitHub's secondary rate limit (a 403 with requests left) isn't the repo's fault: it stays readable, and Wren waits.</summary>
+    [Fact]
+    public async Task A_secondary_rate_limit_leaves_the_repo_ok_and_makes_Wren_wait()
+    {
+        GitHub.Runs[Repo] = [Finished(1, 10, "ci.yml", "main", passed: true, minutesAgo: 5)];
+        await WatchAsync(WorkToken, "laurenshope", Repo);
+        const string RunsPath = "/repos/laurenshope/repo-001/actions/runs?per_page=50";
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is not null);
+
+        GitHub.SecondaryLimited[WorkToken] = 0;
+        await waitForAsync(() => GitHub.Requests.Any(request => request.Path == RunsPath && request.Status == 403));
+
+        // Every read after it still shows the repo as it was, and no more requests go out for now.
+        var asked = GitHub.Requests.Count(request => request.Path == RunsPath);
+        for (var events = 0; events < 20; events++)
+        {
+            var sources = await stream.NextEventAsync("sources", TimeSpan.FromSeconds(5));
+            Assert.Equal("ok", RepoIn(sources, Repo)!.Value.GetProperty("status").GetString());
+        }
+        Assert.Equal(asked, GitHub.Requests.Count(request => request.Path == RunsPath));
+    }
+
     private static async Task waitForAsync(Func<bool> done)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);

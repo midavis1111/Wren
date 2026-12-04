@@ -28,8 +28,9 @@ public sealed record FolderView(string Path, string Branch);
 /// <param name="IsMain">The folder's <c>.git</c> is a directory: the main clone, not a worktree.</param>
 /// <param name="Origin">The origin remote as owner/name; null for none.</param>
 /// <param name="MainPath">For a worktree, the main clone it belongs to; null when it can't be told.</param>
-/// <param name="CommonDir">The git folder its clone and worktrees share (the main clone's <c>.git</c>): where FETCH_HEAD is.</param>
-public sealed record GitFolder(string Path, string Branch, bool IsMain, string? Origin, string? MainPath, string? CommonDir = null);
+/// <param name="CommonDir">The git folder its clone and worktrees share (the main clone's <c>.git</c>).</param>
+/// <param name="GitDir">Its own git folder: <c>.git</c> for the main clone, <c>.git/worktrees/name</c> for a worktree. A fetch run in the folder writes FETCH_HEAD here.</param>
+public sealed record GitFolder(string Path, string Branch, bool IsMain, string? Origin, string? MainPath, string? CommonDir = null, string? GitDir = null);
 
 /// <summary>
 /// Reads a git folder straight from its files (<c>.git</c>, <c>HEAD</c>, <c>config</c>): Wren runs no git command
@@ -70,7 +71,7 @@ public static partial class GitFolders
             else
                 return null;
 
-            return new GitFolder(folder, branchOf(Path.Combine(gitDir, "HEAD")), isMain, originOf(Path.Combine(common, "config")), mainPath, common);
+            return new GitFolder(folder, branchOf(Path.Combine(gitDir, "HEAD")), isMain, originOf(Path.Combine(common, "config")), mainPath, common, gitDir);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

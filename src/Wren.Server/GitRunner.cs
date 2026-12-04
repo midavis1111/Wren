@@ -53,8 +53,8 @@ public sealed class GitRunner : IGitRunner
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = folder,
         };
+        // No WorkingDirectory: -C sets it for git, and a folder that is gone is then git's error, not a failed start.
         // No index refresh, no credential prompt, no fsmonitor daemon started on Mike's repos.
         start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";

@@ -88,7 +88,9 @@ export function pathOfWork(feeds: OpsFeeds, repo: string, branch: string): PathS
   }
 
   for (const target of deployBranches) {
-    const merged = target === branch || (folder?.mergedInto ?? []).includes(target);
+    // Uncommitted work is on no branch yet: a new branch with no commits of its own is level with the deploy
+    // branch it was cut from, but its work hasn't reached it.
+    const merged = target === branch || (!!folder && folder.uncommitted === 0 && (folder.mergedInto ?? []).includes(target));
     if (!folder && target !== branch) {
       steps.push({ name: `On ${target}`, state: 'notStarted', words: 'Can’t tell' });
       continue;

@@ -350,6 +350,11 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
         {
             AmazonServiceException { StatusCode: >= HttpStatusCode.InternalServerError } => "unreachable",
             AmazonServiceException { ErrorCode: "ExpiredToken" or "ExpiredTokenException" } => "signedOut",
+            // The pipeline is gone from AWS: only it can't be read, the profile is fine.
+            AmazonServiceException { ErrorCode: "PipelineNotFoundException" } => "notFound",
+            // Too many calls at once: waiting fixes it.
+            AmazonServiceException { ErrorCode: "ThrottlingException" or "Throttling" or "TooManyRequestsException" } => "unreachable",
+            AmazonServiceException { StatusCode: HttpStatusCode.TooManyRequests } => "unreachable",
             // AccessDenied, and keys AWS doesn't take (InvalidClientTokenId, SignatureDoesNotMatch): this profile may not read.
             AmazonServiceException => "accessDenied",
             // No answer: the SDK wraps the network error, or gives up on time.

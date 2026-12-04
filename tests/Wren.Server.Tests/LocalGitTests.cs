@@ -40,6 +40,9 @@ public sealed class LocalGitTests : SettingsTestKit
         /// <summary>True makes every command time out.</summary>
         public volatile bool Fail;
 
+        /// <summary>True makes git answer every command with an error, as it does for a folder it won't trust.</summary>
+        public volatile bool Refuse;
+
         /// <summary>Every command run, to check none of them writes.</summary>
         public ConcurrentQueue<string> Commands { get; } = new();
 
@@ -47,6 +50,8 @@ public sealed class LocalGitTests : SettingsTestKit
         public Task<string> RunAsync(string folder, IReadOnlyList<string> args, CancellationToken cancellationToken)
         {
             Commands.Enqueue(string.Join(' ', args));
+            if (Refuse)
+                throw new GitCommandException(128, "fatal: detected dubious ownership in repository");
             return Fail ? throw new TimeoutException("git hung") : _real.RunAsync(folder, args, cancellationToken);
         }
     }
@@ -160,6 +165,52 @@ public sealed class LocalGitTests : SettingsTestKit
             RepoIn(candidate, Repo) is { } repo && FolderOn(repo, "main").GetProperty("behind").GetInt32() == 1), Repo)!.Value;
         Assert.Equal(File.GetLastWriteTimeUtc(fetchHead), after.GetProperty("lastFetchAt").GetDateTimeOffset().UtcDateTime);
         TestRepos.ForceDelete(other);
+    }
+
+    /// <summary>A fetch run inside a worktree writes the worktree's own FETCH_HEAD: the fetch time is the newest of them.</summary>
+    [Fact]
+    public async Task A_fetch_run_in_a_worktree_counts_as_the_last_fetch()
+    {
+        var main = _repos.Clone(Repo, "repo-001");
+        var worktree = Path.Combine(TestRoot, "repo-001-issue-7");
+        TestRepos.Git(main, "worktree", "add", worktree, "-b", "issue-7");
+        TestRepos.Git(main, "fetch", "origin");
+        File.SetLastWriteTimeUtc(Path.Combine(main, ".git", "FETCH_HEAD"), DateTime.UtcNow.AddMinutes(-20));
+        TestRepos.Git(worktree, "fetch", "origin");
+        var fetchHead = Path.Combine(main, ".git", "worktrees", "repo-001-issue-7", "FETCH_HEAD");
+        Assert.True(File.Exists(fetchHead));
+        await WatchAsync(Repo);
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && found.GetProperty("folders").GetArrayLength() == 2), Repo)!.Value;
+
+        Assert.Equal(File.GetLastWriteTimeUtc(fetchHead), repo.GetProperty("lastFetchAt").GetDateTimeOffset().UtcDateTime);
+    }
+
+    /// <summary>git answering with an error for every folder is a read: the repo shows broken, and the source stays fresh.</summary>
+    [Fact]
+    public async Task A_git_error_on_every_folder_shows_the_repo_broken_not_the_source_stale()
+    {
+        _repos.Clone(Repo, "repo-001");
+        _git.Refuse = true;
+        await WatchAsync(Repo);
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var sources = await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is not null);
+
+        Assert.Equal("fresh", sources.GetProperty("localGit").GetProperty("status").GetString());
+        var repo = RepoIn(sources, Repo)!.Value;
+        Assert.Equal("broken", repo.GetProperty("status").GetString());
+        Assert.Contains("read", repo.GetProperty("problem").GetString());
+    }
+
+    /// <summary>A folder that is gone is git's error for that folder, not "git couldn't be started".</summary>
+    [Fact]
+    public async Task A_folder_that_is_gone_is_a_git_error_not_a_missing_git()
+    {
+        var gone = Path.Combine(TestRoot, "never-there");
+
+        await Assert.ThrowsAsync<GitCommandException>(() => new GitRunner().RunAsync(gone, ["status"], CancellationToken.None));
     }
 
     /// <summary>Wren runs only reading commands, never a fetch, and every file in the test repos is as it was.</summary>

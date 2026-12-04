@@ -152,8 +152,18 @@ public sealed class AwsPipelineReader(
                 var runs = new List<PipelineRunView>();
                 foreach (var (branch, pipeline) in repo.BoundPipelines())
                 {
-                    if (pipeline is not null && await readPipelineAsync(reader, pipeline.Name, branch, cancellationToken) is { } run)
-                        runs.Add(run);
+                    if (pipeline is null)
+                        continue;
+                    try
+                    {
+                        if (await readPipelineAsync(reader, pipeline.Name, branch, cancellationToken) is { } run)
+                            runs.Add(run);
+                    }
+                    catch (AwsReadException exception) when (exception.Kind == "notFound")
+                    {
+                        // Deleted or renamed in AWS: only it stops showing, until Settings' next check drops it.
+                        logger.LogInformation("AWS: pipeline {Pipeline} is no longer in account {AccountId}", pipeline.Name, account.Id);
+                    }
                 }
                 read[repo.FullName] = new AwsRepo(repo.FullName, account.Id, "ok", null, null, runs);
             }

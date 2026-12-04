@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { OpsView } from './OpsBoard';
 import type { Layout } from './layout';
-import type { ActionsData, Feed, LocalGitFolder, LocalGitRepo, OpsFeeds, PipelineData, PipelineRun } from './opsModel';
+import { feedFor, type ActionsData, type Feed, type LocalGitFolder, type LocalGitRepo, type OpsFeeds, type PipelineData, type PipelineRun } from './opsModel';
 import type { Board, SessionView } from './sessionBoard';
 
 // The path of work and the quiet repos (#33), from all three sources at once.
@@ -127,6 +127,30 @@ test('a Morning Word-shaped branch on production whose production workflow is ru
 
   expect(path('issue-9-psalms')).toEqual(['Claude: 1 session · working', 'Pushed: Pushed', 'Actions: No run', 'On main: Passed', 'On production: Running']);
   expect(stepState('issue-9-psalms', 'On production')).toBe('running');
+});
+
+test('a new branch with only uncommitted work hasn’t reached the deploy branch it was cut from', () => {
+  show(
+    board([[LH, [session('s1', 'issue-150-new')]]]),
+    feeds({
+      git: { [LH]: local(LH, ['main'], [folder('issue-150-new', { uncommitted: 3, mergedInto: ['main'] })]) },
+      github: { [LH]: { runs: [], passed: null, finished: [] } },
+      aws: { [LH]: { pipelines: [deployed('inventory-main', 'main')] } },
+    }),
+    { repo: LH },
+  );
+
+  expect(path('issue-150-new')).toEqual(['Claude: 1 session · working', 'Pushed: 3 uncommitted', 'Actions: No run', 'On main: Not reached']);
+});
+
+test('a repo a session spells in another case still gets its runs and pipelines', () => {
+  const actions: ActionsData = { runs: [], passed: { count: 1, branches: ['main'] }, finished: [] };
+  const pipelines: PipelineData = { pipelines: [deployed('inventory-main', 'main')] };
+  const all = feeds({ github: { [LH]: actions }, aws: { [LH]: pipelines } });
+
+  expect(feedFor(all.github, 'LaurensHope/Inventory', { runs: [], passed: null }).status).toBe('fresh');
+  expect((feedFor(all.github, 'LaurensHope/Inventory', { runs: [], passed: null }) as { data: ActionsData }).data).toBe(actions);
+  expect((feedFor(all.aws, 'LaurensHope/Inventory', { pipelines: [] }) as { data: PipelineData }).data).toBe(pipelines);
 });
 
 test('a never-deploys repo’s path ends at pushed, and unpushed work says so', () => {

@@ -167,6 +167,29 @@ public sealed class AwsPipelinesTests : SettingsTestKit
         Assert.DoesNotContain(later, call => call.Contains("repo-001-staging") || call.Contains("repo-001-production-copy"));
     }
 
+    /// <summary>A bound pipeline deleted from AWS stops showing; the repo's other pipeline and its account stay fine.</summary>
+    [Fact]
+    public async Task A_pipeline_deleted_from_AWS_stops_showing_and_breaks_nothing_else()
+    {
+        Aws.Executions["repo-001-staging"] = [Execution("st-2", "Succeeded", 30)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-2", "Succeeded")];
+        Aws.Executions["repo-001-production"] = [Execution("pr-4", "Succeeded", 120)];
+        Aws.States["repo-001-production"] = [new("Source", "pr-4", "Succeeded")];
+        var work = await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2);
+
+        Aws.GonePipelines["repo-001-staging"] = 0;
+
+        var sources = await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 1);
+        var repo = RepoIn(sources, Repo)!.Value;
+        Assert.Equal("repo-001-production", Pipelines(repo)[0].GetProperty("name").GetString());
+        Assert.Equal("ok", repo.GetProperty("status").GetString());
+        Assert.Equal("fresh", sources.GetProperty("aws").GetProperty("data").GetProperty("accounts").GetProperty(work).GetProperty("status").GetString());
+        var health = (await AccountsAsync()).Single(account => account.GetProperty("id").GetString() == work).GetProperty("health");
+        Assert.NotEqual("failing", health.GetProperty("state").GetString());
+    }
+
     /// <summary>A profile AWS turns away marks only its own account's repos broken, and its health in Settings.</summary>
     [Fact]
     public async Task A_denied_profile_breaks_only_its_own_accounts_repos()

@@ -46,7 +46,8 @@ public sealed record FakeJob(string Name, string Status, string? Conclusion, Fak
 /// <param name="UpdatedAt">When it last changed: when it finished, once completed.</param>
 /// <param name="Jobs">Its jobs.</param>
 /// <param name="HeadSha">The commit it ran on.</param>
-public sealed record FakeRun(long Id, long WorkflowId, string Path, string Branch, string Status, string? Conclusion, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, FakeJob[] Jobs, string HeadSha = "abc1234");
+/// <param name="Attempt">Which attempt this is: a re-run keeps the id and counts up.</param>
+public sealed record FakeRun(long Id, long WorkflowId, string Path, string Branch, string Status, string? Conclusion, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, FakeJob[] Jobs, string HeadSha = "abc1234", int Attempt = 1);
 
 /// <summary>
 /// A small GitHub REST API on a loopback port, for the calls Wren's token check makes. A token it doesn't know is
@@ -76,6 +77,9 @@ public sealed class FakeGitHub : IAsyncLifetime
 
     /// <summary>What it answers as each token's remaining requests this hour; 4,999 unless a test says otherwise.</summary>
     public ConcurrentDictionary<string, int> RateRemaining { get; } = new();
+
+    /// <summary>Tokens it answers with its secondary rate limit: a 403 that says so, with requests still left.</summary>
+    public ConcurrentDictionary<string, byte> SecondaryLimited { get; } = new();
 
     /// <summary>Every request: the token's last four, the path with its query, and the status answered.</summary>
     public ConcurrentQueue<(string Token, string Path, int Status)> Requests { get; } = new();
@@ -167,7 +171,9 @@ public sealed class FakeGitHub : IAsyncLifetime
         context.Response.Headers["x-ratelimit-limit"] = "5000";
         context.Response.Headers["x-ratelimit-remaining"] = (RateRemaining.TryGetValue(value, out var left) ? left : 4999).ToString(CultureInfo.InvariantCulture);
         context.Response.Headers["x-ratelimit-reset"] = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-        var result = known(token);
+        var result = SecondaryLimited.ContainsKey(value)
+            ? Results.Json(new { message = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." }, statusCode: 403)
+            : known(token);
         Requests.Enqueue((last4, path, result is IStatusCodeHttpResult { StatusCode: { } status } ? status : 200));
         return result;
     }
@@ -190,6 +196,7 @@ public sealed class FakeGitHub : IAsyncLifetime
             created_at = run.StartedAt,
             updated_at = run.UpdatedAt,
             run_started_at = run.StartedAt,
+            run_attempt = run.Attempt,
         }),
     };
 

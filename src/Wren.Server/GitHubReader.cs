@@ -84,10 +84,13 @@ public sealed class GitHubReader(
     /// <summary>How long a workflow's usual time is kept before it is read again.</summary>
     public static readonly TimeSpan UsualKeptFor = TimeSpan.FromHours(1);
 
+    /// <summary>How long an account waits after GitHub says it sent too many requests at once.</summary>
+    public static readonly TimeSpan SecondaryLimitWait = TimeSpan.FromMinutes(1);
+
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, PropertyNameCaseInsensitive = true };
 
     private readonly ConcurrentDictionary<string, (string? ETag, string Body)> _answers = new();
-    private readonly ConcurrentDictionary<long, (string? Job, ActionsStep? Step)> _failedSteps = new();
+    private readonly ConcurrentDictionary<(long Id, int Attempt), (string? Job, ActionsStep? Step)> _failedSteps = new();
     private readonly ConcurrentDictionary<string, (int? Seconds, DateTimeOffset At)> _usual = new();
     private readonly ConcurrentDictionary<string, SourceSlot<bool>> _accountSlots = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _waitUntil = new();
@@ -187,7 +190,7 @@ public sealed class GitHubReader(
                     _brokenSince.TryRemove(repo.FullName, out _);
                     _repos[repo.FullName] = read;
                 }
-                catch (GitHubStatusException exception) when (exception.Status is HttpStatusCode.Forbidden or HttpStatusCode.NotFound && !lowRate(client))
+                catch (GitHubStatusException exception) when (exception.Status is HttpStatusCode.Forbidden or HttpStatusCode.NotFound && !lowRate(client) && !rateLimited(exception))
                 {
                     // This repo only: the token no longer sees it, or may not read its Actions.
                     _repos[repo.FullName] = brokenRepo(repo, accountId, "Its Actions can’t be read with this token");
@@ -208,6 +211,9 @@ public sealed class GitHubReader(
             lock (slot)
                 slot.Failed(now);
             backOffIfLow(accountId, client, now);
+            // Too many requests at once (GitHub's secondary limit) says nothing about the count left: wait a minute.
+            if (exception is GitHubStatusException status && rateLimited(status) && !(_waitUntil.TryGetValue(accountId, out var waiting) && waiting > now))
+                _waitUntil[accountId] = now + SecondaryLimitWait;
             return AccountResult.Failed;
         }
 
@@ -219,6 +225,10 @@ public sealed class GitHubReader(
     }
 
     private bool lowRate(GitHubClient client) => client.RateRemaining is { } left && left <= 0;
+
+    // GitHub's secondary limit answers 403 or 429 with requests still left; only its message says it is a limit.
+    private static bool rateLimited(GitHubStatusException exception) =>
+        exception.Status == HttpStatusCode.TooManyRequests || exception.GitHubMessage?.Contains("rate limit", StringComparison.OrdinalIgnoreCase) == true;
 
     // Below a tenth of its limit, the account waits until its count starts over (at most an hour).
     private void backOffIfLow(string accountId, GitHubClient client, DateTimeOffset now)
@@ -308,11 +318,11 @@ public sealed class GitHubReader(
             .ToList();
         foreach (var run in finished.Where(run => run.Conclusion != "success"))
         {
-            if (!_failedSteps.TryGetValue(run.Id, out var failedAt))
+            if (!_failedSteps.TryGetValue((run.Id, run.RunAttempt), out var failedAt))
             {
-                // A failed run doesn't change: its jobs are read once.
+                // A failed attempt doesn't change: its jobs are read once. A re-run keeps the run's id, so the attempt is part of the key.
                 failedAt = failedStep(await getAsync<JobsAnswer>(client, accountId, $"repos/{repo.FullName}/actions/runs/{run.Id}/jobs", cancellationToken));
-                _failedSteps[run.Id] = failedAt;
+                _failedSteps[(run.Id, run.RunAttempt)] = failedAt;
             }
             var started = run.RunStartedAt ?? run.CreatedAt;
             shown.Add(new ActionsRun(run.Id, workflowOf(run), run.HeadBranch!, "failed", failedAt.Job, failedAt.Step, started, null, (int)Math.Max(0, (run.UpdatedAt - started).TotalSeconds), null));
@@ -391,7 +401,7 @@ public sealed class GitHubReader(
 
     private sealed record RunAnswer(
         long Id, string? Name, string? Path, long WorkflowId, string? HeadBranch, string? HeadSha, string? Status, string? Conclusion,
-        DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? RunStartedAt);
+        DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? RunStartedAt, int RunAttempt = 1);
 
     private sealed record JobsAnswer(List<JobAnswer>? Jobs);
 

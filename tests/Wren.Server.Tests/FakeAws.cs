@@ -58,6 +58,9 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
     /// <summary>Each pipeline's stages as GetPipelineState gives them, by pipeline name.</summary>
     public ConcurrentDictionary<string, FakeStageState[]> States { get; } = new();
 
+    /// <summary>Pipelines deleted from AWS since Wren saved them, by name: reading one answers not found.</summary>
+    public ConcurrentDictionary<string, byte> GonePipelines { get; } = new();
+
     /// <summary>Each CodeBuild build's CloudWatch log, oldest line first, by build id.</summary>
     public ConcurrentDictionary<string, string[]> BuildLogs { get; } = new();
 
@@ -98,6 +101,8 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
         public Task<IReadOnlyList<AwsExecution>> ListPipelineExecutionsAsync(string pipeline, int max, CancellationToken cancellationToken)
         {
             answer("codepipeline:ListPipelineExecutions", pipeline);
+            if (aws.GonePipelines.ContainsKey(pipeline))
+                throw new AwsReadException("notFound", "codepipeline:ListPipelineExecutions");
             var found = aws.Executions.TryGetValue(pipeline, out var executions) ? executions : [];
             return Task.FromResult<IReadOnlyList<AwsExecution>>([.. found.Take(max).Select(execution =>
                 new AwsExecution(execution.Id, execution.Status, execution.StartedAt, execution.UpdatedAt, execution.Commit, execution.Title))]);
