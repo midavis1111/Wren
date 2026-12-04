@@ -6,7 +6,12 @@ namespace Wren.Server;
 /// <param name="DataFolder">The folder for the saved board; <c>%LOCALAPPDATA%\Wren</c> by default.</param>
 /// <param name="SweepInterval">How often sessions are aged and their processes checked; 30 seconds by default.</param>
 /// <param name="CheckProcesses">False turns the process check off (the browser tests' server posts made-up sessions).</param>
-public sealed record OpsOptions(string DataFolder, TimeSpan SweepInterval, bool CheckProcesses)
+/// <param name="LocalGitInterval">How often the watched repos' folders are read; 10 seconds by default.</param>
+/// <param name="SourceCheckInterval">How often every source is looked at for going stale; 5 seconds by default.</param>
+/// <param name="GitHubInterval">How often GitHub Actions are read; 15 seconds by default.</param>
+/// <param name="AwsInterval">How often AWS pipelines are read; 15 seconds by default.</param>
+public sealed record OpsOptions(
+    string DataFolder, TimeSpan SweepInterval, bool CheckProcesses, TimeSpan LocalGitInterval, TimeSpan SourceCheckInterval, TimeSpan GitHubInterval, TimeSpan AwsInterval)
 {
     /// <summary>Reads <c>Wren:Ops</c>, filling in defaults.</summary>
     public static OpsOptions From(IConfiguration configuration)
@@ -18,7 +23,11 @@ public sealed record OpsOptions(string DataFolder, TimeSpan SweepInterval, bool 
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wren")
                 : folder,
             section.GetValue("SweepInterval", TimeSpan.FromSeconds(30)),
-            section.GetValue("CheckProcesses", true));
+            section.GetValue("CheckProcesses", true),
+            section.GetValue("LocalGitInterval", TimeSpan.FromSeconds(10)),
+            section.GetValue("SourceCheckInterval", TimeSpan.FromSeconds(5)),
+            section.GetValue("GitHubInterval", TimeSpan.FromSeconds(15)),
+            section.GetValue("AwsInterval", TimeSpan.FromSeconds(15)));
     }
 }
 

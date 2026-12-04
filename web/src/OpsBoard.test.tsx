@@ -60,22 +60,22 @@ test('before the first board arrives, it says it is connecting, never that nothi
 });
 
 for (const layout of ['normal', 'strip'] as const) {
-  test(`${layout}: an empty board says no sessions are running, with a zero count and no empty Quiet line`, () => {
+  test(`${layout}: an empty board says no sessions are running, with a zero count and no empty quiet line`, () => {
     show(board([]), { layout });
 
     expect(screen.getByText('No Claude sessions are running')).toBeTruthy();
     expect(screen.getByText('Start a session in any repo and it shows here within a second.')).toBeTruthy();
     expect(screen.getByText('waiting on you').previousElementSibling?.textContent).toBe('0');
-    expect(screen.queryByText('Quiet')).toBeNull();
+    expect(screen.queryByText(/quiet repos?$/)).toBeNull();
     expect(screen.queryByText(/repos? active/)).toBeNull();
   });
 }
 
-test('with only ended sessions, it says none are running and still lists the Quiet repos', () => {
+test('with only ended sessions, it says none are running and still lists the quiet repos', () => {
   show(board([{ repo: 'a/done', sessions: [session({ id: 'e', state: 'ended' })] }]), { layout: 'strip' });
 
   expect(screen.getByText('No Claude sessions are running')).toBeTruthy();
-  expect(screen.getByText('Quiet').parentElement?.textContent).toContain('a/done · no live sessions');
+  expect(screen.getByText('1 quiet repo').parentElement?.textContent).toContain('a/done · no live sessions');
 });
 
 for (const layout of ['normal', 'strip'] as const) {
@@ -96,7 +96,7 @@ for (const layout of ['normal', 'strip'] as const) {
     expect(repoNames()).toEqual(['d/needs', 'c/failed', 'b/turn', 'a/working']);
   });
 
-  test(`${layout}: repos with nothing live collapse to one Quiet line`, () => {
+  test(`${layout}: repos with nothing live collapse to one quiet line`, () => {
     show(
       board([
         { repo: 'a/live', sessions: [session({ id: 'l' })] },
@@ -106,7 +106,7 @@ for (const layout of ['normal', 'strip'] as const) {
     );
 
     expect(repoNames()).toEqual(['a/live']);
-    expect(screen.getByText('Quiet').parentElement?.textContent).toContain('b/done · no live sessions');
+    expect(screen.getByText('1 quiet repo').parentElement?.textContent).toContain('b/done · no live sessions');
   });
 }
 
@@ -231,11 +231,11 @@ test('sources not built yet say "Not connected yet" in their sections and pills,
   expect(pills).toEqual(['Sessions · live', 'Local git · not connected yet', 'GitHub · not connected yet', 'AWS · not connected yet']);
 });
 
-test('a connected source says how fresh it is, and marks itself stale when its read is old', () => {
+test('a connected source says how fresh it is, and shows stale when the server says it is', () => {
   const feeds: OpsFeeds = {
     localGit: { status: 'notConnected' },
-    github: { status: 'connected', readAt: minutesAgo(9), data: {} },
-    aws: { status: 'connected', readAt: minutesAgo(1), data: {} },
+    github: { status: 'stale', since: minutesAgo(8), readAt: minutesAgo(9), problem: null, data: {} },
+    aws: { status: 'fresh', since: minutesAgo(30), readAt: minutesAgo(1), problem: null, data: {} },
   };
   show(board([{ repo: 'a/b', sessions: [session({ id: 's' })] }]), { feeds });
 
@@ -253,7 +253,9 @@ test('GitHub Actions show failed, running and queued runs: step, time since star
     localGit: { status: 'notConnected' },
     aws: { status: 'notConnected' },
     github: {
-      status: 'connected',
+      status: 'fresh',
+      since: minutesAgo(30),
+      problem: null,
       readAt: minutesAgo(1),
       data: {
         'a/b': {
@@ -262,7 +264,7 @@ test('GitHub Actions show failed, running and queued runs: step, time since star
             { workflow: 'e2e.yml', branch: 'issue-58-y', status: 'running', step: { name: 'Playwright tests', number: 3, total: 4 }, startedAt: minutesAgo(18), usualSeconds: 360, ranSeconds: null, failure: null },
             { workflow: 'ci.yml', branch: 'issue-427-z', status: 'queued', step: null, startedAt: minutesAgo(1), usualSeconds: null, ranSeconds: null, failure: null },
           ],
-          passed: { count: 2, branch: 'main' },
+          passed: { count: 2, branches: ['main'] },
         },
       },
     },
@@ -285,23 +287,28 @@ test('a pipeline shows five stages, each with its state and time, and an approva
     localGit: { status: 'notConnected' },
     github: { status: 'notConnected' },
     aws: {
-      status: 'connected',
+      status: 'fresh',
+      since: minutesAgo(30),
+      problem: null,
       readAt: minutesAgo(1),
       data: {
-        'a/b': [
-          {
-            name: 'inventory-deploy-production',
-            title: 'Bin transfer cleanup',
-            commit: 'a41c9e2',
-            startedAt: minutesAgo(52),
-            stages: [
-              { name: 'Source', state: 'done', seconds: null },
-              { name: 'Build', state: 'done', seconds: 180 },
-              { name: 'Staging', state: 'done', seconds: 240 },
-              { name: 'Approval', state: 'waiting', seconds: 38 * 60 },
-            ],
-          },
-        ],
+        'a/b': {
+          pipelines: [
+            {
+              name: 'inventory-deploy-production',
+              title: 'Bin transfer cleanup',
+              commit: 'a41c9e2',
+              startedAt: minutesAgo(52),
+              stages: [
+                { name: 'Source', state: 'done', seconds: null },
+                { name: 'Build', state: 'done', seconds: 180 },
+                { name: 'Staging', state: 'done', seconds: 240 },
+                { name: 'Approval', state: 'waiting', seconds: 38 * 60 },
+                { name: 'Production', state: 'notReached', seconds: null },
+              ],
+            },
+          ],
+        },
       },
     },
   };

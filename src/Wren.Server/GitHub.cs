@@ -149,13 +149,52 @@ public sealed class GitHubClient(HttpClient http, string token)
             : null;
     }
 
+    /// <summary>How many requests the token has left this hour, from the last answer; null until one said.</summary>
+    public int? RateRemaining { get; private set; }
+
+    /// <summary>The token's hourly limit, from the last answer; null until one said.</summary>
+    public int? RateLimit { get; private set; }
+
+    /// <summary>When the token's hourly count starts again, from the last answer; null until one said.</summary>
+    public DateTimeOffset? RateResetAt { get; private set; }
+
+    /// <summary>
+    /// A GET that sends <paramref name="etag"/> as If-None-Match: GitHub answers 304 when nothing changed, which
+    /// doesn't count against the token's limit. Answers the body (null for a 304) and the new ETag.
+    /// </summary>
+    public async Task<ConditionalAnswer> GetIfChangedAsync(string path, string? etag, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(path, UriKind.Relative));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (etag is not null)
+            request.Headers.TryAddWithoutValidation("If-None-Match", etag);
+        using var response = await http.SendAsync(request, cancellationToken);
+        readHeaders(response);
+        if (response.StatusCode == HttpStatusCode.NotModified)
+            return new ConditionalAnswer(true, etag, null);
+        if (!response.IsSuccessStatusCode)
+            throw new GitHubStatusException(response.StatusCode, await readMessageAsync(response, cancellationToken));
+        return new ConditionalAnswer(false, response.Headers.ETag?.ToString(), await response.Content.ReadAsStringAsync(cancellationToken));
+    }
+
+    private void readHeaders(HttpResponseMessage response)
+    {
+        if (response.Headers.TryGetValues(ExpiryHeader, out var expiry))
+            ExpiresAt = ParseExpiry(expiry.FirstOrDefault());
+        if (response.Headers.TryGetValues("x-ratelimit-remaining", out var remaining) && int.TryParse(remaining.FirstOrDefault(), out var left))
+            RateRemaining = left;
+        if (response.Headers.TryGetValues("x-ratelimit-limit", out var limit) && int.TryParse(limit.FirstOrDefault(), out var hourly))
+            RateLimit = hourly;
+        if (response.Headers.TryGetValues("x-ratelimit-reset", out var reset) && long.TryParse(reset.FirstOrDefault(), out var seconds))
+            RateResetAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+    }
+
     private async Task<HttpResponseMessage> sendAsync(Uri address, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, address);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         var response = await http.SendAsync(request, cancellationToken);
-        if (response.Headers.TryGetValues(ExpiryHeader, out var expiry))
-            ExpiresAt = ParseExpiry(expiry.FirstOrDefault());
+        readHeaders(response);
         if (response.IsSuccessStatusCode)
             return response;
 
@@ -208,6 +247,12 @@ public sealed class GitHubClient(HttpClient http, string token)
 
     private sealed record WorkflowsAnswer(List<WorkflowAnswer>? Workflows);
 }
+
+/// <summary>What a conditional GET answered.</summary>
+/// <param name="NotModified">GitHub answered 304: nothing changed since the ETag sent.</param>
+/// <param name="ETag">The ETag to send next time.</param>
+/// <param name="Body">The answer's JSON; null for a 304.</param>
+public sealed record ConditionalAnswer(bool NotModified, string? ETag, string? Body);
 
 /// <summary>A GitHub Actions workflow in a repo.</summary>
 /// <param name="Path">Its file, ".github/workflows/ci.yml".</param>

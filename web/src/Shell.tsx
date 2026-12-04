@@ -27,7 +27,7 @@ export function Shell({ registry, page }: ShellProps) {
   const layout = useLayout();
   const status = useServerStatus();
   // One board stream per window, in every area: the Waiting count and failure pop-ups show everywhere.
-  const { board, streamDown } = useBoard();
+  const { board, sources, streamDown } = useBoard();
   const nav = useMemo(() => buildNavigation(registry), [registry]);
   const area = nav.find((candidate) => candidate.id === page.areaId);
   const tool = area?.tools.find((candidate) => candidate.id === page.toolId);
@@ -42,7 +42,7 @@ export function Shell({ registry, page }: ShellProps) {
     ) : area && tool ? (
       toolPages[`${area.id}/${tool.id}`]?.()
     ) : area?.id === 'ops' ? (
-      <OpsBoard board={board} streamDown={streamDown} />
+      <OpsBoard board={board} sources={sources} streamDown={streamDown} />
     ) : null;
 
   // The Settings button goes to Settings' page, and isn't shown while it has no built tool.

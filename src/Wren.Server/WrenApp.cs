@@ -65,6 +65,14 @@ public static class WrenApp
         builder.Services.AddSingleton<RepoChecks>();
         builder.Services.AddHostedService(services => services.GetRequiredService<RepoChecks>());
 
+        // Ops's polled sources (#29): each reads on its own timer and reports to one hub the board stream carries.
+        builder.Services.AddSingleton<OpsSources>();
+        builder.Services.AddHostedService<SourceSweeper>();
+        builder.Services.TryAddSingleton<IGitRunner, GitRunner>();
+        builder.Services.AddHostedService<LocalGitReader>();
+        builder.Services.AddHostedService<GitHubReader>();
+        builder.Services.AddHostedService<AwsPipelineReader>();
+
         // Explicit listen options override ASPNETCORE_URLS, so nothing can widen the binding.
         builder.WebHost.ConfigureKestrel(options =>
         {

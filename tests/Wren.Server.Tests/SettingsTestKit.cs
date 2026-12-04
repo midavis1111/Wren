@@ -113,10 +113,16 @@ public abstract class SettingsTestKit : IAsyncLifetime
                 builder.Configuration["Wren:Aws:CredentialsFile"] = AwsCredentialsFile;
                 if (UseFakeAws)
                     builder.Services.AddSingleton<IAwsCredentials>(Aws);
+                ConfigureHost(builder);
             },
         };
         await server.InitializeAsync();
         return server;
+    }
+
+    /// <summary>A test kit's own changes to the host, after the kit's: a clock, faster reads.</summary>
+    protected virtual void ConfigureHost(Microsoft.AspNetCore.Builder.WebApplicationBuilder builder)
+    {
     }
 
     /// <summary>The accounts file as saved.</summary>

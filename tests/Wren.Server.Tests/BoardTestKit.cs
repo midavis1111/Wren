@@ -63,9 +63,29 @@ internal sealed class BoardStream : IAsyncDisposable
     }
 
     /// <summary>The next board the server sends, failing the test if none comes within a few seconds.</summary>
-    public async Task<JsonElement> NextBoardAsync()
+    public Task<JsonElement> NextBoardAsync() => NextEventAsync("board", Wait);
+
+    /// <summary>
+    /// Reads sources events until one matches, failing the test if none does within <paramref name="within"/>
+    /// (ten seconds by default).
+    /// </summary>
+    public async Task<JsonElement> SourcesWhereAsync(Func<JsonElement, bool> matches, TimeSpan? within = null)
     {
-        using var timeout = new CancellationTokenSource(Wait);
+        var wait = within ?? TimeSpan.FromSeconds(10);
+        var deadline = DateTime.UtcNow + wait;
+        while (DateTime.UtcNow < deadline)
+        {
+            var sources = await NextEventAsync("sources", wait);
+            if (matches(sources))
+                return sources;
+        }
+        throw new TimeoutException("No sources event matched.");
+    }
+
+    /// <summary>The next event of this name the server sends; others are skipped.</summary>
+    public async Task<JsonElement> NextEventAsync(string name, TimeSpan wait)
+    {
+        using var timeout = new CancellationTokenSource(wait);
         string? eventName = null;
         var data = new List<string>();
         while (true)
@@ -73,7 +93,7 @@ internal sealed class BoardStream : IAsyncDisposable
             var line = await _reader.ReadLineAsync(timeout.Token) ?? throw new InvalidOperationException("The board stream ended.");
             if (line.Length == 0)
             {
-                if (eventName == "board" && data.Count > 0)
+                if (eventName == name && data.Count > 0)
                     return JsonSerializer.Deserialize<JsonElement>(string.Join('\n', data));
                 eventName = null;
                 data.Clear();

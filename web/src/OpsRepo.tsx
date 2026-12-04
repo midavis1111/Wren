@@ -1,10 +1,13 @@
-import { AreaIcon, BackIcon, CheckIcon, RunningIcon } from './icons';
+import type { ReactNode } from 'react';
+import { AreaIcon, BackIcon, CheckIcon, CrossIcon, RunningIcon } from './icons';
 import { taskProgress, type Board, type TaskStep } from './sessionBoard';
 import type { Layout } from './layout';
 import type { OpsPointer } from './settingsModel';
 import {
   SHOWN_LABELS,
   feedFor,
+  NO_PIPELINES,
+  localGitFor,
   planOps,
   repoHref,
   sessionTitle,
@@ -16,6 +19,7 @@ import {
 import {
   ActionsSection,
   NeedLine,
+  OnThisPcSection,
   PipelineSection,
   RequestBlock,
   SectionHead,
@@ -26,6 +30,7 @@ import {
   StateBadge,
   WorkLinks,
 } from './OpsParts';
+import { branchesInPlay, pathOfWork } from './opsPath';
 
 interface RepoPageProps {
   board: Board;
@@ -101,8 +106,10 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
 
   const cantRead = pointer?.repos.get(repo);
   const actions = <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} cantRead={cantRead?.github} />;
-  const pipeline = <PipelineSection feed={feedFor(feeds.aws, repo, [])} now={now} cantRead={cantRead?.aws} />;
-  const inFlight = <WorkInFlight groups={groups} repo={repo} compact={layout === 'strip'} />;
+  const pipeline = <PipelineSection feed={feedFor(feeds.aws, repo, NO_PIPELINES)} now={now} cantRead={cantRead?.aws} />;
+  const inFlight = <WorkInFlight groups={groups} repo={repo} compact={layout === 'strip'} feeds={feeds} now={now} />;
+  const sessionBranches = new Set(sessions.filter((item) => item.shown !== 'ended').map((item) => item.session.branch));
+  const onThisPc = <OnThisPcSection feed={localGitFor(feeds, repo)} now={now} sessionBranches={sessionBranches} />;
 
   if (layout === 'strip') {
     const others = [...plan.active.map((candidate) => candidate.repo), ...plan.quiet].filter((name) => name !== repo);
@@ -132,7 +139,8 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
           </div>
           <div className="ops-repo-col">
             {inFlight}
-            <NotConnectedSection label="Deployed and local" />
+            {onThisPc}
+            <NotConnectedSection label="What’s deployed" />
           </div>
         </div>
       </div>
@@ -163,7 +171,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
           {pipeline}
           {inFlight}
           <NotConnectedSection label="What’s deployed" />
-          <NotConnectedSection label="On this PC" />
+          {onThisPc}
         </div>
       </div>
     </div>
@@ -206,50 +214,84 @@ function TaskList({ tasks }: { tasks: TaskStep[] }) {
   );
 }
 
-const PATH = ['Pushed', 'Actions', 'On main', 'Deploy', 'Live'];
-
 /**
- * Each piece of work's path from Claude to live. The Claude step is the sessions on that branch; the rest need
- * local git, GitHub and AWS, which aren't connected yet.
+ * Each piece of work's path from Claude to live: the sessions on its branch, then pushed, its CI run and one step per
+ * deploy branch, from Local git, GitHub and AWS. Branches with unpushed work or a recent run show too, without a session.
  */
-function WorkInFlight({ groups, repo, compact }: { groups: BranchGroup[]; repo: string; compact: boolean }) {
+function WorkInFlight({ groups, repo, compact, feeds, now }: { groups: BranchGroup[]; repo: string; compact: boolean; feeds: OpsFeeds; now: Date }) {
   const live = groups.filter((group) => group.sessions.some((item) => item.shown !== 'ended'));
+  const others = branchesInPlay(feeds, repo, now, new Set(live.map((group) => group.branch)));
   return (
     <section className="ops-section" aria-label="Work in flight">
       <SectionHead label="Work in flight">
         <span className="ops-fresh">from Claude to live</span>
       </SectionHead>
-      {live.length === 0 && <p className="ops-none">No work in flight</p>}
+      {live.length === 0 && others.length === 0 && <p className="ops-none">No work in flight</p>}
       {live.map((group) => {
         const lead = group.sessions[0];
         const progress = taskProgress(lead.session.tasks);
         const count = group.sessions.length;
         const leadWords = lead.shown === 'working' ? (progress ? `${progress.done} of ${progress.total} steps` : 'working') : `1 ${SHOWN_LABELS[lead.shown].toLowerCase()}`;
         return (
-          <div key={group.branch} className="ops-flight">
-            {!compact && <WorkLinks repo={repo} work={{ branch: group.branch, issue: group.issue, airtable: null }} />}
-            <div className="ops-path" data-compact={compact || undefined}>
-              <div className="ops-path-step">
-                <span className="ops-path-name">Claude</span>
-                <div className="ops-stage-box" data-state={lead.shown === 'needsYou' ? 'waiting' : lead.shown === 'failed' ? 'failed' : 'running'}>
-                  <span>
-                    {count} {count === 1 ? 'session' : 'sessions'} · {leadWords}
-                  </span>
-                </div>
-              </div>
-              {PATH.map((step) => (
-                <div key={step} className="ops-path-step">
-                  <span className="ops-path-name">{step}</span>
-                  <div className="ops-stage-box" data-state="notConnected">
-                    <span>Not connected yet</span>
-                  </div>
-                </div>
-              ))}
+          <FlightRow key={group.branch} repo={repo} branch={group.branch} issue={group.issue} compact={compact} feeds={feeds}>
+            <div className="ops-stage-box" data-state={lead.shown === 'needsYou' ? 'waiting' : lead.shown === 'failed' ? 'failed' : 'running'}>
+              <span>
+                {count} {count === 1 ? 'session' : 'sessions'} · {leadWords}
+              </span>
             </div>
-          </div>
+          </FlightRow>
         );
       })}
+      {others.map((branch) => (
+        <FlightRow key={branch} repo={repo} branch={branch} issue={null} compact={compact} feeds={feeds}>
+          <div className="ops-stage-box" data-state="notStarted">
+            <span>No session</span>
+          </div>
+        </FlightRow>
+      ))}
     </section>
+  );
+}
+
+/** One branch's path: the Claude step given, then the steps every source adds. */
+function FlightRow({
+  repo,
+  branch,
+  issue,
+  compact,
+  feeds,
+  children,
+}: {
+  repo: string;
+  branch: string;
+  issue: number | null;
+  compact: boolean;
+  feeds: OpsFeeds;
+  children: ReactNode;
+}) {
+  return (
+    <div className="ops-flight" aria-label={`Path of ${branch}`} role="group">
+      {!compact && <WorkLinks repo={repo} work={{ branch, issue, airtable: null }} />}
+      <div className="ops-path" data-compact={compact || undefined}>
+        <div className="ops-path-step">
+          <span className="ops-path-name">Claude</span>
+          {children}
+        </div>
+        {pathOfWork(feeds, repo, branch).map((step) => (
+          <div key={step.name} className="ops-path-step" data-step={step.name}>
+            <span className="ops-path-name">{step.name}</span>
+            <div className="ops-stage-box" data-state={step.state}>
+              {step.state === 'done' && <CheckIcon size={13} />}
+              {step.state === 'running' && <RunningIcon size={13} />}
+              {step.state === 'failed' && <CrossIcon size={13} />}
+              {step.state === 'waiting' && <span className="ops-dot" />}
+              {(step.state === 'notStarted' || step.state === 'notReached') && <span className="ops-hollow" />}
+              <span>{step.words}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 

@@ -2,7 +2,6 @@ import { useState, type ReactNode } from 'react';
 import { CheckIcon, ChevronIcon, CrossIcon, ExternalIcon, InfoIcon, RunningIcon, StaleIcon } from './icons';
 import {
   SHOWN_LABELS,
-  STAGES,
   isStale,
   issueUrl,
   sessionTitle,
@@ -10,7 +9,10 @@ import {
   type ActionsData,
   type ActionsRun,
   type Feed,
+  type LocalGitFolder,
+  type LocalGitRepo,
   type OpsFeeds,
+  type PipelineData,
   type PipelineRun,
   type PipelineStage,
   type RepoActivity,
@@ -168,13 +170,121 @@ export function SessionsFreshness({ source, lostSince }: { source: SourceView; l
   );
 }
 
+/** How fresh a polled source is: "read 2 min ago", drawn stale when the server says it is, or broken. */
 export function FeedFreshness({ feed, now, prefix = 'read' }: { feed: Feed<unknown>; now: Date; prefix?: string }) {
   if (feed.status === 'notConnected') return <span className="ops-fresh" data-fresh="none">Not connected yet</span>;
-  const stale = isStale(feed, now);
+  if (feed.status === 'broken') {
+    return (
+      <span className="ops-fresh" data-fresh="stale" title={feed.problem ?? undefined}>
+        broken since {formatClock(new Date(feed.since))}
+      </span>
+    );
+  }
+  const stale = isStale(feed);
+  if (!feed.readAt) return <span className="ops-fresh" data-fresh={stale ? 'stale' : undefined}>not read yet</span>;
   return (
     <span className="ops-fresh" data-fresh={stale ? 'stale' : undefined} title={`Read at ${formatClock(new Date(feed.readAt))}`}>
       {prefix} {ageSince(feed.readAt, now)} ago
     </span>
+  );
+}
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** "2 uncommitted · 1 unpushed · 3 ahead, 1 behind staging", or "Clean, even with main". */
+function folderWork(folder: LocalGitFolder, against: string): string {
+  const parts: string[] = [];
+  if (folder.uncommitted > 0) parts.push(`${folder.uncommitted} uncommitted`);
+  if (folder.unpushed > 0) parts.push(`${folder.unpushed} unpushed`);
+  const ahead = folder.ahead ?? 0;
+  const behind = folder.behind ?? 0;
+  const versus =
+    folder.ahead === null ? `${against} never fetched` : ahead === 0 && behind === 0 ? `even with ${against}` : `${ahead} ahead, ${behind} behind ${against}`;
+  return parts.length === 0 ? `Clean, ${versus}` : [...parts, versus].join(' · ');
+}
+
+/** One folder on this PC: its branch, whether a session is in it, and what's left in it. */
+function FolderRow({ folder, against, session }: { folder: LocalGitFolder; against: string; session: boolean }) {
+  const work = folder.uncommitted > 0 || folder.unpushed > 0;
+  const status = folder.missing ? 'failed' : work ? 'work' : 'passed';
+  return (
+    <li className="ops-run ops-folder" data-status={status}>
+      <span className="ops-run-icon">{folder.missing ? <CrossIcon size={15} /> : work ? <span className="ops-dot" /> : <CheckIcon size={14} />}</span>
+      <div className="ops-run-text">
+        <span className="ops-run-title">
+          <span className="ops-branch">{folder.missing ? 'Folder missing' : folder.branch || 'detached'}</span>
+          {!folder.isMain && !folder.missing && <span className="ops-folder-kind"> worktree</span>}
+          {session && <span className="ops-folder-session">session here</span>}
+        </span>
+        {!folder.missing && <span className="ops-folder-work">{folderWork(folder, against)}</span>}
+        <span className="ops-run-meta" title={folder.path}>
+          {folder.path}
+        </span>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * What's on this PC for a repo, from Local git: each folder and worktree with its uncommitted files, unpushed
+ * commits and ahead/behind its first deploy branch as of Mike's last fetch (Wren never fetches), which worktrees
+ * have a session, and how many merged branches could be cleaned up. Drawn after the round 2 run lists; flagged
+ * for the walk.
+ */
+export function OnThisPcSection({ feed, now, sessionBranches, label = 'On this PC' }: { feed: Feed<LocalGitRepo> | null; now: Date; sessionBranches: Set<string>; label?: string }) {
+  const head = (children?: ReactNode) => <SectionHead label={label}>{children}</SectionHead>;
+  if (feed === null) {
+    return (
+      <section className="ops-section" aria-label={label}>
+        {head()}
+        <p className="ops-none">Not a watched repo: Wren reads folders only for repos picked in Settings.</p>
+      </section>
+    );
+  }
+  if (feed.status === 'notConnected') {
+    return (
+      <section className="ops-section" aria-label={label}>
+        {head()}
+        <NotConnected />
+      </section>
+    );
+  }
+  const repo = feed.data;
+  return (
+    <section className="ops-section" aria-label={label}>
+      {head(
+        repo.status === 'broken' ? (
+          <span className="ops-cant-read" title={repo.problem ?? undefined}>
+            <CrossIcon size={12} />
+            Can’t read · {repo.folders.some((folder) => folder.missing && !folder.branch) ? 'folder missing' : 'git failed'}
+          </span>
+        ) : (
+          <FeedFreshness feed={feed} now={now} />
+        ),
+      )}
+      {repo.status === 'notOnPc' ? (
+        <p className="ops-none">Not on this PC. Its CI and deploys still show; git state needs a folder Wren can find.</p>
+      ) : (
+        <>
+          {repo.status === 'broken' && repo.problem && <p className="ops-cant-read-detail">{repo.problem}</p>}
+          <ul className="ops-runs">
+            {repo.folders.map((folder) => (
+              <FolderRow key={folder.path} folder={folder} against={repo.against} session={!folder.missing && sessionBranches.has(folder.branch)} />
+            ))}
+          </ul>
+          <p className="ops-run-meta ops-folder-foot">
+            {repo.lastFetchAt ? (
+              <>
+                Ahead and behind as of your last fetch, <Age since={repo.lastFetchAt} now={now} suffix=" ago" className="ops-folder-fetch" />
+              </>
+            ) : (
+              'Never fetched: ahead and behind are unknown'
+            )}
+            {repo.mergedBranches !== null && repo.mergedBranches > 0 && ` · ${plural(repo.mergedBranches, 'merged branch', 'merged branches')} could be cleaned up`}
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -183,7 +293,8 @@ function NotConnected() {
   return <p className="ops-not-connected">Not connected yet</p>;
 }
 
-const steps = (run: ActionsRun) => (run.step ? `${run.step.name}, step ${run.step.number} of ${run.step.total}` : run.workflow);
+const steps = (run: ActionsRun) =>
+  run.step ? `${run.job ? `${run.job} · ` : ''}${run.step.name}, step ${run.step.number} of ${run.step.total}` : run.job ?? run.workflow;
 const seconds = (value: number) => {
   const minutes = Math.floor(value / 60);
   const rest = value % 60;
@@ -212,7 +323,7 @@ function ActionsRunRow({ run, now }: { run: ActionsRun; now: Date }) {
             ? `${started} ago${run.ranSeconds !== null ? ` · ran ${seconds(run.ranSeconds)}` : ''}`
             : run.status === 'queued'
               ? `queued ${started} ago`
-              : `started ${started} ago${run.usualSeconds ? ` · usually ${seconds(run.usualSeconds)}` : ''}`}
+              : `started ${started} ago${slow > 1 && run.usualSeconds ? ` · usually ${seconds(run.usualSeconds)}` : ''}`}
         </span>
         {slow > 1 && <span className="ops-run-slow">{slow}× slower than usual</span>}
       </div>
@@ -232,6 +343,11 @@ function CantReadHead({ cantRead }: { cantRead: OpsCantRead }) {
 }
 
 export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData>; now: Date; cantRead?: OpsCantRead }) {
+  // The account reads, but this repo doesn't (no access, or its account is broken): say so, never stale runs.
+  const repoBroken = !cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken';
+  if (repoBroken) {
+    cantRead = { status: 'Can’t read', detail: `${feed.data.problem ?? 'GitHub turned Wren away'}. Check the account in Settings.` };
+  }
   if (cantRead) {
     return (
       <section className="ops-section" aria-label="GitHub Actions">
@@ -246,7 +362,7 @@ export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData
     <section className="ops-section" aria-label="GitHub Actions">
       <SectionHead label="GitHub Actions">
         {/* Not connected says so once, in the section's body. */}
-        {feed.status === 'connected' && <FeedFreshness feed={feed} now={now} />}
+        {feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} />}
       </SectionHead>
       {feed.status === 'notConnected' ? (
         <NotConnected />
@@ -264,7 +380,7 @@ export function ActionsSection({ feed, now, cantRead }: { feed: Feed<ActionsData
                 <span className="ops-run-title">
                   {feed.data.passed.count} {feed.data.passed.count === 1 ? 'run' : 'runs'} passed
                 </span>
-                <span className="ops-run-meta">{feed.data.passed.branch}</span>
+                <span className="ops-run-meta">{feed.data.passed.branches.join(', ')}</span>
               </div>
             </li>
           )}
@@ -302,25 +418,59 @@ function StageCell({ stage }: { stage: PipelineStage }) {
   );
 }
 
-/** One pipeline run: its name, change and commit, then its five stages. */
+/** Where a run stands in a few words: "Stage 2 of 3", "Waiting on approval", "Failed at Build", "Deployed 4 min ago". */
+function runStatus(run: PipelineRun, now: Date): string | null {
+  const total = run.stages.length;
+  switch (run.status) {
+    case 'running':
+      return run.stageNumber ? `Stage ${run.stageNumber} of ${total}` : 'Running';
+    case 'waiting':
+      return 'Waiting on approval';
+    case 'failed':
+      return run.failedStage ? `Failed at ${run.failedStage}` : 'Failed';
+    case 'succeeded':
+      return run.finishedAt ? `Deployed ${ageSince(run.finishedAt, now)} ago` : 'Deployed';
+    case 'stopped':
+      return 'Stopped';
+    case 'superseded':
+      return 'Superseded by a newer run';
+    default:
+      return null;
+  }
+}
+
+/** One pipeline run: its name, where it stands, its change and commit, then its stages; a failed build shows its log's last lines. */
 export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
-  const byName = new Map(run.stages.map((stage) => [stage.name, stage]));
+  const status = runStatus(run, now);
+  const meta = [run.branch, run.title, run.commit, `started ${ageSince(run.startedAt, now)} ago`].filter(Boolean).join(' · ');
   return (
-    <div className="ops-pipeline">
-      <span className="ops-pipeline-name">{run.name}</span>
-      <span className="ops-pipeline-meta">
-        {run.title} · {run.commit} · started {ageSince(run.startedAt, now)} ago
+    <div className="ops-pipeline" data-status={run.status}>
+      <span className="ops-pipeline-name">
+        {run.name}
+        {status && <span className="ops-pipeline-status"> · {status}</span>}
       </span>
+      <span className="ops-pipeline-meta">{meta}</span>
       <div className="ops-stages">
-        {STAGES.map((name) => (
-          <StageCell key={name} stage={byName.get(name) ?? { name, state: 'notReached', seconds: null }} />
+        {run.stages.map((stage) => (
+          <StageCell key={stage.name} stage={stage} />
         ))}
       </div>
+      {run.status === 'failed' && run.error && <div className="ops-run-failure">{run.error}</div>}
+      {run.logLines && run.logLines.length > 0 && (
+        <details className="ops-log">
+          <summary>Last {run.logLines.length} lines of the build log</summary>
+          <pre aria-label={`${run.name} build log`}>{run.logLines.join('\n')}</pre>
+        </details>
+      )}
     </div>
   );
 }
 
-export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineRun[]>; now: Date; cantRead?: OpsCantRead }) {
+export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineData>; now: Date; cantRead?: OpsCantRead }) {
+  // The account reads, but this repo's pipelines don't: say so, never stale runs.
+  if (!cantRead && feed.status !== 'notConnected' && feed.data.status === 'broken') {
+    cantRead = { status: 'Can’t read', detail: `${feed.data.problem ?? 'AWS turned Wren away'}. Check the account in Settings.` };
+  }
   if (cantRead) {
     return (
       <section className="ops-section" aria-label="Pipeline">
@@ -334,14 +484,14 @@ export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineRu
   return (
     <section className="ops-section" aria-label="Pipeline">
       <SectionHead label="Pipeline">
-        {feed.status === 'connected' && <FeedFreshness feed={feed} now={now} prefix="AWS," />}
+        {feed.status !== 'notConnected' && <FeedFreshness feed={feed} now={now} prefix="AWS," />}
       </SectionHead>
       {feed.status === 'notConnected' ? (
         <NotConnected />
-      ) : feed.data.length === 0 ? (
+      ) : feed.data.pipelines.length === 0 ? (
         <p className="ops-none">Nothing deploying</p>
       ) : (
-        feed.data.map((run) => <PipelineRunView key={run.name} run={run} now={now} />)
+        feed.data.pipelines.map((run) => <PipelineRunView key={run.name} run={run} now={now} />)
       )}
     </section>
   );
@@ -351,18 +501,22 @@ export function PipelineSection({ feed, now, cantRead }: { feed: Feed<PipelineRu
 export function SourcePills({ board, lostSince, feeds, now, pointer }: { board: Board; lostSince: Date | null; feeds: OpsFeeds; now: Date; pointer?: OpsPointer | null }) {
   const sessionsOff = lostSince !== null || board.source.status !== 'ok';
   const sessionsText = lostSince ? `lost at ${formatClock(lostSince)}` : board.source.status === 'ok' ? 'live' : board.source.status;
-  const pills: { name: string; text: string; tone: 'live' | 'stale' | 'none' }[] = [
+  const pills: { name: string; text: string; tone: 'live' | 'stale' | 'none' | 'broken'; title?: string }[] = [
     { name: 'Sessions', text: sessionsText, tone: sessionsOff ? 'stale' : 'live' },
     ...(
       [
-        ['Local git', feeds.localGit, 'live'],
-        ['GitHub', feeds.github, 'read'],
-        ['AWS', feeds.aws, ''],
+        ['Local git', feeds.localGit as Feed<unknown>, 'live'],
+        ['GitHub', feeds.github as Feed<unknown>, 'read'],
+        ['AWS', feeds.aws as Feed<unknown>, ''],
       ] as const
     ).map(([name, feed, word]) => {
       if (feed.status === 'notConnected') return { name, text: 'not connected yet', tone: 'none' as const };
-      const age = `${ageSince(feed.readAt, now)} ago`;
-      return { name, text: word === 'read' ? `read ${age}` : age, tone: isStale(feed, now) ? ('stale' as const) : ('live' as const) };
+      if (feed.status === 'broken') return { name, text: 'broken', tone: 'broken' as const, title: feed.problem ?? undefined };
+      const age = feed.readAt ? `${ageSince(feed.readAt, now)} ago` : 'not read yet';
+      const stale = isStale(feed);
+      // Local git reads every 10 seconds, so while fresh it is simply live; stale, it says when it last read.
+      const text = word === 'live' ? (stale ? `read ${age}` : 'live') : word === 'read' ? `read ${age}` : age;
+      return { name, text, tone: stale ? ('stale' as const) : ('live' as const) };
     }),
   ];
 
@@ -386,6 +540,16 @@ export function SourcePills({ board, lostSince, feeds, now, pointer }: { board: 
               </a>
             </li>
           ));
+        }
+        if (pill.tone === 'broken') {
+          return [
+            <li key={pill.name} className="ops-source" data-tone="broken" title={pill.title}>
+              <span className="ops-source-broken">
+                <CrossIcon size={13} />
+                {pill.name} {pill.text}
+              </span>
+            </li>,
+          ];
         }
         return [
           <li key={pill.name} className="ops-source" data-tone={pill.tone}>

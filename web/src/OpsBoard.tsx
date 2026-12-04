@@ -5,10 +5,15 @@ import { AreaIcon, BackIcon, ChevronIcon, CrossIcon } from './icons';
 import { formatClock } from './time';
 import {
   NOT_CONNECTED,
+  NO_PIPELINES,
+  type Feed,
+  type PipelineData,
   SHOWN_LABELS,
   SLIM_WIDTH,
+  brokenAccountsKey,
   failedTurns,
   feedFor,
+  feedsFrom,
   hiddenAtStart,
   planOps,
   planStrip,
@@ -17,6 +22,7 @@ import {
   shownSince,
   type OpsFeeds,
   type RepoActivity,
+  type Sources,
 } from './opsModel';
 import {
   ActionsSection,
@@ -35,6 +41,7 @@ import {
   sessionAnchor,
 } from './OpsParts';
 import { RepoPage } from './OpsRepo';
+import { planWatched } from './opsPath';
 import { useSettings } from './settingsApi';
 import { opsPointer, type OpsPointer } from './settingsModel';
 
@@ -42,17 +49,25 @@ export { sessionAnchor };
 
 /**
  * The Ops page, from Design's chosen boards: the dashboard, grouped by repo, or one repo's drill-down at
- * /ops?repo=owner%2Fname. Claude sessions are live; the other sources aren't built yet and say so.
+ * /ops?repo=owner%2Fname. Claude sessions and the polled sources (Local git, GitHub, AWS) come on the board stream.
  */
-export function OpsBoard({ board, streamDown = false }: { board: Board | null; streamDown?: boolean }) {
+export function OpsBoard({ board, sources = null, streamDown = false }: { board: Board | null; sources?: Sources | null; streamDown?: boolean }) {
   const now = useNow();
   const layout = useLayout();
   const lostSince = useLostSince(streamDown);
   // Settings answers 404 until its server side exists, which reads as nothing broken: no pointer.
-  const { settings } = useSettings();
+  const { settings, reload } = useSettings();
+  // A reader that finds an account broken (or working again) updates its health on the server: read it again, so
+  // the red pills and the pointer line follow.
+  const broken = brokenAccountsKey(sources);
+  const firstBroken = useRef(broken);
+  useEffect(() => {
+    if (broken !== firstBroken.current) reload();
+    firstBroken.current = broken;
+  }, [broken, reload]);
   const pointer = settings ? opsPointer(settings, now) : null;
   const repo = new URLSearchParams(window.location.search).get('repo');
-  return <OpsView board={board} now={now} layout={layout} repo={repo} streamDown={streamDown} lostSince={lostSince} feeds={NOT_CONNECTED} pointer={pointer} />;
+  return <OpsView board={board} now={now} layout={layout} repo={repo} streamDown={streamDown} lostSince={lostSince} feeds={feedsFrom(sources)} pointer={pointer} />;
 }
 
 export interface OpsViewProps {
@@ -108,13 +123,40 @@ function Headline({ board, size }: { board: Board; size: 'large' | 'small' }) {
   );
 }
 
-/** Repos whose sessions have all ended, on one line; left out when there are none. */
-function QuietLine({ quiet }: { quiet: string[] }) {
-  if (quiet.length === 0) return null;
+/**
+ * Every repo without a live session: the busy ones (local work, or CI or a deploy in the last day) one per line, then
+ * one "N quiet repos" line that opens to list the rest. Left out when there are none. No board of its own yet: flagged
+ * for the walk.
+ */
+function OtherRepos({ board, feeds, now }: { board: Board; feeds: OpsFeeds; now: Date }) {
+  const { busy, quiet } = planWatched(board, feeds, now);
+  if (busy.length === 0 && quiet.length === 0) return null;
   return (
-    <div className="ops-quiet">
-      <span className="ops-quiet-label">Quiet</span>
-      <span>{quiet.map((repo) => `${repo} · no live sessions`).join(', ')}</span>
+    <div className="ops-others">
+      {busy.length > 0 && (
+        <ul className="ops-busy" aria-label="Busy without a session">
+          {busy.map(({ repo, reasons }) => (
+            <li key={repo}>
+              <a href={repoHref(repo)}>{repo}</a>
+              <span className="ops-busy-why"> · {reasons.join(' · ')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {quiet.length > 0 && (
+        <details className="ops-quiet">
+          <summary className="ops-quiet-label">
+            {quiet.length} quiet {quiet.length === 1 ? 'repo' : 'repos'}
+          </summary>
+          <ul aria-label="Quiet repos">
+            {quiet.map(({ repo, words }) => (
+              <li key={repo}>
+                <a href={repoHref(repo)}>{repo}</a> · {words}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }
@@ -130,7 +172,7 @@ function NothingActive() {
 }
 
 function StripDashboard({ board, now, streamDown, lostSince, feeds, pointer }: DashboardProps) {
-  const { active, quiet } = planOps(board);
+  const { active } = planOps(board);
   return (
     <div className="ops" data-layout="strip">
       <aside className="ops-summary" aria-label="Ops summary">
@@ -145,7 +187,7 @@ function StripDashboard({ board, now, streamDown, lostSince, feeds, pointer }: D
           </span>
         )}
         <div className="spacer" />
-        <QuietLine quiet={quiet} />
+        <OtherRepos board={board} feeds={feeds} now={now} />
         <span className="ops-clock">{formatClock(now)}</span>
         <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} pointer={pointer} />
       </aside>
@@ -158,7 +200,7 @@ function StripDashboard({ board, now, streamDown, lostSince, feeds, pointer }: D
 }
 
 function NormalDashboard({ board, now, streamDown, lostSince, feeds, pointer }: DashboardProps) {
-  const { active, quiet } = planOps(board);
+  const { active } = planOps(board);
   return (
     <div className="ops" data-layout="normal">
       <div className="ops-summary-bar" aria-label="Ops summary" role="group">
@@ -174,7 +216,7 @@ function NormalDashboard({ board, now, streamDown, lostSince, feeds, pointer }: 
         {active.map((activity) => (
           <RepoCard key={activity.repo} activity={activity} wide {...{ board, now, lostSince, feeds, pointer }} />
         ))}
-        <QuietLine quiet={quiet} />
+        <OtherRepos board={board} feeds={feeds} now={now} />
       </div>
     </div>
   );
@@ -224,7 +266,7 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
           </ul>
         </section>
         <ActionsSection feed={feedFor(feeds.github, repo, { runs: [], passed: null })} now={now} cantRead={cantRead?.github} />
-        <PipelineSection feed={feedFor(feeds.aws, repo, [])} now={now} cantRead={cantRead?.aws} />
+        <PipelineSection feed={feedFor(feeds.aws, repo, NO_PIPELINES)} now={now} cantRead={cantRead?.aws} />
       </div>
     </section>
   );
@@ -234,12 +276,29 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
  * A repo that is only Working, on a strip with four or more, or one of the least urgent when the full columns
  * don't all fit: one slim column with its state badge, tap to open.
  */
+/** The slim card's pipeline line: what is deploying, waiting or failed, else that nothing is. */
+function slimPipeline(aws: Feed<PipelineData>): string {
+  if (aws.status === 'notConnected') return 'Pipeline · not connected yet';
+  if (aws.data.status === 'broken') return 'Pipeline · can’t read';
+  const runs = aws.data.pipelines;
+  const failed = runs.find((run) => run.status === 'failed');
+  if (failed) return `Pipeline failed${failed.failedStage ? ` at ${failed.failedStage}` : ''}`;
+  const waiting = runs.find((run) => run.status === 'waiting');
+  if (waiting) return `${waiting.name}: waiting on approval`;
+  const running = runs.find((run) => run.status === 'running' || (!run.status && run.stages.some((stage) => stage.state === 'running')));
+  if (running) {
+    const stage = running.stages.find((candidate) => candidate.state === 'running');
+    return `Deploying: ${stage?.name ?? running.name}${running.stageNumber ? `, ${running.stageNumber} of ${running.stages.length}` : ''}`;
+  }
+  return 'Nothing deploying';
+}
+
 function SlimCard({ activity, now, feeds, width }: CardProps) {
   const { repo, lead } = activity;
   const live = activity.sessions.filter((item) => item.shown !== 'ended');
   const progress = taskProgress(lead.session.tasks);
   const github = feedFor(feeds.github, repo, { runs: [], passed: null });
-  const aws = feedFor(feeds.aws, repo, []);
+  const aws = feedFor(feeds.aws, repo, NO_PIPELINES);
   const ci =
     github.status === 'notConnected'
       ? 'CI · not connected yet'
@@ -248,8 +307,7 @@ function SlimCard({ activity, now, feeds, width }: CardProps) {
         : github.data.passed
           ? 'CI passed'
           : 'No recent CI';
-  const deploying = aws.status === 'connected' ? aws.data.flatMap((run) => run.stages).find((stage) => stage.state === 'running' || stage.state === 'waiting') : undefined;
-  const pipeline = aws.status === 'notConnected' ? 'Pipeline · not connected yet' : deploying ? `Deploying: ${deploying.name}` : 'Nothing deploying';
+  const pipeline = slimPipeline(aws);
 
   return (
     <section className="ops-repo" data-slim="true" data-need={activity.need} aria-label={repo} style={{ width }}>

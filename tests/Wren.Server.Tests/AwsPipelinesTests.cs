@@ -1,0 +1,206 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Wren.Server.Tests;
+
+/// <summary>
+/// The AWS source (#32), through the running host and its board stream, against the fake AWS: pipelines read every
+/// 200 milliseconds here (every 15 seconds for real).
+/// </summary>
+public sealed class AwsPipelinesTests : SettingsTestKit
+{
+    private const string WorkToken = "github_pat_11WORKWORK0fakeTokenForWrenTestsOnly_wk01";
+    private const string PersonalToken = "github_pat_11PERSONAL0fakeTokenForWrenTestsOnly_ps02";
+    private const string Repo = "laurenshope/repo-001";
+    private const string Personal = "midavis1111/repo-001";
+    private const string Profile = "wren-laurenshope";
+    private const string OtherProfile = "wren-morningword";
+    private static readonly DateTimeOffset InNinetyDays = DateTimeOffset.UtcNow.AddDays(90);
+    private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+
+    /// <inheritdoc />
+    protected override void ConfigureHost(WebApplicationBuilder builder)
+    {
+        builder.Configuration["Wren:Ops:AwsInterval"] = "00:00:00.2";
+        builder.Configuration["Wren:Ops:SourceCheckInterval"] = "00:00:00.2";
+    }
+
+    /// <summary>Watches repo-001, built by a staging and a production pipeline in the work AWS account; answers the AWS account's id.</summary>
+    private async Task<string> setUpAsync(params FakePipeline[] extra)
+    {
+        GitHub.Tokens[WorkToken] = new FakeToken("mdavis-lh", "laurenshope", 3, InNinetyDays);
+        GitHub.Branches[Repo] = ["main", "production", "staging"];
+        await AddGitHubAsync(WorkToken, "GitHub · work");
+        FakePipeline[] pipelines = [new("repo-001-staging", Repo, "staging", Stages: 3), new("repo-001-production", Repo, "production", Stages: 4, Approval: true), .. extra];
+        Aws.Accounts[Profile] = new FakeAwsAccount("083728616419", "arn:aws:iam::083728616419:user/wren-laurenshope", pipelines.Length);
+        Aws.Pipelines[Profile] = pipelines;
+        var id = (await AddAwsAsync(Profile, "us-west-2")).GetProperty("account").GetProperty("id").GetString()!;
+        await watchAsync(Repo);
+        await ReadAsync("PUT", $"/watched/{Uri.EscapeDataString(Repo)}/branches", new { branches = new[] { "main", "staging", "production" } }, HttpStatusCode.NoContent);
+        return id;
+    }
+
+    private async Task watchAsync(params string[] repos)
+    {
+        await ReadAsync("PUT", "/watched", new { repos }, HttpStatusCode.NoContent);
+        await Server.Services.GetRequiredService<RepoChecks>().WhenIdleAsync();
+    }
+
+    private static JsonElement? RepoIn(JsonElement sources, string repo) =>
+        sources.GetProperty("aws") is { ValueKind: JsonValueKind.Object } aws
+        && aws.GetProperty("data").GetProperty("repos").TryGetProperty(repo, out var found) ? found : null;
+
+    private static JsonElement[] Pipelines(JsonElement repo) => [.. repo.GetProperty("pipelines").EnumerateArray()];
+
+    private static JsonElement Named(JsonElement repo, string name) =>
+        Pipelines(repo).Single(pipeline => pipeline.GetProperty("name").GetString() == name);
+
+    private static string[] StageStates(JsonElement pipeline) =>
+        [.. pipeline.GetProperty("stages").EnumerateArray().Select(stage => $"{stage.GetProperty("name").GetString()}:{stage.GetProperty("state").GetString()}")];
+
+    private static FakeExecution Execution(string id, string status, int minutesAgo) =>
+        new(id, status, Now.AddMinutes(-minutesAgo), status == "InProgress" ? Now : Now.AddMinutes(-minutesAgo + 3));
+
+    /// <summary>Two bound pipelines running at once both show their stages; the one at its approval says it is waiting.</summary>
+    [Fact]
+    public async Task Two_pipelines_running_at_once_both_show_their_stages_and_one_waits_on_approval()
+    {
+        Aws.Executions["repo-001-staging"] = [Execution("st-2", "InProgress", 2)];
+        Aws.States["repo-001-staging"] =
+        [
+            new("Source", "st-2", "Succeeded"),
+            new("Build", "st-2", "InProgress", Now.AddMinutes(-1)),
+            new("Deploy", "st-1", "Succeeded"),
+        ];
+        Aws.Executions["repo-001-production"] = [Execution("pr-5", "InProgress", 40)];
+        Aws.States["repo-001-production"] =
+        [
+            new("Source", "pr-5", "Succeeded"),
+            new("Build", "pr-5", "Succeeded"),
+            new("Approval", "pr-5", "InProgress", Now.AddMinutes(-30), AwaitingApproval: true),
+            new("Deploy", "pr-4", "Succeeded"),
+        ];
+        await setUpAsync();
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2), Repo)!.Value;
+
+        var staging = Named(repo, "repo-001-staging");
+        Assert.Equal("running", staging.GetProperty("status").GetString());
+        Assert.Equal("staging", staging.GetProperty("branch").GetString());
+        Assert.Equal(["Source:done", "Build:running", "Deploy:notReached"], StageStates(staging));
+        Assert.Equal(2, staging.GetProperty("stageNumber").GetInt32());
+        Assert.Equal("9f3c2a1", staging.GetProperty("commit").GetString());
+        Assert.Equal("Merge pull request #12", staging.GetProperty("title").GetString());
+
+        var production = Named(repo, "repo-001-production");
+        Assert.Equal("waiting", production.GetProperty("status").GetString());
+        Assert.Equal(["Source:done", "Build:done", "Approval:waiting", "Deploy:notReached"], StageStates(production));
+        Assert.Equal(3, production.GetProperty("stageNumber").GetInt32());
+    }
+
+    /// <summary>A failed pipeline shows its failed stage and its build's last 20 log lines, read only once.</summary>
+    [Fact]
+    public async Task A_failed_pipeline_shows_its_failed_stage_and_its_builds_last_20_log_lines_read_once()
+    {
+        Aws.Executions["repo-001-staging"] = [Execution("st-9", "Failed", 12)];
+        Aws.States["repo-001-staging"] =
+        [
+            new("Source", "st-9", "Succeeded"),
+            new("Build", "st-9", "Failed", Now.AddMinutes(-10), BuildId: "repo-001-build:7d1e", Error: "Build terminated with state: FAILED"),
+            new("Deploy", "st-8", "Succeeded"),
+        ];
+        Aws.BuildLogs["repo-001-build:7d1e"] = [.. Enumerable.Range(1, 30).Select(line => $"log line {line}")];
+        Aws.Executions["repo-001-production"] = [Execution("pr-4", "Succeeded", 120)];
+        Aws.States["repo-001-production"] = [new("Source", "pr-4", "Succeeded"), new("Build", "pr-4", "Succeeded"), new("Approval", "pr-4", "Succeeded"), new("Deploy", "pr-4", "Succeeded")];
+        await setUpAsync();
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2), Repo)!.Value;
+
+        var staging = Named(repo, "repo-001-staging");
+        Assert.Equal("failed", staging.GetProperty("status").GetString());
+        Assert.Equal("Build", staging.GetProperty("failedStage").GetString());
+        Assert.Equal("Build terminated with state: FAILED", staging.GetProperty("error").GetString());
+        Assert.Equal(["Source:done", "Build:failed", "Deploy:notReached"], StageStates(staging));
+        var lines = staging.GetProperty("logLines").EnumerateArray().Select(line => line.GetString()).ToArray();
+        Assert.Equal(20, lines.Length);
+        Assert.Equal("log line 11", lines[0]);
+        Assert.Equal("log line 30", lines[^1]);
+
+        // The latest finished run of each bound pipeline shows too, all done.
+        var production = Named(repo, "repo-001-production");
+        Assert.Equal("succeeded", production.GetProperty("status").GetString());
+        Assert.All(StageStates(production), stage => Assert.EndsWith(":done", stage));
+
+        // Finished runs are read once: their state and log don't change.
+        await Task.Delay(1000);
+        Assert.Single(Aws.Calls, call => call.Contains("logs:GetLogEvents"));
+        Assert.Single(Aws.Calls, call => call.EndsWith("codepipeline:GetPipelineState repo-001-staging"));
+    }
+
+    /// <summary>Only bound pipelines are read: one Mike left out is never read and never shows.</summary>
+    [Fact]
+    public async Task Only_bound_pipelines_are_read_and_a_left_out_one_never_shows()
+    {
+        Aws.Executions["repo-001-staging"] = [Execution("st-2", "InProgress", 2)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-2", "InProgress", Now)];
+        Aws.Executions["repo-001-production"] = [Execution("pr-5", "InProgress", 2)];
+        Aws.States["repo-001-production"] = [new("Source", "pr-5", "InProgress", Now)];
+        Aws.Executions["repo-001-production-copy"] = [Execution("cp-1", "InProgress", 2)];
+        Aws.States["repo-001-production-copy"] = [new("Source", "cp-1", "InProgress", Now)];
+        // A second pipeline on production: only the first one that isn't left out is bound.
+        await setUpAsync(new FakePipeline("repo-001-production-copy", Repo, "production"));
+        await ReadAsync("PUT", $"/watched/{Uri.EscapeDataString(Repo)}/left-out", new { pipelines = new[] { "repo-001-staging" } }, HttpStatusCode.NoContent);
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found
+            && Pipelines(found).Select(pipeline => pipeline.GetProperty("name").GetString()).SequenceEqual(["repo-001-production"])), Repo)!.Value;
+        Assert.Single(Pipelines(repo));
+
+        var callsBefore = Aws.Calls.Count;
+        await Task.Delay(800);
+        var later = Aws.Calls.Skip(callsBefore).ToArray();
+        Assert.Contains(later, call => call.EndsWith("ListPipelineExecutions repo-001-production"));
+        Assert.DoesNotContain(later, call => call.Contains("repo-001-staging") || call.Contains("repo-001-production-copy"));
+    }
+
+    /// <summary>A profile AWS turns away marks only its own account's repos broken, and its health in Settings.</summary>
+    [Fact]
+    public async Task A_denied_profile_breaks_only_its_own_accounts_repos()
+    {
+        Aws.Executions["repo-001-staging"] = [Execution("st-2", "Succeeded", 30)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-2", "Succeeded")];
+        var work = await setUpAsync();
+
+        GitHub.Tokens[PersonalToken] = new FakeToken("midavis1111", "midavis1111", 3, InNinetyDays);
+        GitHub.Branches[Personal] = ["main"];
+        await AddGitHubAsync(PersonalToken, "GitHub · personal");
+        Aws.Accounts[OtherProfile] = new FakeAwsAccount("511122233344", "arn:aws:iam::511122233344:user/wren-morningword", 1);
+        Aws.Pipelines[OtherProfile] = [new("personal-main", Personal, "main")];
+        Aws.Executions["personal-main"] = [Execution("pm-1", "Succeeded", 30)];
+        Aws.States["personal-main"] = [new("Source", "pm-1", "Succeeded")];
+        var other = (await AddAwsAsync(OtherProfile, "us-east-1")).GetProperty("account").GetProperty("id").GetString()!;
+        await watchAsync(Repo, Personal);
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } mine && Pipelines(mine).Length > 0 && RepoIn(candidate, Personal) is { } theirs && Pipelines(theirs).Length > 0);
+
+        Aws.Accounts[Profile] = Aws.Accounts[Profile] with { DeniedAction = "codepipeline:ListPipelineExecutions" };
+
+        var sources = await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && found.GetProperty("status").GetString() == "broken");
+        var aws = sources.GetProperty("aws");
+        Assert.Equal("fresh", aws.GetProperty("status").GetString());
+        Assert.Equal("Its profile may not read its pipelines", RepoIn(sources, Repo)!.Value.GetProperty("problem").GetString());
+        Assert.Equal("ok", RepoIn(sources, Personal)!.Value.GetProperty("status").GetString());
+        var accounts = aws.GetProperty("data").GetProperty("accounts");
+        Assert.Equal("broken", accounts.GetProperty(work).GetProperty("status").GetString());
+        Assert.Equal("fresh", accounts.GetProperty(other).GetProperty("status").GetString());
+
+        var health = (await AccountsAsync()).Single(account => account.GetProperty("id").GetString() == work).GetProperty("health");
+        Assert.Equal("failing", health.GetProperty("state").GetString());
+        Assert.Equal("accessDenied", health.GetProperty("reason").GetString());
+    }
+}

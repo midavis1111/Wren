@@ -1,7 +1,8 @@
 // GitHub and AWS faked on one loopback port, for the browser tests that run against the real host
 // (settings-real.spec.ts). Wren is started with Wren:GitHub:ApiUrl and Wren:Aws:ServiceUrl pointing here.
-// Usage: node fakeCloud.mjs <port>. Only the calls Wren's checks make are answered: on AWS, STS GetCallerIdentity
-// and CodePipeline ListPipelines and GetPipeline.
+// Usage: node fakeCloud.mjs <port>. Only the calls Wren makes are answered: on AWS, STS GetCallerIdentity, CodePipeline
+// ListPipelines, GetPipeline, ListPipelineExecutions and GetPipelineState, CodeBuild BatchGetBuilds and CloudWatch Logs
+// GetLogEvents.
 
 import { createServer } from 'node:http';
 
@@ -14,6 +15,24 @@ const REPOS = ['order-export', 'inventory-sync', 'wren'];
 function send(response, status, body, type = 'application/json', headers = {}) {
   response.writeHead(status, { 'Content-Type': type, ...headers });
   response.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
+}
+
+// Started when the fake started, so its "started N ago" only grows.
+const wrenStarted = new Date().toISOString();
+function wrenRun() {
+  return {
+    id: 701,
+    name: 'ci',
+    path: '.github/workflows/ci.yml',
+    workflow_id: 7,
+    head_branch: 'issue-7',
+    head_sha: 'e2e7777',
+    status: 'in_progress',
+    conclusion: null,
+    created_at: wrenStarted,
+    updated_at: wrenStarted,
+    run_started_at: wrenStarted,
+  };
 }
 
 function github(request, response, url) {
@@ -32,7 +51,21 @@ function github(request, response, url) {
   if (url.pathname.endsWith('/actions/workflows')) {
     return send(response, 200, { total_count: 1, workflows: [{ path: '.github/workflows/ci.yml', name: 'CI' }] }, 'application/json', headers);
   }
-  if (url.pathname.endsWith('/actions/runs')) return send(response, 200, { total_count: 0, workflow_runs: [] }, 'application/json', headers);
+  // wren has one run going on issue-7 (ops-sources.spec.ts); every other repo has none.
+  if (url.pathname.endsWith('/actions/runs')) {
+    const runs = url.pathname.includes('/e2e-org/wren/') ? [wrenRun()] : [];
+    return send(response, 200, { total_count: runs.length, workflow_runs: runs }, 'application/json', headers);
+  }
+  if (/\/actions\/runs\/\d+\/jobs$/.test(url.pathname)) {
+    const steps = ['Set up job', 'Restore', 'Unit tests', 'Publish'].map((name, index) => ({
+      name,
+      number: index + 1,
+      status: index < 2 ? 'completed' : index === 2 ? 'in_progress' : 'queued',
+      conclusion: index < 2 ? 'success' : null,
+    }));
+    return send(response, 200, { total_count: 1, jobs: [{ name: 'build', status: 'in_progress', conclusion: null, steps }] }, 'application/json', headers);
+  }
+  if (/\/actions\/workflows\/\d+\/runs$/.test(url.pathname)) return send(response, 200, { total_count: 0, workflow_runs: [] }, 'application/json', headers);
   if (url.pathname.endsWith('/commits')) return send(response, 200, [], 'application/json', headers);
   return send(response, 404, { message: 'Not Found' });
 }
@@ -40,8 +73,19 @@ function github(request, response, url) {
 // The little CBOR the AWS SDK's CodePipeline client speaks (Smithy RPC v2): text up to 255 bytes, short arrays and maps.
 function text(value) {
   const bytes = Buffer.from(value, 'utf8');
-  const head = bytes.length < 24 ? Buffer.from([0x60 | bytes.length]) : Buffer.from([0x78, bytes.length]);
+  const head =
+    bytes.length < 24
+      ? Buffer.from([0x60 | bytes.length])
+      : bytes.length < 256
+        ? Buffer.from([0x78, bytes.length])
+        : Buffer.from([0x79, bytes.length >> 8, bytes.length & 0xff]);
   return Buffer.concat([head, bytes]);
+}
+// A timestamp: tag 1 (seconds since 1970) on a four-byte whole number.
+function time(date) {
+  const seconds = Buffer.alloc(4);
+  seconds.writeUInt32BE(Math.floor(date.getTime() / 1000));
+  return Buffer.concat([Buffer.from([0xc1, 0x1a]), seconds]);
 }
 const array = (items) => Buffer.concat([Buffer.from([0x80 | items.length]), ...items]);
 const map = (pairs) => Buffer.concat([Buffer.from([0xa0 | pairs.length]), ...pairs.flat()]);
@@ -70,14 +114,90 @@ function pipeline({ name, branch, approval }) {
   return map([[text('pipeline'), map([[text('name'), text(name)], [text('stages'), array(stages)]])]]);
 }
 
+// What the pipelines are doing (ops-sources.spec.ts): staging is deploying; production's last run failed at its
+// build, whose log the AWS source reads once.
+const fakeStarted = new Date();
+const minutesBefore = (minutes) => new Date(fakeStarted.getTime() - minutes * 60_000);
+const BUILD_ID = 'e2e-build:7d1e';
+const BUILD_LOG = Array.from({ length: 25 }, (_, index) => `[Container] e2e build log line ${index + 1}`);
+const EXECUTIONS = {
+  'e2e-deploy-staging': { id: 'e2e-st-2', status: 'InProgress', started: minutesBefore(2), updated: fakeStarted },
+  'e2e-deploy-production': { id: 'e2e-pr-7', status: 'Failed', started: minutesBefore(30), updated: minutesBefore(25) },
+};
+const STATES = {
+  'e2e-deploy-staging': [
+    { stage: 'Source', status: 'Succeeded', changed: minutesBefore(2) },
+    { stage: 'Deploy', status: 'InProgress', changed: minutesBefore(1) },
+  ],
+  'e2e-deploy-production': [
+    { stage: 'Source', status: 'Succeeded', changed: minutesBefore(30) },
+    { stage: 'Approve', status: 'Succeeded', changed: minutesBefore(28) },
+    { stage: 'Deploy', status: 'Failed', changed: minutesBefore(25), build: BUILD_ID, error: 'Build terminated with state: FAILED' },
+  ],
+};
+
+// Longest name first, so e2e-deploy-production is not taken for a shorter name it contains.
+const pipelineIn = (body) => [...PIPELINES].sort((a, b) => b.name.length - a.name.length).find(({ name }) => body.includes(name));
+
+function executions(name) {
+  const run = EXECUTIONS[name];
+  const revision = map([
+    [text('actionName'), text('Source')],
+    [text('revisionId'), text('e2e7c0ffee1234567')],
+    [text('revisionSummary'), text('{"ProviderType":"GitHub","CommitMessage":"Order export retries"}')],
+  ]);
+  const summary = map([
+    [text('pipelineExecutionId'), text(run.id)],
+    [text('status'), text(run.status)],
+    [text('startTime'), time(run.started)],
+    [text('lastUpdateTime'), time(run.updated)],
+    [text('sourceRevisions'), array([revision])],
+  ]);
+  return map([[text('pipelineExecutionSummaries'), array([summary])]]);
+}
+
+function state(name) {
+  const run = EXECUTIONS[name];
+  const stages = STATES[name].map(({ stage, status, changed, build, error }) => {
+    const latest = [
+      [text('status'), text(status)],
+      [text('lastStatusChange'), time(changed)],
+    ];
+    if (build) latest.push([text('externalExecutionId'), text(build)]);
+    if (error) latest.push([text('errorDetails'), map([[text('code'), text('JobFailed')], [text('message'), text(error)]])]);
+    const action = [[text('actionName'), text(stage)], [text('latestExecution'), map(latest)]];
+    if (build) action.push([text('entityUrl'), text('https://console.aws.amazon.com/codebuild/home#/projects/e2e-build')]);
+    return map([
+      [text('stageName'), text(stage)],
+      [text('latestExecution'), map([[text('pipelineExecutionId'), text(run.id)], [text('status'), text(status)]])],
+      [text('actionStates'), array([map(action)])],
+    ]);
+  });
+  return map([[text('pipelineName'), text(name)], [text('stageStates'), array(stages)]]);
+}
+
 function aws(request, response, body) {
+  if (request.url?.endsWith('/operation/ListPipelineExecutions')) return cbor(response, executions(pipelineIn(body).name));
+  if (request.url?.endsWith('/operation/GetPipelineState')) return cbor(response, state(pipelineIn(body).name));
+  if (request.url?.endsWith('/operation/BatchGetBuilds')) {
+    const build = map([
+      [text('id'), text(BUILD_ID)],
+      [text('logs'), map([[text('groupName'), text('/aws/codebuild/e2e-build')], [text('streamName'), text('7d1e')]])],
+    ]);
+    return cbor(response, map([[text('builds'), array([build])]]));
+  }
+  if (request.headers['x-amz-target'] === 'Logs_20140328.GetLogEvents') {
+    const limit = JSON.parse(body).limit ?? 10000;
+    const at = Math.floor(fakeStarted.getTime());
+    const events = BUILD_LOG.slice(-limit).map((message) => ({ timestamp: at, message, ingestionTime: at }));
+    return send(response, 200, { events, nextForwardToken: 'f/e2e', nextBackwardToken: 'b/e2e' }, 'application/x-amz-json-1.1');
+  }
   if (request.url?.endsWith('/operation/ListPipelines')) {
     return cbor(response, map([[text('pipelines'), array(PIPELINES.map(({ name }) => map([[text('name'), text(name)]])))]]));
   }
   if (request.url?.endsWith('/operation/GetPipeline')) {
-    // The request names the pipeline in CBOR; its name shows as plain text in the body. Longest name first, so
-    // e2e-deploy-production is not taken for a shorter name it contains.
-    const found = [...PIPELINES].sort((a, b) => b.name.length - a.name.length).find(({ name }) => body.includes(name));
+    // The request names the pipeline in CBOR; its name shows as plain text in the body.
+    const found = pipelineIn(body);
     if (!found) return send(response, 400, map([[text('__type'), text('PipelineNotFoundException')]]), 'application/cbor', { 'smithy-protocol': 'rpc-v2-cbor' });
     return cbor(response, pipeline(found));
   }

@@ -21,6 +21,33 @@ public sealed record FakeToken(string Login, string Owner, int RepoCount, DateTi
 /// <param name="Name">Its name, "CI".</param>
 public sealed record FakeWorkflow(string Path, string Name);
 
+/// <summary>One step of a fake Actions job.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Status">queued, in_progress or completed.</param>
+/// <param name="Conclusion">success or failure, once completed.</param>
+/// <param name="Number">Its number in the job.</param>
+public sealed record FakeStep(string Name, string Status, string? Conclusion, int Number);
+
+/// <summary>One job of a fake Actions run.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Status">queued, in_progress or completed.</param>
+/// <param name="Conclusion">success or failure, once completed.</param>
+/// <param name="Steps">Its steps.</param>
+public sealed record FakeJob(string Name, string Status, string? Conclusion, FakeStep[] Steps);
+
+/// <summary>One fake Actions run.</summary>
+/// <param name="Id">Its run id.</param>
+/// <param name="WorkflowId">Its workflow's id.</param>
+/// <param name="Path">Its workflow file, ".github/workflows/ci.yml".</param>
+/// <param name="Branch">The branch it ran on.</param>
+/// <param name="Status">queued, in_progress or completed.</param>
+/// <param name="Conclusion">success or failure, once completed.</param>
+/// <param name="StartedAt">When it started.</param>
+/// <param name="UpdatedAt">When it last changed: when it finished, once completed.</param>
+/// <param name="Jobs">Its jobs.</param>
+/// <param name="HeadSha">The commit it ran on.</param>
+public sealed record FakeRun(long Id, long WorkflowId, string Path, string Branch, string Status, string? Conclusion, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, FakeJob[] Jobs, string HeadSha = "abc1234");
+
 /// <summary>
 /// A small GitHub REST API on a loopback port, for the calls Wren's token check makes. A token it doesn't know is
 /// a bad token. It pages repo lists the way GitHub does, with a Link header.
@@ -44,6 +71,15 @@ public sealed class FakeGitHub : IAsyncLifetime
     /// <summary>The Actions workflows in each repo (owner/name); a repo not here has none.</summary>
     public ConcurrentDictionary<string, FakeWorkflow[]> Workflows { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The Actions runs in each repo (owner/name), newest first; a repo not here has none.</summary>
+    public ConcurrentDictionary<string, FakeRun[]> Runs { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What it answers as each token's remaining requests this hour; 4,999 unless a test says otherwise.</summary>
+    public ConcurrentDictionary<string, int> RateRemaining { get; } = new();
+
+    /// <summary>Every request: the token's last four, the path with its query, and the status answered.</summary>
+    public ConcurrentQueue<(string Token, string Path, int Status)> Requests { get; } = new();
+
     /// <summary>Where Wren's GitHub client should point.</summary>
     public string Url { get; private set; } = "";
 
@@ -65,8 +101,29 @@ public sealed class FakeGitHub : IAsyncLifetime
 
         _app.MapGet("/user", (HttpContext context) => answer(context, token => Results.Json(new { login = token.Login })));
         _app.MapGet("/user/repos", (HttpContext context, int? page, int? per_page) => answer(context, token => listRepos(context, token, page ?? 1, per_page ?? 30)));
-        _app.MapGet("/repos/{owner}/{repo}/actions/runs", (HttpContext context) =>
-            answer(context, token => token.CanReadActions ? Results.Json(new { total_count = 0, workflow_runs = Array.Empty<object>() }) : forbidden()));
+        _app.MapGet("/repos/{owner}/{repo}/actions/runs", (HttpContext context, string owner, string repo) =>
+            answer(context, token => token.CanReadActions ? cached(context, runsAnswer(runsOf($"{owner}/{repo}"))) : forbidden()));
+        _app.MapGet("/repos/{owner}/{repo}/actions/runs/{id:long}/jobs", (HttpContext context, string owner, string repo, long id) => answer(context, token =>
+        {
+            var run = runsOf($"{owner}/{repo}").FirstOrDefault(candidate => candidate.Id == id);
+            if (run is null || !token.CanReadActions)
+                return Results.Json(new { message = "Not Found" }, statusCode: 404);
+            return cached(context, new
+            {
+                total_count = run.Jobs.Length,
+                jobs = run.Jobs.Select(job => new
+                {
+                    name = job.Name,
+                    status = job.Status,
+                    conclusion = job.Conclusion,
+                    steps = job.Steps.Select(step => new { name = step.Name, status = step.Status, conclusion = step.Conclusion, number = step.Number }),
+                }),
+            });
+        }));
+        _app.MapGet("/repos/{owner}/{repo}/actions/workflows/{id:long}/runs", (HttpContext context, string owner, string repo, long id, string? status, int? per_page) =>
+            answer(context, _ => cached(context, runsAnswer([.. runsOf($"{owner}/{repo}")
+                .Where(run => run.WorkflowId == id && (status is null || run.Conclusion == status))
+                .Take(per_page ?? 30)]))));
         _app.MapGet("/repos/{owner}/{repo}/commits", (HttpContext context) => answer(context, _ => Results.Json(Array.Empty<object>())));
         _app.MapGet("/repos/{owner}/{repo}/branches", (HttpContext context, string owner, string repo) =>
             answer(context, _ => Results.Json((Branches.TryGetValue($"{owner}/{repo}", out var names) ? names : ["main"]).Select(name => new { name }))));
@@ -92,14 +149,59 @@ public sealed class FakeGitHub : IAsyncLifetime
         var header = context.Request.Headers.Authorization.ToString();
         Calls.Enqueue(header);
         var value = header.StartsWith("Bearer ", StringComparison.Ordinal) ? header["Bearer ".Length..] : "";
+        var path = context.Request.Path + context.Request.QueryString;
+        var last4 = value.Length >= 4 ? value[^4..] : value;
         if (!Tokens.TryGetValue(value, out var token))
+        {
+            Requests.Enqueue((last4, path, 401));
             return Results.Json(new { message = "Bad credentials" }, statusCode: 401);
+        }
         if (token.Expired)
+        {
+            Requests.Enqueue((last4, path, 401));
             return Results.Json(new { message = "Token expired" }, statusCode: 401);
+        }
 
         if (token.ExpiresAt is { } ends)
             context.Response.Headers["github-authentication-token-expiration"] = ExpiryHeader(ends);
-        return known(token);
+        context.Response.Headers["x-ratelimit-limit"] = "5000";
+        context.Response.Headers["x-ratelimit-remaining"] = (RateRemaining.TryGetValue(value, out var left) ? left : 4999).ToString(CultureInfo.InvariantCulture);
+        context.Response.Headers["x-ratelimit-reset"] = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+        var result = known(token);
+        Requests.Enqueue((last4, path, result is IStatusCodeHttpResult { StatusCode: { } status } ? status : 200));
+        return result;
+    }
+
+    private FakeRun[] runsOf(string repo) => Runs.TryGetValue(repo, out var runs) ? runs : [];
+
+    private static object runsAnswer(FakeRun[] runs) => new
+    {
+        total_count = runs.Length,
+        workflow_runs = runs.Select(run => new
+        {
+            id = run.Id,
+            name = System.IO.Path.GetFileNameWithoutExtension(run.Path),
+            path = run.Path,
+            workflow_id = run.WorkflowId,
+            head_branch = run.Branch,
+            head_sha = run.HeadSha,
+            status = run.Status,
+            conclusion = run.Conclusion,
+            created_at = run.StartedAt,
+            updated_at = run.UpdatedAt,
+            run_started_at = run.StartedAt,
+        }),
+    };
+
+    // An answer with an ETag, as GitHub sends: the same ETag back in If-None-Match gets a 304 with no body.
+    private static IResult cached(HttpContext context, object body)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(body);
+        var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)))[..16]}\"";
+        context.Response.Headers.ETag = etag;
+        if (context.Request.Headers.IfNoneMatch.ToString() == etag)
+            return Results.StatusCode(304);
+        return Results.Text(json, "application/json");
     }
 
     private static IResult forbidden() => Results.Json(new { message = "Resource not accessible by personal access token" }, statusCode: 403);
