@@ -192,6 +192,68 @@ test('with a run running its events can be fired, each by its own id', () => {
   expect((screen.getByRole('button', { name: 'A queued run starts' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+/** The AWS group as the server sends it (#38): `available` names the pipeline events that have a target. */
+function awsCatalog(available: string[]): TestState {
+  const events: [string, string, string][] = [
+    ['pipeline-starts', 'A pipeline starts', 'Every simulated pipeline is running'],
+    ['pipeline-advances', 'A pipeline moves to its next stage', 'No simulated pipeline has a stage left'],
+    ['pipeline-waits', 'A pipeline waits on a manual approval', 'No running simulated pipeline has an approval ahead'],
+    ['pipeline-fails', 'A pipeline fails at its stage', 'No simulated pipeline is running'],
+    ['pipeline-succeeds', 'A pipeline succeeds', 'No simulated pipeline is running'],
+    ['build-fails', 'A CodeBuild fails, with its last log lines', 'No simulated pipeline is running a build'],
+  ];
+  return {
+    testMode: true,
+    areas: [
+      {
+        id: 'ops',
+        name: 'Ops',
+        groups: [
+          { name: 'GitHub', events: [{ id: 'run-queued', label: 'A run is queued', available: true, unavailable: null }] },
+          {
+            name: 'AWS',
+            events: events.map(([id, label, why]) => ({ id, label, available: available.includes(id), unavailable: available.includes(id) ? null : why })),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test('the AWS group draws every pipeline event; with no pipeline, only starting one can be fired', () => {
+  const calls = show(awsCatalog(['pipeline-starts']));
+
+  const buttons = within(screen.getByRole('group', { name: 'AWS' })).getAllByRole('button') as HTMLButtonElement[];
+  expect(buttons).toHaveLength(6);
+  expect(buttons.filter((button) => !button.disabled).map((button) => button.textContent)).toEqual(['A pipeline starts']);
+  expect((screen.getByRole('button', { name: 'A pipeline waits on a manual approval' }) as HTMLButtonElement).title).toBe('No running simulated pipeline has an approval ahead');
+  expect((screen.getByRole('button', { name: 'A CodeBuild fails, with its last log lines' }) as HTMLButtonElement).title).toBe('No simulated pipeline is running a build');
+
+  fireEvent.click(screen.getByRole('button', { name: 'A pipeline succeeds' }));
+  expect(calls.fire).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'A pipeline starts' }));
+  expect(calls.fire).toHaveBeenLastCalledWith('pipeline-starts');
+});
+
+test('with a pipeline running its events can be fired, each by its own id', () => {
+  const calls = show(awsCatalog(['pipeline-advances', 'pipeline-waits', 'pipeline-fails', 'pipeline-succeeds', 'build-fails']));
+
+  for (const [name, id] of [
+    ['A pipeline moves to its next stage', 'pipeline-advances'],
+    ['A pipeline waits on a manual approval', 'pipeline-waits'],
+    ['A pipeline fails at its stage', 'pipeline-fails'],
+    ['A pipeline succeeds', 'pipeline-succeeds'],
+    ['A CodeBuild fails, with its last log lines', 'build-fails'],
+  ]) {
+    fireEvent.click(within(screen.getByRole('group', { name: 'AWS' })).getByRole('button', { name }));
+    expect(calls.fire).toHaveBeenLastCalledWith(id);
+  }
+  // Every pipeline is already running.
+  const starts = screen.getByRole('button', { name: 'A pipeline starts' }) as HTMLButtonElement;
+  expect(starts.disabled).toBe(true);
+  expect(starts.title).toBe('Every simulated pipeline is running');
+});
+
 test('while test mode is off the switch says so, and nothing can be fired or reset', () => {
   const calls = show(catalog(false));
 

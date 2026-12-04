@@ -10,7 +10,8 @@ public sealed record SimulatedAccount(string Id, string Name);
 /// <summary>A pipeline bound to one of a simulated repo's deploy branches.</summary>
 /// <param name="Name">The pipeline's name.</param>
 /// <param name="Branch">The deploy branch it is bound to.</param>
-public sealed record SimulatedPipeline(string Name, string Branch);
+/// <param name="Approval">True when it holds for a manual approval before it deploys.</param>
+public sealed record SimulatedPipeline(string Name, string Branch, bool Approval = false);
 
 /// <summary>
 /// A simulated watched repo, carrying everything Ops would take from Settings for a real one, so test mode takes
@@ -86,6 +87,12 @@ public sealed class Simulator
     /// <summary>The group for simulated GitHub Actions runs.</summary>
     public const string GitHubGroup = "GitHub";
 
+    /// <summary>The group for simulated AWS pipelines and builds.</summary>
+    public const string AwsGroup = "AWS";
+
+    /// <summary>The design sample's pipeline: the first to start.</summary>
+    public const string FirstPipeline = "laurens-hope-inventory-admin-deploy-production";
+
     /// <summary>The simulated accounts, from the design sample.</summary>
     public static IReadOnlyList<SimulatedAccount> Accounts { get; } =
     [
@@ -99,10 +106,10 @@ public sealed class Simulator
     public static IReadOnlyList<SimulatedRepo> Repos { get; } =
     [
         new("laurens-hope/laurens-hope-site", "sim-gh-work", "sim-aws-work", ["master", "production"],
-            [new("laurens-hope-site-deploy-master", "master"), new("laurens-hope-site-deploy-production", "production")],
+            [new("laurens-hope-site-deploy-master", "master"), new("laurens-hope-site-deploy-production", "production", Approval: true)],
             @"C:\Users\mike\source\repos\laurens-hope-site"),
         new("laurens-hope/laurens-hope-inventory", "sim-gh-work", "sim-aws-work", ["master", "staging", "production"],
-            [new("laurens-hope-inventory-admin-deploy-staging", "staging"), new("laurens-hope-inventory-admin-deploy-production", "production")],
+            [new("laurens-hope-inventory-admin-deploy-staging", "staging"), new(FirstPipeline, "production", Approval: true)],
             @"C:\Users\mike\source\repos\laurens-hope-inventory"),
         new("midavis1111/MorningWord", "sim-gh-personal", "sim-aws-personal", ["main"], [new("morningword-deploy-main", "main")],
             @"C:\Users\mike\source\repos\MorningWord"),
@@ -162,6 +169,51 @@ public sealed class Simulator
     // How many times its usual time the slow run has been running: well past the twice that Ops flags.
     private const int SlowTimes = 3;
 
+    private const string NonePipelineRunning = "No simulated pipeline is running";
+
+    // A pipeline's stages, in order. Source and the approval run no build; the rest are CodeBuild actions.
+    private static readonly SimulatedStage Approve = new("Approve", StageKind.Approval);
+    private static readonly IReadOnlyList<SimulatedStage> Stages =
+        [new("Source", StageKind.Source), new("Build", StageKind.Build), new("Test", StageKind.Build), new("Deploy", StageKind.Build)];
+    private static readonly IReadOnlyList<SimulatedStage> StagesWithApproval = [.. Stages.Take(3), Approve, Stages[3]];
+
+    // Every bound pipeline, in the order they start: the design sample's first; the list goes round.
+    private static readonly IReadOnlyList<SimulatedPipeline> BoundPipelines =
+        [.. Repos.SelectMany(repo => repo.Pipelines).OrderBy(pipeline => pipeline.Name != FirstPipeline)];
+
+    // The commit message each simulated pipeline run deploys; the list goes round.
+    private static readonly IReadOnlyList<string> PipelineTitles =
+    [
+        "Merge pull request #142 from laurens-hope/issue-142",
+        "Fix the gift-card balance check at checkout",
+        "Keep the reading plan when the phone is offline",
+    ];
+
+    // The last lines of a failed build's log, as CloudWatch gives them: exactly as many as the real reader shows.
+    private static readonly IReadOnlyList<string> BuildLog =
+    [
+        "[Container] Running command dotnet test LaurensHope.Inventory.slnx --configuration Release --no-build",
+        "Test run for /codebuild/output/src/tests/LaurensHope.Inventory.Tests/bin/Release/net10.0/LaurensHope.Inventory.Tests.dll (.NETCoreApp,Version=v10.0)",
+        "Starting test execution, please wait...",
+        "A total of 1 test files matched the specified pattern.",
+        "  Passed LowStockReportTests.A_product_at_its_threshold_is_listed [42 ms]",
+        "  Passed LowStockReportTests.A_discontinued_product_is_left_out [18 ms]",
+        "  Failed LowStockReportTests.The_report_sums_stock_across_warehouses [131 ms]",
+        "  Error Message:",
+        "   Assert.Equal() Failure: Values differ",
+        "   Expected: 12",
+        "   Actual:   7",
+        "  Stack Trace:",
+        "     at LaurensHope.Inventory.Tests.LowStockReportTests.The_report_sums_stock_across_warehouses() in /codebuild/output/src/tests/LaurensHope.Inventory.Tests/LowStockReportTests.cs:line 88",
+        "Failed!  - Failed:     1, Passed:   412, Skipped:     0, Total:   413, Duration: 48 s",
+        "[Container] Command did not exit successfully dotnet test LaurensHope.Inventory.slnx --configuration Release --no-build exit status 1",
+        "[Container] Phase complete: BUILD State: FAILED",
+        "[Container] Phase context status code: COMMAND_EXECUTION_ERROR Message: Error while executing command: dotnet test LaurensHope.Inventory.slnx --configuration Release --no-build. Reason: exit status 1",
+        "[Container] Entering phase POST_BUILD",
+        "[Container] Phase complete: POST_BUILD State: SUCCEEDED",
+        "[Container] Phase complete: UPLOAD_ARTIFACTS State: SUCCEEDED",
+    ];
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
@@ -174,6 +226,9 @@ public sealed class Simulator
     private int _samplesUsed;
     private int _runsStarted;
     private int _workflowsUsed;
+    private readonly List<StartedPipeline> _pipelines = [];
+    private int _pipelinesStarted;
+    private int _pipelinesUsed;
     private DateTimeOffset? _readingSince;
 
     /// <summary>Registers every simulation.</summary>
@@ -234,6 +289,35 @@ public sealed class Simulator
         registerRun("run-slow", "A run takes far longer than usual", NoneRunning, running,
             run => run with { StartedAt = _clock.GetUtcNow() - TimeSpan.FromSeconds(run.Workflow.UsualSeconds * SlowTimes + 30) });
         register("runs-start-together", "Several workflows start at once", OpsArea, GitHubGroup, () => null, startTogether);
+
+        register("pipeline-starts", "A pipeline starts", OpsArea, AwsGroup,
+            () => nextPipeline() is null ? "Every simulated pipeline is running" : null, startPipeline);
+        registerPipeline("pipeline-advances", "A pipeline moves to its next stage", "No simulated pipeline has a stage left",
+            pipeline => live(pipeline) && pipeline.Stage + 1 < stagesOf(pipeline).Count,
+            pipeline => onStage(pipeline, pipeline.Stage + 1));
+        registerPipeline("pipeline-waits", "A pipeline waits on a manual approval", "No running simulated pipeline has an approval ahead",
+            pipeline => pipeline.Status == PipelineStatus.Running && approvalOf(pipeline) > pipeline.Stage,
+            pipeline => onStage(pipeline, approvalOf(pipeline)));
+        registerPipeline("pipeline-fails", "A pipeline fails at its stage", NonePipelineRunning, live,
+            pipeline => pipeline with
+            {
+                Status = PipelineStatus.Failed,
+                FinishedAt = _clock.GetUtcNow(),
+                Error = pipeline.Status == PipelineStatus.Waiting ? "Approval rejected" : "Action execution failed",
+            });
+        registerPipeline("pipeline-succeeds", "A pipeline succeeds", NonePipelineRunning, live,
+            pipeline => pipeline with { Status = PipelineStatus.Succeeded, FinishedAt = _clock.GetUtcNow() });
+        registerPipeline("build-fails", "A CodeBuild fails, with its last log lines", "No simulated pipeline is running a build",
+            pipeline => pipeline.Status == PipelineStatus.Running,
+            pipeline => pipeline with
+            {
+                Status = PipelineStatus.Failed,
+                // Still on Source, it gets as far as its build and fails there.
+                Stage = stagesOf(pipeline)[pipeline.Stage].Kind == StageKind.Build ? pipeline.Stage : pipeline.Stage + 1,
+                FinishedAt = _clock.GetUtcNow(),
+                Error = "Build terminated with state: FAILED",
+                LogLines = BuildLog,
+            });
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -292,6 +376,9 @@ public sealed class Simulator
             _samplesUsed = 0;
             _runsStarted = 0;
             _workflowsUsed = 0;
+            _pipelines.Clear();
+            _pipelinesStarted = 0;
+            _pipelinesUsed = 0;
             _readingSince = null;
             _mode.SimulatedBoard.Clear();
             _mode.SimulatedSources.Clear();
@@ -331,6 +418,14 @@ public sealed class Simulator
             else
                 _runs.RemoveAt(index);
             forgetOlderRuns();
+        });
+
+    // A pipeline event: it acts on the newest simulated pipeline run that is a target, and can't apply with none.
+    private void registerPipeline(string id, string label, string noTarget, Func<StartedPipeline, bool> isTarget, Func<StartedPipeline, StartedPipeline> change) =>
+        register(id, label, OpsArea, AwsGroup, () => _pipelines.Any(isTarget) ? null : noTarget, () =>
+        {
+            var index = _pipelines.FindLastIndex(pipeline => isTarget(pipeline));
+            _pipelines[index] = change(_pipelines[index]);
         });
 
     private static SimulationView view(Simulation simulation)
@@ -474,6 +569,75 @@ public sealed class Simulator
     private static string headSha(StartedRun run) =>
         Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(BitConverter.GetBytes(run.Id)));
 
+    private static bool live(StartedPipeline pipeline) => pipeline.Status is PipelineStatus.Running or PipelineStatus.Waiting;
+
+    private static IReadOnlyList<SimulatedStage> stagesOf(StartedPipeline pipeline) => pipeline.Pipeline.Approval ? StagesWithApproval : Stages;
+
+    // The index of the pipeline's approval stage, or -1 when it has none.
+    private static int approvalOf(StartedPipeline pipeline) => stagesOf(pipeline).ToList().IndexOf(Approve);
+
+    // The pipeline on another of its stages, from now: an approval stage holds it waiting, as AWS does.
+    private StartedPipeline onStage(StartedPipeline pipeline, int stage) => pipeline with
+    {
+        Stage = stage,
+        Status = stagesOf(pipeline)[stage].Kind == StageKind.Approval ? PipelineStatus.Waiting : PipelineStatus.Running,
+        StageSince = _clock.GetUtcNow(),
+    };
+
+    // The index, in the order pipelines start, of the next one that isn't already running; null when every one is.
+    private int? nextPipeline()
+    {
+        for (var offset = 0; offset < BoundPipelines.Count; offset++)
+        {
+            var index = (_pipelinesUsed + offset) % BoundPipelines.Count;
+            if (!_pipelines.Any(pipeline => pipeline.Pipeline == BoundPipelines[index] && live(pipeline)))
+                return index;
+        }
+        return null;
+    }
+
+    // A new run of the next pipeline, on its first stage. AWS shows only a pipeline's latest run: an earlier, finished
+    // one is never read again.
+    private void startPipeline()
+    {
+        var index = nextPipeline()!.Value;
+        var pipeline = BoundPipelines[index];
+        _pipelinesUsed = index + 1;
+        _pipelines.RemoveAll(earlier => earlier.Pipeline == pipeline);
+        var now = _clock.GetUtcNow();
+        _pipelines.Add(new StartedPipeline(_pipelinesStarted, pipeline, PipelineStatus.Running, 0, now, now, null, null, null));
+        _pipelinesStarted++;
+    }
+
+    // A simulated repo's pipelines, shaped as the real reader shapes AWS's answer: the latest run of each bound
+    // pipeline that has run, in the order they are bound.
+    private AwsRepo pipelines(SimulatedRepo repo, DateTimeOffset now) => new(
+        repo.Name, repo.AwsAccountId!, "ok", null, null,
+        [.. repo.Pipelines.SelectMany(bound => _pipelines.Where(run => run.Pipeline == bound)).Select(run => shown(run, now))]);
+
+    // One pipeline run as the real reader reports it: how long only for the stage it is running or waiting on, no
+    // stage number once it has succeeded, and a message and a stage only when it failed.
+    private static PipelineRunView shown(StartedPipeline run, DateTimeOffset now)
+    {
+        var failed = run.Status == PipelineStatus.Failed;
+        var succeeded = run.Status == PipelineStatus.Succeeded;
+        var here = run.Status switch
+        {
+            PipelineStatus.Running => "running",
+            PipelineStatus.Waiting => "waiting",
+            _ => "failed",
+        };
+        var stages = stagesOf(run).Select((stage, index) => new PipelineStageView(
+            stage.Name,
+            succeeded || index < run.Stage ? "done" : index == run.Stage ? here : "notReached",
+            index == run.Stage && live(run) ? (int)Math.Max(0, (now - run.StageSince).TotalSeconds) : null)).ToList();
+        return new PipelineRunView(
+            run.Pipeline.Name, run.Pipeline.Branch, succeeded ? "succeeded" : here,
+            PipelineTitles[run.Number % PipelineTitles.Count],
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(BitConverter.GetBytes(run.Number)))[..7],
+            run.StartedAt, run.FinishedAt, succeeded ? null : run.Stage + 1, stages, failed ? stages[run.Stage].Name : null, run.Error, run.LogLines);
+    }
+
     // Every simulated source's read, reported through the entry points the real readers use. Called under the lock.
     private void read()
     {
@@ -487,7 +651,7 @@ public sealed class Simulator
             accountReads(Repos.Select(repo => repo.GitHubAccountId), now)));
         var deploying = Repos.Where(repo => repo.AwsAccountId is not null && repo.Pipelines.Count > 0).ToList();
         sources.AwsRead(new AwsSource(
-            deploying.ToDictionary(repo => repo.Name, repo => new AwsRepo(repo.Name, repo.AwsAccountId!, "ok", null, null, []), StringComparer.OrdinalIgnoreCase),
+            deploying.ToDictionary(repo => repo.Name, repo => pipelines(repo, now), StringComparer.OrdinalIgnoreCase),
             accountReads(deploying.Select(repo => repo.AwsAccountId!), now)));
     }
 
@@ -563,6 +727,54 @@ public sealed class Simulator
     /// <param name="FinishedAt">When it finished; null until then.</param>
     private sealed record StartedRun(
         long Id, string Repo, string Branch, SimulatedWorkflow Workflow, RunStatus Status, int Job, int Step, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt);
+
+    /// <summary>What a pipeline stage's action is.</summary>
+    private enum StageKind
+    {
+        /// <summary>Fetches the commit.</summary>
+        Source,
+
+        /// <summary>A CodeBuild build: it has a log when it fails.</summary>
+        Build,
+
+        /// <summary>A manual approval: the pipeline waits on someone.</summary>
+        Approval,
+    }
+
+    /// <summary>One stage of a simulated pipeline.</summary>
+    /// <param name="Name">The stage's name.</param>
+    /// <param name="Kind">What its action is.</param>
+    private sealed record SimulatedStage(string Name, StageKind Kind);
+
+    /// <summary>Where a simulated pipeline run stands.</summary>
+    private enum PipelineStatus
+    {
+        /// <summary>On one of its stages.</summary>
+        Running,
+
+        /// <summary>Held on its approval stage.</summary>
+        Waiting,
+
+        /// <summary>Finished, failed at the stage it was on.</summary>
+        Failed,
+
+        /// <summary>Finished, every stage done.</summary>
+        Succeeded,
+    }
+
+    /// <summary>A simulated pipeline's latest run.</summary>
+    /// <param name="Number">Which run the simulator started, counted from 0: its commit and title come from it.</param>
+    /// <param name="Pipeline">The bound pipeline it is a run of.</param>
+    /// <param name="Status">Where it stands.</param>
+    /// <param name="Stage">The index of the stage it is on, or failed at.</param>
+    /// <param name="StartedAt">When it started.</param>
+    /// <param name="StageSince">When it reached the stage it is on.</param>
+    /// <param name="FinishedAt">When it finished; null until then.</param>
+    /// <param name="Error">The failed action's message; null unless it failed.</param>
+    /// <param name="LogLines">The failed build's last log lines; null unless a build failed.</param>
+    private sealed record StartedPipeline(
+        int Number, SimulatedPipeline Pipeline, PipelineStatus Status, int Stage, DateTimeOffset StartedAt, DateTimeOffset StageSince,
+        DateTimeOffset? FinishedAt, string? Error, IReadOnlyList<string>? LogLines);
 }
 
 /// <summary>
