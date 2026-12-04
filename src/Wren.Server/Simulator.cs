@@ -83,6 +83,9 @@ public sealed class Simulator
     /// <summary>The group for simulated Claude sessions.</summary>
     public const string SessionsGroup = "Claude sessions";
 
+    /// <summary>The group for simulated GitHub Actions runs.</summary>
+    public const string GitHubGroup = "GitHub";
+
     /// <summary>The simulated accounts, from the design sample.</summary>
     public static IReadOnlyList<SimulatedAccount> Accounts { get; } =
     [
@@ -141,9 +144,23 @@ public sealed class Simulator
 
     private const string TaskListTool = "mcp__ccd_turn__update_plan";
     private const string NoneWorking = "No simulated session is Working";
+    private const string NoneRunning = "No simulated run is running";
 
     // How long ago a restored session last reported: the "last known, N min ago" on its row.
     private static readonly TimeSpan RestoredAgo = TimeSpan.FromMinutes(12);
+
+    // The simulated workflows, in the order runs are queued; the list goes round. The third's name is long enough to
+    // wrap. "Several workflows start at once" starts one run of each.
+    private static readonly IReadOnlyList<SimulatedWorkflow> Workflows =
+    [
+        new("ci.yml", 240, [new("build", ["Checkout", "Restore", "Build"]), new("test", ["Unit tests", "Integration tests", "Upload results"])]),
+        new("e2e.yml", 360, [new("e2e", ["Checkout", "Install browsers", "Playwright tests", "Upload report"])]),
+        new("build-test-and-publish-admin-container-image.yml", 420,
+            [new("build", ["Checkout", "Build image", "Scan image"]), new("publish", ["Sign in to the registry", "Push image"])]),
+    ];
+
+    // How many times its usual time the slow run has been running: well past the twice that Ops flags.
+    private const int SlowTimes = 3;
 
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
@@ -152,8 +169,11 @@ public sealed class Simulator
     private readonly Lock _lock = new();
     private readonly List<Simulation> _catalog = [];
     private readonly List<StartedSession> _sessions = [];
+    private readonly List<StartedRun> _runs = [];
     private int _started;
     private int _samplesUsed;
+    private int _runsStarted;
+    private int _workflowsUsed;
     private DateTimeOffset? _readingSince;
 
     /// <summary>Registers every simulation.</summary>
@@ -198,6 +218,22 @@ public sealed class Simulator
         registerSession("session-last-known", "A session is restored, last known", "No simulated session to restore",
             view => view.State != SessionState.Ended && !view.LastKnown,
             restore);
+
+        register("run-queued", "A run is queued", OpsArea, GitHubGroup, () => null, queueRun);
+        registerRun("run-starts", "A queued run starts", "No simulated run is queued",
+            run => run.Status == RunStatus.Queued,
+            run => run with { Status = RunStatus.Running, StartedAt = _clock.GetUtcNow() });
+        registerRun("run-advances", "A run moves to its next step", "No running simulated run has a step left",
+            run => running(run) && !onLastStep(run),
+            run => run.Step + 1 < run.Workflow.Jobs[run.Job].Steps.Count ? run with { Step = run.Step + 1 } : run with { Job = run.Job + 1, Step = 0 });
+        registerRun("run-passes", "A run passes", NoneRunning, running,
+            run => run with { Status = RunStatus.Passed, FinishedAt = _clock.GetUtcNow() });
+        registerRun("run-fails", "A run fails at its step", NoneRunning, running,
+            run => run with { Status = RunStatus.Failed, FinishedAt = _clock.GetUtcNow() });
+        registerRun("run-cancelled", "A run is cancelled", "No simulated run is queued or running", live, _ => null);
+        registerRun("run-slow", "A run takes far longer than usual", NoneRunning, running,
+            run => run with { StartedAt = _clock.GetUtcNow() - TimeSpan.FromSeconds(run.Workflow.UsualSeconds * SlowTimes + 30) });
+        register("runs-start-together", "Several workflows start at once", OpsArea, GitHubGroup, () => null, startTogether);
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -251,8 +287,11 @@ public sealed class Simulator
         lock (_lock)
         {
             _sessions.Clear();
+            _runs.Clear();
             _started = 0;
             _samplesUsed = 0;
+            _runsStarted = 0;
+            _workflowsUsed = 0;
             _readingSince = null;
             _mode.SimulatedBoard.Clear();
             _mode.SimulatedSources.Clear();
@@ -280,6 +319,19 @@ public sealed class Simulator
     // A session event: it acts on the newest simulated session the board shows as a target, and can't apply with none.
     private void registerSession(string id, string label, string noTarget, Func<SessionView, bool> isTarget, Action<StartedSession> fire) =>
         register(id, label, OpsArea, SessionsGroup, () => newest(isTarget) is null ? noTarget : null, () => fire(newest(isTarget)!));
+
+    // A run event: it acts on the newest simulated run that is a target, and can't apply with none. `change` answers
+    // the run as it is afterwards, or null when it leaves GitHub's list (cancelled).
+    private void registerRun(string id, string label, string noTarget, Func<StartedRun, bool> isTarget, Func<StartedRun, StartedRun?> change) =>
+        register(id, label, OpsArea, GitHubGroup, () => _runs.Any(isTarget) ? null : noTarget, () =>
+        {
+            var index = _runs.FindLastIndex(run => isTarget(run));
+            if (change(_runs[index]) is { } changed)
+                _runs[index] = changed;
+            else
+                _runs.RemoveAt(index);
+            forgetOlderRuns();
+        });
 
     private static SimulationView view(Simulation simulation)
     {
@@ -353,6 +405,75 @@ public sealed class Simulator
     private static string worktreeOf(StartedSession session) =>
         $"{Repos.First(repo => repo.Name == session.Repo).Folder}-{session.Branch}";
 
+    private static bool running(StartedRun run) => run.Status == RunStatus.Running;
+
+    private static bool live(StartedRun run) => run.Status is RunStatus.Queued or RunStatus.Running;
+
+    private static bool onLastStep(StartedRun run) =>
+        run.Job == run.Workflow.Jobs.Count - 1 && run.Step == run.Workflow.Jobs[run.Job].Steps.Count - 1;
+
+    // The next workflow's run, queued.
+    private void queueRun()
+    {
+        addRun(Workflows[_workflowsUsed % Workflows.Count], RunStatus.Queued);
+        _workflowsUsed++;
+    }
+
+    // One run of every workflow, all running on one repo and branch.
+    private void startTogether()
+    {
+        foreach (var workflow in Workflows)
+            addRun(workflow, RunStatus.Running);
+    }
+
+    // A new run on the newest simulated session's repo and branch, so it joins the situation on the board; with no
+    // session, on the first repo's first deploy branch.
+    private void addRun(SimulatedWorkflow workflow, RunStatus status)
+    {
+        var (repo, branch) = _sessions.Count > 0 ? (_sessions[^1].Repo, _sessions[^1].Branch) : (Repos[0].Name, Repos[0].DeployBranches[0]);
+        _runsStarted++;
+        _runs.Add(new StartedRun(1000 + _runsStarted, repo, branch, workflow, status, 0, 0, _clock.GetUtcNow(), null));
+    }
+
+    // GitHub shows only the latest finished run of a workflow on a branch: an older one is never read again.
+    private void forgetOlderRuns()
+    {
+        var latest = _runs.Where(run => !live(run)).GroupBy(run => (run.Repo, run.Workflow.File, run.Branch)).Select(group => group.Last()).ToHashSet();
+        _runs.RemoveAll(run => !live(run) && !latest.Contains(run));
+    }
+
+    // A simulated repo's Actions, shaped as the real reader shapes GitHub's answer: every queued or running run,
+    // newest first, then the latest finished run of each workflow on each branch (failed ones as runs, passed ones
+    // summed up).
+    private ActionsRepo actions(SimulatedRepo repo)
+    {
+        var runs = _runs.Where(run => run.Repo == repo.Name).Reverse().ToList();
+        var finished = runs.Where(run => !live(run)).ToList();
+        var passed = finished.Where(run => run.Status == RunStatus.Passed).ToList();
+        return new ActionsRepo(
+            repo.Name, repo.GitHubAccountId, "ok", null, null,
+            [.. runs.Where(live).Concat(finished.Where(run => run.Status == RunStatus.Failed)).Select(shown)],
+            passed.Count == 0 ? null : new ActionsPassed(passed.Count, [.. passed.Select(run => run.Branch).Distinct(StringComparer.Ordinal)]),
+            [.. finished.Select(run => new FinishedRun(run.Workflow.File, run.Branch, run.Status == RunStatus.Passed, run.FinishedAt!.Value, headSha(run)))]);
+    }
+
+    // One run as the real reader reports it: no job or step while queued, a usual time only while running, and how
+    // long it ran once failed. GitHub gives no failure message, so neither does this.
+    private static ActionsRun shown(StartedRun run)
+    {
+        if (run.Status == RunStatus.Queued)
+            return new ActionsRun(run.Id, run.Workflow.File, run.Branch, "queued", null, null, run.StartedAt, null, null, null);
+        var job = run.Workflow.Jobs[run.Job];
+        var step = new ActionsStep(job.Steps[run.Step], run.Step + 1, job.Steps.Count);
+        return run.Status == RunStatus.Running
+            ? new ActionsRun(run.Id, run.Workflow.File, run.Branch, "running", job.Name, step, run.StartedAt, run.Workflow.UsualSeconds, null, null)
+            : new ActionsRun(run.Id, run.Workflow.File, run.Branch, "failed", job.Name, step, run.StartedAt, null, (int)Math.Max(0, (run.FinishedAt!.Value - run.StartedAt).TotalSeconds), null);
+    }
+
+    // A made-up commit for a run, the same each time it is read.
+    private static string headSha(StartedRun run) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(BitConverter.GetBytes(run.Id)));
+
     // Every simulated source's read, reported through the entry points the real readers use. Called under the lock.
     private void read()
     {
@@ -362,7 +483,7 @@ public sealed class Simulator
 
         sources.LocalGitRead(Repos.ToDictionary(repo => repo.Name, repo => localGit(repo, now), StringComparer.OrdinalIgnoreCase));
         sources.GitHubRead(new GitHubSource(
-            Repos.ToDictionary(repo => repo.Name, repo => new ActionsRepo(repo.Name, repo.GitHubAccountId, "ok", null, null, [], null, []), StringComparer.OrdinalIgnoreCase),
+            Repos.ToDictionary(repo => repo.Name, actions, StringComparer.OrdinalIgnoreCase),
             accountReads(Repos.Select(repo => repo.GitHubAccountId), now)));
         var deploying = Repos.Where(repo => repo.AwsAccountId is not null && repo.Pipelines.Count > 0).ToList();
         sources.AwsRead(new AwsSource(
@@ -402,6 +523,46 @@ public sealed class Simulator
     /// <param name="Branch">Its branch.</param>
     /// <param name="Prompt">What it is asked each time it goes Working.</param>
     private sealed record StartedSession(string Id, string Repo, string Branch, string Prompt);
+
+    /// <summary>One job of a simulated workflow.</summary>
+    /// <param name="Name">The job's name.</param>
+    /// <param name="Steps">Its steps' names, in order.</param>
+    private sealed record SimulatedJob(string Name, IReadOnlyList<string> Steps);
+
+    /// <summary>A simulated Actions workflow.</summary>
+    /// <param name="File">Its workflow file, "ci.yml".</param>
+    /// <param name="UsualSeconds">How long it usually takes.</param>
+    /// <param name="Jobs">Its jobs, in the order a run goes through them.</param>
+    private sealed record SimulatedWorkflow(string File, int UsualSeconds, IReadOnlyList<SimulatedJob> Jobs);
+
+    /// <summary>Where a simulated run stands.</summary>
+    private enum RunStatus
+    {
+        /// <summary>Waiting for a runner.</summary>
+        Queued,
+
+        /// <summary>On one of its steps.</summary>
+        Running,
+
+        /// <summary>Finished, failed at the step it was on.</summary>
+        Failed,
+
+        /// <summary>Finished, passed.</summary>
+        Passed,
+    }
+
+    /// <summary>A simulated Actions run the simulator started.</summary>
+    /// <param name="Id">Its run id.</param>
+    /// <param name="Repo">Its simulated repo.</param>
+    /// <param name="Branch">The branch it runs on.</param>
+    /// <param name="Workflow">Its workflow.</param>
+    /// <param name="Status">Where it stands.</param>
+    /// <param name="Job">The index of the job it is on, or failed in.</param>
+    /// <param name="Step">The index, in that job, of the step it is on, or failed at.</param>
+    /// <param name="StartedAt">When it started, or was queued.</param>
+    /// <param name="FinishedAt">When it finished; null until then.</param>
+    private sealed record StartedRun(
+        long Id, string Repo, string Branch, SimulatedWorkflow Workflow, RunStatus Status, int Job, int Step, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt);
 }
 
 /// <summary>

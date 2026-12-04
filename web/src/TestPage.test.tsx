@@ -130,6 +130,68 @@ test('with a Working session its events can be fired, each by its own id', () =>
     expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+/** The GitHub group as the server sends it (#37): `available` names the run events that have a target. */
+function gitHubCatalog(available: string[]): TestState {
+  const events: [string, string, string][] = [
+    ['run-queued', 'A run is queued', ''],
+    ['run-starts', 'A queued run starts', 'No simulated run is queued'],
+    ['run-advances', 'A run moves to its next step', 'No running simulated run has a step left'],
+    ['run-passes', 'A run passes', 'No simulated run is running'],
+    ['run-fails', 'A run fails at its step', 'No simulated run is running'],
+    ['run-cancelled', 'A run is cancelled', 'No simulated run is queued or running'],
+    ['run-slow', 'A run takes far longer than usual', 'No simulated run is running'],
+    ['runs-start-together', 'Several workflows start at once', ''],
+  ];
+  return {
+    testMode: true,
+    areas: [
+      {
+        id: 'ops',
+        name: 'Ops',
+        groups: [
+          { name: 'Claude sessions', events: [{ id: 'session-start', label: 'A session starts', available: true, unavailable: null }] },
+          {
+            name: 'GitHub',
+            events: events.map(([id, label, why]) => ({ id, label, available: available.includes(id), unavailable: available.includes(id) ? null : why })),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test('the GitHub group draws every run event; with no run, only queueing and starting several can be fired', () => {
+  const calls = show(gitHubCatalog(['run-queued', 'runs-start-together']));
+
+  const buttons = within(screen.getByRole('group', { name: 'GitHub' })).getAllByRole('button') as HTMLButtonElement[];
+  expect(buttons).toHaveLength(8);
+  expect(buttons.filter((button) => !button.disabled).map((button) => button.textContent)).toEqual(['A run is queued', 'Several workflows start at once']);
+  expect((screen.getByRole('button', { name: 'A queued run starts' }) as HTMLButtonElement).title).toBe('No simulated run is queued');
+  expect((screen.getByRole('button', { name: 'A run fails at its step' }) as HTMLButtonElement).title).toBe('No simulated run is running');
+
+  fireEvent.click(screen.getByRole('button', { name: 'A run passes' }));
+  expect(calls.fire).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Several workflows start at once' }));
+  expect(calls.fire).toHaveBeenLastCalledWith('runs-start-together');
+});
+
+test('with a run running its events can be fired, each by its own id', () => {
+  const calls = show(gitHubCatalog(['run-queued', 'run-advances', 'run-passes', 'run-fails', 'run-cancelled', 'run-slow', 'runs-start-together']));
+
+  for (const [name, id] of [
+    ['A run moves to its next step', 'run-advances'],
+    ['A run passes', 'run-passes'],
+    ['A run fails at its step', 'run-fails'],
+    ['A run is cancelled', 'run-cancelled'],
+    ['A run takes far longer than usual', 'run-slow'],
+  ]) {
+    fireEvent.click(within(screen.getByRole('group', { name: 'GitHub' })).getByRole('button', { name }));
+    expect(calls.fire).toHaveBeenLastCalledWith(id);
+  }
+  // Nothing is queued.
+  expect((screen.getByRole('button', { name: 'A queued run starts' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
 test('while test mode is off the switch says so, and nothing can be fired or reset', () => {
   const calls = show(catalog(false));
 
