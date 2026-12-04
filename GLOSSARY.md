@@ -48,6 +48,12 @@ One running Claude Code conversation on this machine, belonging to the watched r
 runs in.
 _Avoid_: Agent, chat
 
+**Test mode**:
+Ops and Work show simulated data only, never mixed with real, with a marker saying so. Simulated
+sessions, repos, accounts and sources are the same things with made-up contents, fired from the Test
+page. It is off whenever Wren starts.
+_Avoid_: Demo mode, sandbox, fake data
+
 ## Session states
 
 **Working**:

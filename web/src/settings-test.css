@@ -1,0 +1,131 @@
+/*
+ * The Test page (#34). No board from Design yet: built from the Settings patterns (settings.css, settings-home.css),
+ * and flagged for the walk.
+ */
+
+.st-mode {
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.st-mode-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-mode-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+/* The switch: a track and knob with the word beside it, amber while on, the color the test-data marker uses. */
+.st-switch {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 12px 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 8px;
+  border: 1.5px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.st-switch[data-size='large'] {
+  min-height: 48px;
+  font-size: 16px;
+}
+
+.st-switch:hover {
+  border-color: var(--muted);
+}
+
+.st-switch-track {
+  width: 38px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--line);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 3px;
+  box-sizing: border-box;
+}
+
+.st-switch-knob {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.12s;
+}
+
+.st-switch[aria-checked='true'] {
+  border-color: var(--waiting);
+}
+
+.st-switch[aria-checked='true'] .st-switch-track {
+  background: var(--waiting);
+}
+
+.st-switch[aria-checked='true'] .st-switch-knob {
+  background: var(--bg);
+  transform: translateX(16px);
+}
+
+.st-group {
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.st-group-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.st-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.st-empty {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.st-reset {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* The Test entry on Settings home. */
+.st-entry {
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.st-entry-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 14px;
+}

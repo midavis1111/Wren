@@ -98,6 +98,8 @@ export const areas: Area[] = [
     tools: [
       { id: 'accounts', name: 'Accounts', built: true },
       { id: 'watched-repos', name: 'Watched repos', built: true },
+      // Test mode (#34): its own page, where Ops is switched to simulated data and simulations are fired.
+      { id: 'test', name: 'Test', built: true },
     ],
   },
 ];

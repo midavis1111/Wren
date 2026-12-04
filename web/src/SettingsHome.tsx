@@ -47,6 +47,10 @@ import {
   WatchedRepoRow,
 } from './SettingsParts';
 import './settings-home.css';
+import './settings-test.css';
+
+/** Where the Test page is (#34). */
+const TEST_HREF = '/settings/test';
 
 /** Which dialog is open over the page: adding an account (on a provider), or replacing one's token or profile. */
 type DialogState = { provider?: Provider; replace?: Account } | null;
@@ -165,6 +169,7 @@ function HomeBody({ settings, now, layout, section, open: setDialog }: SettingsP
         <h1 className="sh-title">Settings</h1>
         <p className="sh-lead">Ops is empty because nothing is connected yet. Three steps, about five minutes. You only do this once.</p>
         <DayOne settings={settings} open={setDialog} />
+        <TestEntry />
       </div>
     );
   }
@@ -198,6 +203,7 @@ function HomeBody({ settings, now, layout, section, open: setDialog }: SettingsP
         <div className="sh-column">
           <AccountsSection {...shared} />
           <OnThisPc settings={settings} now={now} />
+          <TestEntry />
         </div>
         <WatchedSection settings={settings} />
       </div>
@@ -402,6 +408,26 @@ function OnThisPc({ settings, now }: { settings: Settings; now: Date }) {
   );
 }
 
+// ---------- Test ----------
+
+/** The way to the Test page: Ops on simulated data. Listed here so Ops itself stays clean. */
+function TestEntry() {
+  return (
+    <section className="sh-section" aria-label="Test">
+      <SectionTitle title="Test" />
+      <Panel className="st-entry">
+        <span className="st-entry-text">
+          <strong>Test mode</strong>
+          <span className="sh-faint">See Ops working on simulated data: sessions, runs and deploys you fire yourself.</span>
+        </span>
+        <LinkButton href={TEST_HREF} size="small">
+          Open Test
+        </LinkButton>
+      </Panel>
+    </section>
+  );
+}
+
 // ---------- Watched repos ----------
 
 function WatchedSection({ settings }: { settings: Settings }) {
@@ -510,6 +536,9 @@ function StripSummary({ settings, now, run, dayOne }: Shared & { dayOne: boolean
       )}
       <span className="spacer" />
       {!dayOne && <CheckEverything run={run} size="large" />}
+      <LinkButton href={TEST_HREF} kind="ghost" size="large">
+        Test mode
+      </LinkButton>
       <p className="sh-strip-hint">Picking repos and branches is easier at the desk: open Settings in a window.</p>
     </aside>
   );

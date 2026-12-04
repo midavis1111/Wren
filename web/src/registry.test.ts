@@ -19,7 +19,7 @@ const known: Record<string, string[]> = {
   Ops: ['AWS pipelines', 'GitHub Actions', 'Cache health'],
   Payments: ['Transaction lookup', 'Reference library'],
   Work: ['Specs', 'Ready to start', 'Pull requests'],
-  Settings: ['Accounts', 'Watched repos'],
+  Settings: ['Accounts', 'Watched repos', 'Test'],
 };
 
 test('the registry lists the four areas plus Settings, with every known tool', () => {
@@ -45,7 +45,7 @@ test('Utilities and Payments list their tools on the side; Ops and Work show sec
 test('Settings’ sections are built, so Jump to a tool finds them', () => {
   const settings = areas.find((area) => area.id === 'settings')!;
 
-  expect(settings.tools.map((tool) => `${tool.id}:${tool.built}`)).toEqual(['accounts:true', 'watched-repos:true']);
+  expect(settings.tools.map((tool) => `${tool.id}:${tool.built}`)).toEqual(['accounts:true', 'watched-repos:true', 'test:true']);
 });
 
 test('every tool carries a built flag, and ids are unique within their area', () => {

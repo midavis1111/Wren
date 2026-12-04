@@ -71,6 +71,36 @@ for (const layout of ['normal', 'strip'] as const) {
   });
 }
 
+for (const layout of ['normal', 'strip'] as const) {
+  test(`${layout}: in test mode every Ops screen says it shows test data, with the way out`, () => {
+    const leave = vi.fn();
+    const busy = board([{ repo: 'laurens-hope/laurens-hope-site', sessions: [session({ id: 'sim-0001' })] }]);
+    const screens: [Board | null, string | null][] = [
+      [null, null],
+      [board([]), null],
+      [busy, null],
+      [busy, 'laurens-hope/laurens-hope-site'],
+    ];
+
+    for (const [value, repo] of screens) {
+      const view = render(<OpsView board={value} now={now} layout={layout} repo={repo} testMode onLeaveTestMode={leave} />);
+      const marker = screen.getByRole('status', { name: 'Test data' });
+      expect(marker.textContent).toContain('Test data');
+      expect(marker.closest('.ops-test')?.getAttribute('data-layout')).toBe(layout);
+      fireEvent.click(within(marker).getByRole('button', { name: 'Turn off test mode' }));
+      view.unmount();
+    }
+    expect(leave).toHaveBeenCalledTimes(screens.length);
+  });
+
+  test(`${layout}: outside test mode there is no test-data marker`, () => {
+    show(board([]), { layout });
+
+    expect(screen.queryByRole('status', { name: 'Test data' })).toBeNull();
+    expect(document.querySelector('.ops-test')).toBeNull();
+  });
+}
+
 test('with only ended sessions, it says none are running and still lists the quiet repos', () => {
   show(board([{ repo: 'a/done', sessions: [session({ id: 'e', state: 'ended' })] }]), { layout: 'strip' });
 

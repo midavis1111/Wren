@@ -1142,6 +1142,83 @@ kbd {
   background: color-mix(in srgb, var(--status-failed) 12%, transparent);
 }
 
+/*
+ * Test mode's marker (#35): a bar across the top of every Ops screen while Ops shows simulated data, with the way
+ * out. The screen scrolls under it. No board from Design yet: flagged for the walk.
+ */
+.ops-test {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ops-test-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ops-test-marker {
+  flex-shrink: 0;
+  min-height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 20px;
+  background: color-mix(in srgb, var(--waiting) 16%, var(--bg));
+  border-bottom: 2px solid var(--waiting);
+}
+
+.ops-test-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--waiting);
+}
+
+.ops-test-words {
+  font-size: 14px;
+}
+
+.ops-test-off {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--waiting);
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ops-test-off:hover {
+  background: color-mix(in srgb, var(--waiting) 22%, transparent);
+}
+
+/* On the strip it reads from arm's length, and its button is a 48px touch target. */
+.ops-test[data-layout='strip'] .ops-test-marker {
+  min-height: 64px;
+}
+
+.ops-test[data-layout='strip'] .ops-test-title {
+  font-size: 24px;
+}
+
+.ops-test[data-layout='strip'] .ops-test-words {
+  font-size: 20px;
+}
+
+.ops-test[data-layout='strip'] .ops-test-off {
+  min-height: 48px;
+  padding: 0 18px;
+  font-size: 16px;
+}
+
 /* How Ops points to Settings: a broken account's red pill, the line under the summary bar, and a section it can't read. */
 .ops-source[data-tone='broken'] {
   padding: 0;

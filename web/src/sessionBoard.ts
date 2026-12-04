@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { Sources } from './opsModel';
 
-/** Where the server streams the session board (Server-Sent Events, one `board` event per change). */
+/**
+ * Where the server streams the session board (Server-Sent Events): a `mode` event saying whether test mode is on,
+ * then one `board` event per change and one `sources` event per read, from the real set or test mode's simulated one.
+ */
 export const BOARD_STREAM = '/api/ops/board';
 
 /** Where a page dismisses a failure pop-up, for every open window. */
@@ -129,12 +132,14 @@ export function taskProgress(tasks: TaskStep[] | null): TaskProgress | null {
 /**
  * The live board: null until the server sends the first one, then the latest. `streamDown` is true while the
  * stream is broken, a second sign (beside the health check) that what's on screen is stale. EventSource
- * reconnects on its own, and the server sends the whole board again when it does.
+ * reconnects on its own, and the server sends the whole board again when it does. `testMode` is true while the
+ * server is sending simulated data only (test mode); a switch re-sends the whole board and every source.
  */
-export function useBoard(): { board: Board | null; sources: Sources | null; streamDown: boolean } {
+export function useBoard(): { board: Board | null; sources: Sources | null; streamDown: boolean; testMode: boolean } {
   const [board, setBoard] = useState<Board | null>(null);
   const [sources, setSources] = useState<Sources | null>(null);
   const [streamDown, setStreamDown] = useState(false);
+  const [testMode, setTestMode] = useState(false);
 
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
@@ -145,11 +150,12 @@ export function useBoard(): { board: Board | null; sources: Sources | null; stre
     });
     // The polled sources (Local git, GitHub, AWS) come on the same stream, whole, after each read.
     source.addEventListener('sources', (event) => setSources(JSON.parse((event as MessageEvent<string>).data) as Sources));
+    source.addEventListener('mode', (event) => setTestMode((JSON.parse((event as MessageEvent<string>).data) as { testMode: boolean }).testMode));
     source.addEventListener('error', () => setStreamDown(true));
     return () => source.close();
   }, []);
 
-  return { board, sources, streamDown };
+  return { board, sources, streamDown, testMode };
 }
 
 /** Dismisses a failure pop-up in every window; keepalive so it lands even as the page navigates away. */

@@ -8,6 +8,7 @@ import { AreaIcon, SearchIcon, StaleIcon } from './icons';
 import { useDialogFocus } from './dialogFocus';
 import { OpsBoard, sessionAnchor } from './OpsBoard';
 import { SettingsPage } from './Settings';
+import { TestPage } from './TestPage';
 import { dismissFailure, useBoard, waitingCount, type FailureView } from './sessionBoard';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
@@ -27,7 +28,7 @@ export function Shell({ registry, page }: ShellProps) {
   const layout = useLayout();
   const status = useServerStatus();
   // One board stream per window, in every area: the Waiting count and failure pop-ups show everywhere.
-  const { board, sources, streamDown } = useBoard();
+  const { board, sources, streamDown, testMode } = useBoard();
   const nav = useMemo(() => buildNavigation(registry), [registry]);
   const area = nav.find((candidate) => candidate.id === page.areaId);
   const tool = area?.tools.find((candidate) => candidate.id === page.toolId);
@@ -35,14 +36,16 @@ export function Shell({ registry, page }: ShellProps) {
 
   // App sends every address without a page to one that has one, so there is no "Not found" here.
   // Ops's own address, with no section open, is the session board. Settings draws its own page, a tool's
-  // address opening it at that section.
+  // address opening it at that section; its Test tool is a page of its own.
   const content =
-    area?.id === 'settings' ? (
+    area?.id === 'settings' && tool?.id === 'test' ? (
+      <TestPage testMode={testMode} board={board} sources={sources} />
+    ) : area?.id === 'settings' ? (
       <SettingsPage section={tool?.id} />
     ) : area && tool ? (
       toolPages[`${area.id}/${tool.id}`]?.()
     ) : area?.id === 'ops' ? (
-      <OpsBoard board={board} sources={sources} streamDown={streamDown} />
+      <OpsBoard board={board} sources={sources} streamDown={streamDown} testMode={testMode} />
     ) : null;
 
   // The Settings button goes to Settings' page, and isn't shown while it has no built tool.

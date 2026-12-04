@@ -144,7 +144,8 @@ public sealed record SourceView(SourceStatus Status, DateTimeOffset? Since);
 /// <summary>
 /// The board of known sessions, keyed by the hook payload's session id. Fed by the events endpoint, aged and
 /// checked by <see cref="OpsSweeper"/>, saved by <see cref="BoardStore"/> on every change so a restart doesn't
-/// blank it. Every open page subscribes and gets the whole board on each change.
+/// blank it. Every open page subscribes and gets the whole board on each change. Test mode's simulated board is a
+/// second one of these, kept in memory only (<see cref="InMemory"/>).
 /// </summary>
 public sealed partial class SessionBoard
 {
@@ -158,7 +159,7 @@ public sealed partial class SessionBoard
     public const int TextLimit = 2000;
 
     private readonly TimeProvider _clock;
-    private readonly BoardStore _store;
+    private readonly BoardStore? _store;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, SessionView> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _repoOf = new(StringComparer.Ordinal);
@@ -184,6 +185,27 @@ public sealed partial class SessionBoard
                 continue;
             _sessions[saved.Session.Id] = saved.Session with { LastKnown = true };
             _repoOf[saved.Session.Id] = saved.Repo;
+        }
+    }
+
+    private SessionBoard(TimeProvider clock) => _clock = clock;
+
+    /// <summary>
+    /// A board that is never saved and loads nothing: test mode's simulated board. Nothing sweeps it, so its sessions
+    /// stay until they are cleared.
+    /// </summary>
+    public static SessionBoard InMemory(TimeProvider clock) => new(clock);
+
+    /// <summary>Empties the board: every session, every pop-up, and a broken source.</summary>
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _sessions.Clear();
+            _repoOf.Clear();
+            _failures.Clear();
+            _brokenSince = null;
+            changedBoard(save: true);
         }
     }
 
@@ -424,7 +446,7 @@ public sealed partial class SessionBoard
     private void changedBoard(bool save)
     {
         if (save)
-            _store.Save(_sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session)).ToList());
+            _store?.Save(_sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session)).ToList());
         var board = view();
         foreach (var subscriber in _subscribers)
             subscriber.Writer.TryWrite(board);
