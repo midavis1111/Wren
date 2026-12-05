@@ -2376,3 +2376,162 @@ kbd {
 .ops[data-layout='strip'] .ops-repo-head {
   margin-top: -8px;
 }
+
+/* Asks (#44): what waits on Mike, at the top of its repo (board 3). Read from the chair on the Edge: no type under
+   15px, buttons 48-64px tall. No board of the open card or the stack yet: those are #46. */
+.ops-asks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ops-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--waiting);
+  border-left-width: 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--waiting) 10%, var(--surface));
+  font-size: 15px;
+}
+
+.ops-ask-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ops-ask-label {
+  font-weight: 700;
+  font-size: 17px;
+  color: var(--waiting);
+}
+
+.ops-ask-branch {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-ask-age {
+  font-size: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ops-ask-tool {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.ops-ask-text {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--bg);
+  border-radius: 6px;
+}
+
+/* Folded: three lines, the rest behind Show all. */
+.ops-ask-text[data-open='false'] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.ops-ask-text[data-open='true'] {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ops-ask-more {
+  align-self: flex-start;
+  min-height: 48px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ops-ask-buttons {
+  display: flex;
+  gap: 10px;
+}
+
+.ops-ask-button {
+  flex: 1;
+  min-height: 56px;
+  max-height: 64px;
+  padding: 0 18px;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-ask-button[data-key='allow'] {
+  color: var(--bg);
+  background: var(--waiting);
+  border: 1px solid var(--waiting);
+}
+
+.ops-ask-button[data-key='deny'] {
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+}
+
+.ops-ask-button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.ops-ask-button:focus-visible,
+.ops-ask-more:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.ops-ask[data-refused] {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.ops-ask[data-refused] .ops-ask-label {
+  color: var(--muted);
+}
+
+.ops-ask-refused,
+.ops-ask-failed {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ops-ask-refused {
+  color: var(--muted);
+}
+
+.ops-ask-failed {
+  color: var(--status-failed);
+}

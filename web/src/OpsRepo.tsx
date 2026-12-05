@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { AskStack } from './OpsAsks';
 import { AreaIcon, BackIcon, CheckIcon, CrossIcon, RunningIcon } from './icons';
 import { taskProgress, type Board, type TaskStep } from './sessionBoard';
 import type { Layout } from './layout';
@@ -132,6 +133,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
               {activity && <NeedLine activity={activity} now={now} />}
             </div>
             <SourceNotices source={board.source} streamDown={streamDown} />
+            <AskStack asks={row?.asks ?? []} now={now} />
             {sessionsSection}
           </div>
           <div className="ops-repo-col">
@@ -165,6 +167,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
       <div className="ops-repo-grid">
         <div className="ops-repo-col">
           <SourceNotices source={board.source} streamDown={streamDown} />
+          <AskStack asks={row?.asks ?? []} now={now} />
           {sessionsSection}
           {actions}
         </div>

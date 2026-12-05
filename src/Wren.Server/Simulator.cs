@@ -334,6 +334,7 @@ public sealed class Simulator
             view => view.State is SessionState.YourTurn or SessionState.NeedsYou, goWorking);
         registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working, goYourTurn);
         registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working, needYou);
+        registerSession("session-asks", "A session asks to run a command (Allow / Deny on Ops)", NoneWorking, working, ask);
         registerSession("session-fails", "A session’s turn fails (rate limit)", NoneWorking, working,
             session => apply(session, "StopFailure", hookEvent => hookEvent with
             {
@@ -856,6 +857,18 @@ public sealed class Simulator
 
     private void needYou(StartedSession session) =>
         apply(session, "PermissionRequest", hookEvent => hookEvent with { ToolName = "Bash", ToolInput = json(new { command = LongCommand }) });
+
+    // The same PermissionRequest, held as an Ask through the entry point the asks endpoint uses. Nobody waits on its
+    // decision: answering it from Ops is what there is to see. With no page open it isn't held, as for a real one.
+    private void ask(StartedSession session)
+    {
+        var hookEvent = new SessionEvent(session.Id, "PermissionRequest", session.Repo, session.Branch, Cwd: worktreeOf(session))
+        {
+            ToolName = "Bash",
+            ToolInput = json(new { command = LongCommand, description = "Run the low-stock report tests" }),
+        };
+        _mode.SimulatedBoard.OpenAsk(hookEvent);
+    }
 
     private void newTaskList(StartedSession session) =>
         taskList(session, new { items = TaskSample.Select((content, index) => new { content, status = index == 0 ? TaskLists.InProgress : TaskLists.Pending }) });

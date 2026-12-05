@@ -273,7 +273,7 @@ public sealed partial class TestModeTests : IAsyncLifetime
         var sessions = Assert.Single(areas[0].GetProperty("groups").EnumerateArray(), group => group.GetProperty("name").GetString() == "Claude sessions");
         string[] expected =
         [
-            "session-start", "session-start-same-branch", "session-working", "session-your-turn", "session-needs-you", "session-fails",
+            "session-start", "session-start-same-branch", "session-working", "session-your-turn", "session-needs-you", "session-asks", "session-fails",
             "session-tasks", "session-task-advance", "subagent-start", "subagent-stop", "session-ends", "session-last-known",
         ];
         Assert.Equal(expected, sessions.GetProperty("events").EnumerateArray().Select(entry => entry.GetProperty("id").GetString()));

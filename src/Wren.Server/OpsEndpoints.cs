@@ -24,30 +24,29 @@ public static class OpsEndpoints
     /// <summary>Where a page dismisses a failure pop-up, for every open page. A data API under the same-origin guard.</summary>
     public const string DismissPath = "/api/ops/failures/dismiss";
 
+    /// <summary>
+    /// Where the session hook posts a PermissionRequest and waits for Mike's answer: the asks endpoint. Like the events
+    /// endpoint, it takes only requests no browser would send (ADR 0003).
+    /// </summary>
+    public const string AsksPath = "/api/ops/asks";
+
+    /// <summary>Where a page answers an Ask. A data API under the same-origin guard.</summary>
+    public const string AnswerPath = "/api/ops/asks/answer";
+
     /// <summary>Maps the Ops API.</summary>
     public static void MapOps(this IEndpointRouteBuilder app)
     {
         app.MapPost(EventsPath, receiveEventAsync);
+        app.MapPost(AsksPath, holdAskAsync);
+        app.MapPost(AnswerPath, answerAskAsync);
         app.MapGet(BoardPath, streamBoardAsync);
         app.MapPost(DismissPath, dismissAsync);
     }
 
     private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders)
     {
-        SessionEvent? sessionEvent;
-        try
-        {
-            sessionEvent = await JsonSerializer.DeserializeAsync<SessionEvent>(request.Body, EventJson, request.HttpContext.RequestAborted);
-        }
-        catch (JsonException)
-        {
-            sessionEvent = null;
-        }
-
-        // An event Wren can't read means the hook format may have changed: Ops says its source is broken rather
-        // than quietly showing fewer sessions.
-        if (sessionEvent is null || string.IsNullOrWhiteSpace(sessionEvent.SessionId)
-            || string.IsNullOrWhiteSpace(sessionEvent.HookEventName) || string.IsNullOrWhiteSpace(sessionEvent.Repo))
+        var sessionEvent = await readEventAsync(request);
+        if (sessionEvent is null)
         {
             board.MarkNotUnderstood();
             return Results.BadRequest();
@@ -58,6 +57,105 @@ public static class OpsEndpoints
         folders.Remember(sessionEvent);
         return Results.NoContent();
     }
+
+    // A hook event, or null when Wren can't read it. An event Wren can't read means the hook format may have changed:
+    // the caller marks Ops's source broken rather than quietly showing fewer sessions.
+    private static async Task<SessionEvent?> readEventAsync(HttpRequest request)
+    {
+        SessionEvent? sessionEvent;
+        try
+        {
+            sessionEvent = await JsonSerializer.DeserializeAsync<SessionEvent>(request.Body, EventJson, request.HttpContext.RequestAborted);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        return sessionEvent is null || string.IsNullOrWhiteSpace(sessionEvent.SessionId)
+            || string.IsNullOrWhiteSpace(sessionEvent.HookEventName) || string.IsNullOrWhiteSpace(sessionEvent.Repo)
+            ? null
+            : sessionEvent;
+    }
+
+    // The hook's PermissionRequest: put on the real board, then held until Mike answers it from a page, he answers in
+    // the session, the hook goes away, or AskLimit passes. With no page watching the real board (none open, or every
+    // one in test mode), nothing is held. Every way it ends without Mike's answer is no decision, so Claude Code
+    // carries on as it would without the hook.
+    private static async Task<IResult> holdAskAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders, TimeProvider clock)
+    {
+        var permission = await readEventAsync(request);
+        if (permission is null || permission.HookEventName != "PermissionRequest")
+        {
+            board.MarkNotUnderstood();
+            return Results.BadRequest();
+        }
+
+        folders.Remember(permission);
+        var held = board.OpenAsk(permission);
+        if (held is null)
+            return Results.Ok(new HookAnswer(null));
+
+        try
+        {
+            var decision = await held.Decision.WaitAsync(SessionBoard.AskLimit, clock, request.HttpContext.RequestAborted);
+            return Results.Ok(new HookAnswer(AskKeys.Word(decision)));
+        }
+        catch (TimeoutException)
+        {
+            board.CloseAsk(held.Id, AskState.TimedOut);
+        }
+        catch (OperationCanceledException)
+        {
+            // The hook went: Mike said No or pressed Esc in the session, or Claude Code gave up on it.
+            board.CloseAsk(held.Id, AskState.Released);
+        }
+        // An answer that got in first still counts.
+        return Results.Ok(new HookAnswer(AskKeys.Word(held.Decision.IsCompletedSuccessfully ? held.Decision.Result : null)));
+    }
+
+    // A page's answer. The key must be one Wren knows and one the Ask has; the first answer to an open Ask wins. Ask ids
+    // are made by the server, so one names an Ask on the real board or the simulated one, never both.
+    private static async Task<IResult> answerAskAsync(HttpRequest request, TestMode mode)
+    {
+        AnswerRequest? answer;
+        try
+        {
+            answer = await JsonSerializer.DeserializeAsync<AnswerRequest>(request.Body, BoardJson, request.HttpContext.RequestAborted);
+        }
+        catch (JsonException)
+        {
+            return Results.BadRequest();
+        }
+
+        if (string.IsNullOrWhiteSpace(answer?.Id) || !AskKeys.TryDecide(answer.Key, out var decision))
+            return Results.BadRequest();
+
+        var (outcome, state) = mode.BoardFor(false).Answer(answer.Id, answer.Key!, decision);
+        if (outcome == AnswerOutcome.Unknown)
+            (outcome, state) = mode.SimulatedBoard.Answer(answer.Id, answer.Key!, decision);
+
+        return outcome switch
+        {
+            AnswerOutcome.Answered => Results.NoContent(),
+            AnswerOutcome.BadKey => Results.BadRequest(),
+            // The state as its JSON name (timedOut, letGo, ...), so the page reads one set of words.
+            AnswerOutcome.NotOpen when state is { } closed => Results.Conflict(new RefusedAnswer(JsonSerializer.Serialize(closed).Trim('"'))),
+            _ => Results.Conflict(new RefusedAnswer("unknown")),
+        };
+    }
+
+    /// <summary>What the hook gets back from the asks endpoint.</summary>
+    /// <param name="Decision">allow or deny; null for no decision.</param>
+    private sealed record HookAnswer(string? Decision);
+
+    /// <summary>A page's answer to an Ask.</summary>
+    /// <param name="Id">The Ask's id.</param>
+    /// <param name="Key">The button's key.</param>
+    private sealed record AnswerRequest(string? Id, string? Key);
+
+    /// <summary>Why an answer was refused.</summary>
+    /// <param name="State">The Ask's state, or unknown for an id Wren doesn't know.</param>
+    private sealed record RefusedAnswer(string State);
 
     // A pop-up is dismissed on the board pages are looking at: the simulated one while test mode is on.
     private static async Task<IResult> dismissAsync(HttpRequest request, TestMode mode)

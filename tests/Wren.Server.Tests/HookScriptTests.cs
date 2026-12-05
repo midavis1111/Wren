@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 
 namespace Wren.Server.Tests;
@@ -23,7 +22,7 @@ public sealed class HookScriptTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _server.DisposeAsync();
-        deleteFolder(_root);
+        HookRunner.DeleteFolder(_root);
     }
 
     /// <summary>A prompt in a git repo puts the session on the board under owner/name and its branch.</summary>
@@ -33,9 +32,9 @@ public sealed class HookScriptTests : IAsyncLifetime
     [InlineData("ssh://git@github.com/acme/widgets")]
     public async Task A_session_in_a_git_repo_shows_under_its_repo_and_branch(string origin)
     {
-        var repo = await newRepoAsync(origin, "issue-12-hook");
+        var repo = await HookRunner.NewRepoAsync(_root, origin, "issue-12-hook");
 
-        var run = await runHookAsync(payload("hook-1", repo), _server.Port);
+        var run = await HookRunner.RunAsync(payload("hook-1", repo), _server.Port);
 
         Assert.Equal(0, run.ExitCode);
         var session = await onlySessionAsync("acme/widgets");
@@ -49,12 +48,12 @@ public sealed class HookScriptTests : IAsyncLifetime
     [Fact]
     public async Task A_session_in_a_worktree_lands_under_the_same_repo()
     {
-        var repo = await newRepoAsync("https://github.com/acme/widgets.git", "main");
-        await gitAsync(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "start");
+        var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "main");
+        await HookRunner.GitAsync(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "start");
         var worktree = Path.Combine(_root, "elsewhere", "odd-name");
-        await gitAsync(repo, "worktree", "add", "-b", "side-work", worktree);
+        await HookRunner.GitAsync(repo, "worktree", "add", "-b", "side-work", worktree);
 
-        var run = await runHookAsync(payload("hook-wt", worktree), _server.Port);
+        var run = await HookRunner.RunAsync(payload("hook-wt", worktree), _server.Port);
 
         Assert.Equal(0, run.ExitCode);
         var session = await onlySessionAsync("acme/widgets");
@@ -67,7 +66,7 @@ public sealed class HookScriptTests : IAsyncLifetime
     {
         var folder = Directory.CreateDirectory(Path.Combine(_root, "scratch")).FullName;
 
-        var run = await runHookAsync(payload("hook-none", folder), _server.Port);
+        var run = await HookRunner.RunAsync(payload("hook-none", folder), _server.Port);
 
         Assert.Equal(0, run.ExitCode);
         await using var stream = await BoardStream.OpenAsync(_server);
@@ -78,10 +77,10 @@ public sealed class HookScriptTests : IAsyncLifetime
     [Fact]
     public async Task With_wren_not_running_the_script_exits_quickly_and_successfully()
     {
-        var repo = await newRepoAsync("https://github.com/acme/widgets.git", "main");
+        var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "main");
         var nothingListening = RunningServer.FreePort();
 
-        var run = await runHookAsync(payload("hook-off", repo), nothingListening);
+        var run = await HookRunner.RunAsync(payload("hook-off", repo), nothingListening);
 
         Assert.Equal(0, run.ExitCode);
         Assert.True(run.Elapsed < TimeSpan.FromSeconds(2), $"Took {run.Elapsed}.");
@@ -94,7 +93,7 @@ public sealed class HookScriptTests : IAsyncLifetime
     [InlineData("")]
     public async Task A_malformed_payload_does_not_fail_the_script(string stdin)
     {
-        var run = await runHookAsync(stdin, _server.Port);
+        var run = await HookRunner.RunAsync(stdin, _server.Port);
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal("", run.Error);
@@ -117,68 +116,4 @@ public sealed class HookScriptTests : IAsyncLifetime
         Assert.Equal(repo, row.GetProperty("repo").GetString());
         return Assert.Single(row.GetProperty("sessions").EnumerateArray());
     }
-
-    private async Task<string> newRepoAsync(string origin, string branch)
-    {
-        var folder = Directory.CreateDirectory(Path.Combine(_root, Guid.NewGuid().ToString("N")[..8])).FullName;
-        await gitAsync(folder, "init", "-q", "-b", branch);
-        await gitAsync(folder, "remote", "add", "origin", origin);
-        return folder;
-    }
-
-    private static async Task gitAsync(string folder, params string[] args)
-    {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in args)
-            start.ArgumentList.Add(arg);
-        using var process = Process.Start(start)!;
-        var error = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.True(process.ExitCode == 0, $"git {string.Join(' ', args)} failed: {error}");
-    }
-
-    private static async Task<HookRun> runHookAsync(string stdin, int port)
-    {
-        var start = new ProcessStartInfo("python")
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        start.ArgumentList.Add(scriptPath());
-        start.Environment["WREN_PORT"] = port.ToString();
-
-        var clock = Stopwatch.StartNew();
-        using var process = Process.Start(start)!;
-        await process.StandardInput.BaseStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(stdin));
-        process.StandardInput.Close();
-        var error = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await process.WaitForExitAsync(timeout.Token);
-        return new HookRun(process.ExitCode, clock.Elapsed, await error);
-    }
-
-    // The script in the repo, found by walking up from this source file to the solution, so it works wherever
-    // the tests are built.
-    private static string scriptPath([System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "")
-    {
-        for (var folder = new FileInfo(sourceFile).Directory; folder is not null; folder = folder.Parent)
-        {
-            if (File.Exists(Path.Combine(folder.FullName, "Wren.slnx")))
-                return Path.Combine(folder.FullName, "hooks", "ops_hook.py");
-        }
-        throw new InvalidOperationException("Couldn't find the repo root.");
-    }
-
-    // Git marks object files read-only, which Directory.Delete refuses.
-    private static void deleteFolder(string folder)
-    {
-        if (!Directory.Exists(folder))
-            return;
-        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
-            File.SetAttributes(file, FileAttributes.Normal);
-        Directory.Delete(folder, recursive: true);
-    }
-
-    private sealed record HookRun(int ExitCode, TimeSpan Elapsed, string Error);
 }

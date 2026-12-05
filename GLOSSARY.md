@@ -54,6 +54,13 @@ sessions, repos, accounts and sources are the same things with made-up contents,
 page. It is off whenever Wren starts.
 _Avoid_: Demo mode, sandbox, fake data
 
+**Ask**:
+One thing a session is waiting on Mike for, held open by the session's hook so Mike can answer it from Ops: a
+permission ask, when Claude wants to run a tool. It is open until Mike answers it, it is released (Mike answered in
+the session), it times out after 10 minutes, or it is let go (no Wren page was open to show it). Only the first
+answer counts.
+_Avoid_: Prompt, request, approval
+
 ## Session states
 
 **Working**:

@@ -41,6 +41,7 @@ import {
   Age,
   sessionAnchor,
 } from './OpsParts';
+import { AskStack } from './OpsAsks';
 import { RepoPage } from './OpsRepo';
 import { planWatched } from './opsPath';
 import { useSettings } from './settingsApi';
@@ -314,6 +315,8 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
           <ChevronIcon size={20} />
         </a>
       </header>
+      {/* What waits on Mike sits at the top of its repo (board 3). */}
+      <AskStack asks={board.repos.find((row) => row.repo === repo)?.asks ?? []} now={now} />
       {activity.work.map((work) => (
         <WorkLinks key={work.branch} repo={repo} work={work} />
       ))}

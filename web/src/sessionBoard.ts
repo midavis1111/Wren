@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { AskView } from './opsApi';
 import type { Sources } from './opsModel';
 
 /**
@@ -53,6 +54,8 @@ export interface RepoRow {
   /** owner/name. */
   repo: string;
   sessions: SessionView[];
+  /** Its open Asks, oldest first (opsApi.ts). The server always sends it; a page's own fixtures may leave it out. */
+  asks?: AskView[];
 }
 
 export interface FailureView {
@@ -91,9 +94,17 @@ export function isWaiting(state: SessionState): boolean {
   return state === 'needsYou' || state === 'yourTurn';
 }
 
-/** How many sessions are Waiting, for the count on the Ops tab. */
+/**
+ * How many sessions are waiting on Mike, for the count on the Ops tab: every Waiting session, and every session with
+ * an open Ask, each counted once.
+ */
 export function waitingCount(board: Board | null): number {
-  return board?.repos.reduce((sum, row) => sum + row.sessions.filter((session) => isWaiting(session.state)).length, 0) ?? 0;
+  return (
+    board?.repos.reduce((sum, row) => {
+      const asking = new Set((row.asks ?? []).map((ask) => ask.sessionId));
+      return sum + row.sessions.filter((session) => isWaiting(session.state) || asking.has(session.id)).length;
+    }, 0) ?? 0
+  );
 }
 
 // Needs you first, then Your turn, then Working, then Ended.
