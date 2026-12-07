@@ -227,7 +227,8 @@ public sealed class AskTests : IAsyncLifetime
         var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "main");
         var stop = JsonSerializer.Serialize(new Dictionary<string, object>
         {
-            ["session_id"] = "hook-1", ["cwd"] = repo, ["hook_event_name"] = "Stop", ["last_assistant_message"] = "Commit it?",
+            // Not a question: a question Stop is held (#45, QuestionAskTests).
+            ["session_id"] = "hook-1", ["cwd"] = repo, ["hook_event_name"] = "Stop", ["last_assistant_message"] = "Committed.",
         });
 
         var run = await HookRunner.RunAsync(stop, server.Port);
@@ -315,7 +316,7 @@ public sealed class AskTests : IAsyncLifetime
     /// <summary>A post to the asks endpoint Wren can't read gets 400 and marks the Sessions source broken.</summary>
     [Theory]
     [InlineData("""{"hook_event_name":"PermissionRequest","repo":"acme/widgets"}""")]
-    [InlineData("""{"session_id":"s-1","hook_event_name":"Stop","repo":"acme/widgets","branch":"main"}""")]
+    [InlineData("""{"session_id":"s-1","hook_event_name":"UserPromptSubmit","repo":"acme/widgets","branch":"main"}""")]
     [InlineData("not json")]
     public async Task An_ask_wren_cannot_read_gets_400_and_marks_the_source_broken(string body)
     {

@@ -1,6 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Age } from './OpsParts';
-import { ASK_BUTTON_LABELS, answerAsk, refusedWords, type AskKey, type AskState, type AskView } from './opsApi';
+import {
+  ASK_BUTTON_LABELS,
+  REPLY_LIMIT,
+  answerAsk,
+  refusedWords,
+  replyToAsk,
+  type AnswerResult,
+  type AskKey,
+  type AskState,
+  type AskView,
+} from './opsApi';
 
 // How long a refused card stays after its Ask has left the board, so the words on it are read.
 const REFUSED_STAYS_MS = 6_000;
@@ -10,13 +20,14 @@ const REFUSED_STAYS_MS = 6_000;
 // over, a notice appearing above it).
 export const ARM_MS = 1_000;
 
-// A command longer than this, or on more than three lines, starts folded to three lines with Show all.
+// A command or question longer than this, or on more than three lines, starts folded to three lines with Show all.
 const FOLD_CHARACTERS = 160;
 const FOLD_LINES = 3;
 
 /**
- * What waits on Mike in one repo, at the top of its column (board 3): one Needs you card per open Ask, oldest
- * first. A card whose answer was refused stays a few seconds after its Ask leaves the board, saying why.
+ * What waits on Mike in one repo, at the top of its column: one card per open Ask, oldest first. A permission ask is a
+ * Needs you card (board 3), a question a Your turn card (board 4). A card whose answer was refused stays a few seconds
+ * after its Ask leaves the board, saying why.
  */
 export function AskStack({ asks, now, armAfterMs = ARM_MS }: { asks: AskView[]; now: Date; armAfterMs?: number }) {
   const [refused, setRefused] = useState<Map<string, { ask: AskView; state: AskState | 'unknown' }>>(new Map());
@@ -71,31 +82,109 @@ function AskCard({
   refused: AskState | 'unknown' | null;
   onRefused: (ask: AskView, state: AskState | 'unknown') => void;
 }) {
-  const textId = useId();
-  const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [replying, setReplying] = useState(false);
+  const [reply, setReply] = useState('');
   const card = useRef<HTMLElement>(null);
   const { armed, stillInPlace } = useArmed(armAfterMs, `${ask.id}@${position}`, card);
-  const folds = ask.text.length > FOLD_CHARACTERS || ask.text.split('\n').length > FOLD_LINES;
 
   // A card for a new Ask starts fresh.
   useEffect(() => {
     setSending(false);
     setFailed(false);
+    setReplying(false);
+    setReply('');
   }, [ask.id]);
 
-  const answer = async (key: AskKey) => {
+  const send = async (answering: () => Promise<AnswerResult>) => {
     // Checked again at the tap itself: the card may have moved since it last drew.
     if (!stillInPlace()) return;
     setSending(true);
     setFailed(false);
-    const result = await answerAsk(ask.id, key);
+    const result = await answering();
     if (result.ok) return; // The board stream takes the card away.
     setSending(false);
     if ('refused' in result) onRefused(ask, result.refused);
     else setFailed(true);
   };
+  const answer = (key: AskKey) => send(() => answerAsk(ask.id, key));
+  const sendReply = () => {
+    if (reply.trim() === '' || sending || !armed) return;
+    void send(() => replyToAsk(ask.id, reply));
+  };
+
+  if (ask.kind === 'question') {
+    const timedOut = ask.state === 'timedOut';
+    return (
+      <article ref={card} className="ops-ask" aria-label="Your turn" data-kind="question" data-refused={refused !== null || timedOut || undefined}>
+        <header className="ops-ask-head">
+          <span className="ops-ask-label">Your turn</span>
+          <span className="ops-ask-branch">{ask.branch || 'detached'}</span>
+          <span className="spacer" />
+          <Age since={ask.openedAt} now={now} className="ops-ask-age" />
+        </header>
+        {ask.prompt !== null && <p className="ops-ask-prompt">Re: {ask.prompt}</p>}
+        <Folded as="p" className="ops-ask-question" text={ask.text} />
+        {timedOut ? (
+          <p className="ops-ask-refused">Answer in the session</p>
+        ) : refused !== null ? (
+          <p className="ops-ask-refused" role="status">
+            {refusedWords(refused)}
+          </p>
+        ) : (
+          <>
+            <div className="ops-ask-buttons">
+              {ask.buttons.map((key) => (
+                <button key={key} type="button" className="ops-ask-button" data-key={key} disabled={sending || !armed} onClick={() => void answer(key)}>
+                  {ASK_BUTTON_LABELS[key]}
+                </button>
+              ))}
+              {!replying && (
+                <button type="button" className="ops-ask-button" data-key="reply" disabled={sending} onClick={() => setReplying(true)}>
+                  Reply…
+                </button>
+              )}
+            </div>
+            {replying && (
+              <form
+                className="ops-ask-reply"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  sendReply();
+                }}
+              >
+                <input
+                  type="text"
+                  aria-label="Reply"
+                  className="ops-ask-reply-box"
+                  autoFocus
+                  maxLength={REPLY_LIMIT}
+                  value={reply}
+                  disabled={sending}
+                  onChange={(event) => setReply(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      setReplying(false);
+                      setReply('');
+                    }
+                  }}
+                />
+                <button type="submit" className="ops-ask-button" data-key="send" disabled={sending || !armed || reply.trim() === ''}>
+                  Send
+                </button>
+              </form>
+            )}
+          </>
+        )}
+        {failed && (
+          <p className="ops-ask-failed" role="alert">
+            Couldn’t reach Wren. Try again.
+          </p>
+        )}
+      </article>
+    );
+  }
 
   return (
     <article ref={card} className="ops-ask" aria-label="Needs you" data-kind={ask.kind} data-refused={refused !== null || undefined}>
@@ -106,14 +195,7 @@ function AskCard({
         <Age since={ask.openedAt} now={now} className="ops-ask-age" />
       </header>
       <p className="ops-ask-tool">Wants to use {ask.tool ?? 'a tool'}</p>
-      <pre id={textId} className="ops-ask-text" data-open={folds ? open : true}>
-        {ask.text}
-      </pre>
-      {folds && (
-        <button type="button" className="ops-ask-more" aria-expanded={open} aria-controls={textId} onClick={() => setOpen(!open)}>
-          {open ? 'Show less' : 'Show all'}
-        </button>
-      )}
+      <Folded as="pre" className="ops-ask-text" text={ask.text} />
       {refused !== null ? (
         <p className="ops-ask-refused" role="status">
           {refusedWords(refused)}
@@ -133,6 +215,28 @@ function AskCard({
         </p>
       )}
     </article>
+  );
+}
+
+/**
+ * A card's text, whole: a long one (more than 160 characters or three lines) starts folded to three lines, with Show
+ * all to open it. A permission ask's command and a question's paragraph fold the same way.
+ */
+function Folded({ as: Tag, className, text }: { as: 'p' | 'pre'; className: string; text: string }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const folds = text.length > FOLD_CHARACTERS || text.split('\n').length > FOLD_LINES;
+  return (
+    <>
+      <Tag id={id} className={className} data-open={folds ? open : true}>
+        {text}
+      </Tag>
+      {folds && (
+        <button type="button" className="ops-ask-more" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          {open ? 'Show less' : 'Show all'}
+        </button>
+      )}
+    </>
   );
 }
 

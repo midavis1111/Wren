@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace Wren.Server;
 
@@ -10,6 +11,10 @@ public enum AskKind
     /// <summary>Claude wants to run a tool: from PermissionRequest.</summary>
     [JsonStringEnumMemberName("permission")]
     Permission,
+
+    /// <summary>Claude ended its turn on a question: from Stop (#45).</summary>
+    [JsonStringEnumMemberName("question")]
+    Question,
 }
 
 /// <summary>Where an Ask stands.</summary>
@@ -28,7 +33,10 @@ public enum AskState
     [JsonStringEnumMemberName("released")]
     Released,
 
-    /// <summary>No answer within <see cref="SessionBoard.AskLimit"/>: no decision.</summary>
+    /// <summary>
+    /// No answer within its limit (<see cref="SessionBoard.LimitOf"/>): no decision. A question's card stays, with no
+    /// buttons, until its session's next event.
+    /// </summary>
     [JsonStringEnumMemberName("timedOut")]
     TimedOut,
 
@@ -37,33 +45,31 @@ public enum AskState
     LetGo,
 }
 
-/// <summary>A decision that goes back to the waiting hook. The hook turns it into Claude Code's own output.</summary>
-public enum AskDecision
-{
-    /// <summary>Let this one tool call run.</summary>
-    Allow,
-
-    /// <summary>Don't run it; Claude is told Mike denied it from Wren.</summary>
-    Deny,
-}
-
 /// <summary>One thing a session is waiting on Mike for, as pages get it on the board stream.</summary>
 /// <param name="Id">Made by the server; what an answer names.</param>
 /// <param name="SessionId">The session it holds.</param>
 /// <param name="Branch">The session's branch; empty on a detached HEAD.</param>
 /// <param name="Kind">What it is waiting for.</param>
-/// <param name="Tool">The tool, on a permission ask.</param>
-/// <param name="Text">The tool's command, file or address, else its whole input as JSON: never shortened.</param>
+/// <param name="Tool">The tool, on a permission ask; null on a question.</param>
+/// <param name="Text">
+/// A permission ask's command, file or address, else its whole input as JSON: never shortened. A question's last
+/// paragraph (with the one before it, when the last is one line), newlines kept, or its next-step box ask on one line (<see cref="AskKeys.QuestionOf"/>).
+/// </param>
 /// <param name="Buttons">The keys it can be answered with, in order.</param>
 /// <param name="OpenedAt">When it was held, by the server's clock.</param>
 /// <param name="State">Where it stands.</param>
+/// <param name="Prompt">The start of the session's last prompt (<see cref="AskKeys.PromptOf"/>); null when none was seen.</param>
 public sealed record AskView(
-    string Id, string SessionId, string Branch, AskKind Kind, string? Tool, string Text, IReadOnlyList<string> Buttons, DateTimeOffset OpenedAt, AskState State);
+    string Id, string SessionId, string Branch, AskKind Kind, string? Tool, string Text, IReadOnlyList<string> Buttons, DateTimeOffset OpenedAt, AskState State, string? Prompt);
 
 /// <summary>A held Ask, as the asks endpoint waits on it.</summary>
 /// <param name="Id">The Ask's id.</param>
-/// <param name="Decision">Completes with Mike's decision, or null when the Ask closes without one.</param>
-public sealed record AskHold(string Id, Task<AskDecision?> Decision);
+/// <param name="Answer">
+/// Completes with what goes back to the hook: a permission ask's allow or deny, a question's sentence or Mike's reply;
+/// or null when the Ask closes without an answer.
+/// </param>
+/// <param name="Limit">How long it is held before it times out.</param>
+public sealed record AskHold(string Id, Task<string?> Answer, TimeSpan Limit);
 
 /// <summary>What became of an answer.</summary>
 public enum AnswerOutcome
@@ -77,12 +83,12 @@ public enum AnswerOutcome
     /// <summary>The Ask is no longer open.</summary>
     NotOpen,
 
-    /// <summary>The key doesn't fit the Ask.</summary>
-    BadKey,
+    /// <summary>The key isn't one of the Ask's buttons, or a reply was sent to an Ask that takes none.</summary>
+    BadAnswer,
 }
 
-/// <summary>The keys an Ask can be answered with, and what each one decides.</summary>
-public static class AskKeys
+/// <summary>The keys an Ask can be answered with, and what each one sends back to the hook.</summary>
+public static partial class AskKeys
 {
     /// <summary>Allow, on a permission ask.</summary>
     public const string Allow = "allow";
@@ -90,28 +96,138 @@ public static class AskKeys
     /// <summary>Deny, on a permission ask.</summary>
     public const string Deny = "deny";
 
+    /// <summary>Commit it, on a question about committing.</summary>
+    public const string Commit = "commit";
+
+    /// <summary>Merge, on a question about merging.</summary>
+    public const string Merge = "merge";
+
+    /// <summary>Push, on a question about pushing.</summary>
+    public const string Push = "push";
+
+    /// <summary>Yes, on any other question.</summary>
+    public const string Yes = "yes";
+
+    /// <summary>Not yet, on every question but one about committing.</summary>
+    public const string NotYet = "notYet";
+
+    /// <summary>The longest reply Mike can type on a card, after trimming.</summary>
+    public const int ReplyLimit = 500;
+
     /// <summary>A permission ask's buttons, in order.</summary>
     public static IReadOnlyList<string> Permission { get; } = [Allow, Deny];
 
-    /// <summary>The decision a key makes; false for a key Wren doesn't know. Keys are matched exactly.</summary>
-    public static bool TryDecide(string? key, out AskDecision decision)
+    // What each question key tells Claude. The hook puts "Wren (Mike): " in front; nothing a page sends can change these.
+    private static readonly Dictionary<string, string> Sentences = new(StringComparer.Ordinal)
     {
-        (var known, decision) = key switch
-        {
-            Allow => (true, AskDecision.Allow),
-            Deny => (true, AskDecision.Deny),
-            _ => (false, default),
-        };
-        return known;
+        [Commit] = "Yes, commit it.",
+        [Merge] = "Yes, merge it.",
+        [Push] = "Yes, push it.",
+        [Yes] = "Yes.",
+        [NotYet] = "Not yet.",
+    };
+
+    /// <summary>Whether Wren knows the key, on any kind of Ask. Keys are matched exactly.</summary>
+    public static bool Known(string? key) => key is Allow or Deny || (key is not null && Sentences.ContainsKey(key));
+
+    /// <summary>What a key sends back to the hook: a permission ask's allow or deny, a question key's fixed sentence.</summary>
+    public static string AnswerOf(AskKind kind, string key) => kind == AskKind.Question ? Sentences[key] : key;
+
+    /// <summary>
+    /// A question's buttons, read from its final sentence alone (the text after the last ".", "!" or "?" before the
+    /// closing "?"), so a line saying what was done ("Committed as abc123.") never picks them. Only the plain verbs
+    /// count, each a whole word in any case: commit gives Commit it alone, merge Merge / Not yet, push Push / Not yet.
+    /// A sentence naming none of them, or more than one ("Commit and push?"), gets Yes / Not yet. Other forms
+    /// ("committed", "commits", "pushing") and words that only contain one ("recommit", "pushover") don't count.
+    /// </summary>
+    public static IReadOnlyList<string> ButtonsFor(string question)
+    {
+        var sentence = finalSentence(question);
+        var verbs = PlainVerb().Matches(sentence).Select(match => match.Value.ToLowerInvariant()).Distinct().ToList();
+        return verbs.Count != 1 ? [Yes, NotYet]
+            : verbs[0] == Commit ? [Commit]
+            : verbs[0] == Merge ? [Merge, NotYet]
+            : [Push, NotYet];
     }
 
-    /// <summary>The word the hook reads for a decision; null for none.</summary>
-    public static string? Word(AskDecision? decision) => decision switch
+    // The text after the last sentence end before the question's own closing mark.
+    private static string finalSentence(string question)
     {
-        AskDecision.Allow => Allow,
-        AskDecision.Deny => Deny,
-        _ => null,
-    };
+        var body = question.TrimEnd().TrimEnd('?', '.', '!');
+        return body[(body.LastIndexOfAny(['.', '!', '?']) + 1)..];
+    }
+
+    /// <summary>
+    /// Mike's reply as it goes to Claude: trimmed, one line of 1 to <see cref="ReplyLimit"/> characters. Null when it
+    /// isn't: empty, too long, or holding a line break or any other control character.
+    /// </summary>
+    public static string? ReplyOf(string reply)
+    {
+        var trimmed = reply.Trim();
+        if (trimmed.Length is 0 or > ReplyLimit)
+            return null;
+        return trimmed.Any(character => char.IsControl(character) || character is '\u2028' or '\u2029') ? null : trimmed;
+    }
+
+    /// <summary>
+    /// The question a Stop ends on, for its card, with its buttons. When Claude's last message, trimmed, ends in "?",
+    /// the card shows its last paragraph (after its last blank line), newlines kept, so what Claude said just before the
+    /// question is on it; when that paragraph is one line, the paragraph before it too, a blank line between. Otherwise
+    /// the ask Claude put in the desktop app's next-step box this turn, on one line. Null when it ends on neither. The
+    /// text is clipped to <see cref="SessionBoard.TextLimit"/>, and invisible format characters are shown as code
+    /// points, as on a permission ask; the buttons are read from the last paragraph's final sentence alone
+    /// (<see cref="ButtonsFor"/>) before either.
+    /// </summary>
+    public static (string Text, IReadOnlyList<string> Buttons)? QuestionOf(string? lastMessage, string? wrapUpAsk)
+    {
+        var trimmed = lastMessage?.Trim().ReplaceLineEndings("\n");
+        string? question;
+        IReadOnlyList<string> buttons;
+        if (!string.IsNullOrEmpty(trimmed) && trimmed.EndsWith('?'))
+        {
+            var paragraphs = BlankLine().Split(trimmed).Select(paragraph => paragraph.Trim()).Where(paragraph => paragraph.Length > 0).ToList();
+            var last = paragraphs[^1];
+            buttons = ButtonsFor(last);
+            question = !last.Contains('\n') && paragraphs.Count > 1 ? paragraphs[^2] + "\n\n" + last : last;
+        }
+        else
+        {
+            question = string.IsNullOrWhiteSpace(wrapUpAsk) ? null : Whitespace().Replace(wrapUpAsk.Trim(), " ");
+            if (question is null)
+                return null;
+            buttons = ButtonsFor(question);
+        }
+        if (question.Length > SessionBoard.TextLimit)
+            question = string.Concat(question.AsSpan(0, SessionBoard.TextLimit), "…");
+        return (visible(question), buttons);
+    }
+
+    /// <summary>
+    /// The start of a session's last prompt for a card, so two cards on one branch can be told apart: on one line,
+    /// clipped to <see cref="PromptLimit"/> characters, format characters shown. Null when there is none.
+    /// </summary>
+    public static string? PromptOf(string? lastPrompt)
+    {
+        if (string.IsNullOrWhiteSpace(lastPrompt))
+            return null;
+        var line = Whitespace().Replace(lastPrompt.Trim(), " ");
+        if (line.Length > PromptLimit)
+            line = string.Concat(line.AsSpan(0, PromptLimit), "…");
+        return visible(line);
+    }
+
+    /// <summary>The longest start of a prompt an Ask carries.</summary>
+    public const int PromptLimit = 120;
+
+    [GeneratedRegex(@"\b(?:commit|merge|push)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex PlainVerb();
+
+    // A blank line: a line break, then only spaces or tabs, then another.
+    [GeneratedRegex(@"\n[ \t]*\n(?:[ \t]*\n)*")]
+    private static partial System.Text.RegularExpressions.Regex BlankLine();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial System.Text.RegularExpressions.Regex Whitespace();
 
     // Built-in tools whose one field says all there is to decide on.
     private static readonly Dictionary<string, string> OneField = new(StringComparer.Ordinal) { ["Read"] = "file_path", ["WebFetch"] = "url" };

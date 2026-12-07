@@ -45,8 +45,9 @@ if (process.env.TEST_WORKER_INDEX === undefined) {
 
 // Pop-ups, the Waiting count and the source's health are shared by every window, so those tests run on their
 // own, one at a time, after the rest. So do the tests that add accounts to the real host, and test mode's, which
-// swaps every window to simulated data.
-const sharedBoard = /(shared-board|settings-real|ops-sources|test-mode)\.spec\.ts/;
+// swaps every window to simulated data. So do the Edge's Ask cards: a card disarms whenever it moves, so another
+// test's column coming or going beside it can swallow the tap (and their columns narrow everyone else's).
+const sharedBoard = /(shared-board|settings-real|ops-sources|test-mode|ops-asks)\.spec\.ts/;
 
 export default defineConfig({
   testDir: './e2e',

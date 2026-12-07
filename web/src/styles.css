@@ -2445,8 +2445,9 @@ kbd {
   border-radius: 6px;
 }
 
-/* Folded: three lines, the rest behind Show all. */
-.ops-ask-text[data-open='false'] {
+/* Folded: three lines, the rest behind Show all. A question's paragraph folds the same way. */
+.ops-ask-text[data-open='false'],
+.ops-ask-question[data-open='false'] {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -2454,7 +2455,8 @@ kbd {
   overflow: hidden;
 }
 
-.ops-ask-text[data-open='true'] {
+.ops-ask-text[data-open='true'],
+.ops-ask-question[data-open='true'] {
   max-height: 40vh;
   overflow-y: auto;
 }
@@ -2489,13 +2491,20 @@ kbd {
   cursor: pointer;
 }
 
-.ops-ask-button[data-key='allow'] {
+.ops-ask-button[data-key='allow'],
+.ops-ask-button[data-key='commit'],
+.ops-ask-button[data-key='merge'],
+.ops-ask-button[data-key='push'],
+.ops-ask-button[data-key='yes'],
+.ops-ask-button[data-key='send'] {
   color: var(--bg);
   background: var(--waiting);
   border: 1px solid var(--waiting);
 }
 
-.ops-ask-button[data-key='deny'] {
+.ops-ask-button[data-key='deny'],
+.ops-ask-button[data-key='notYet'],
+.ops-ask-button[data-key='reply'] {
   color: var(--text);
   background: var(--raised);
   border: 1px solid var(--line);
@@ -2506,7 +2515,52 @@ kbd {
   cursor: progress;
 }
 
+/*
+ * Your turn (#45, board 4): what the session's last prompt was, then the question's whole last paragraph, folded to
+ * three lines with Show all; Reply… opens a one-line box with Send.
+ */
+.ops-ask-prompt {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-ask-question {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-ask-reply {
+  display: flex;
+  gap: 10px;
+}
+
+.ops-ask-reply .ops-ask-button {
+  flex: 0 0 auto;
+}
+
+.ops-ask-reply-box {
+  flex: 1;
+  min-width: 0;
+  min-height: 56px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 17px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
 .ops-ask-button:focus-visible,
+.ops-ask-reply-box:focus-visible,
 .ops-ask-more:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;

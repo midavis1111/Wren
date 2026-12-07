@@ -25,7 +25,7 @@ public static class OpsEndpoints
     public const string DismissPath = "/api/ops/failures/dismiss";
 
     /// <summary>
-    /// Where the session hook posts a PermissionRequest and waits for Mike's answer: the asks endpoint. Like the events
+    /// Where the session hook posts a PermissionRequest or a Stop and waits for Mike's answer: the asks endpoint. Like the events
     /// endpoint, it takes only requests no browser would send (ADR 0003).
     /// </summary>
     public const string AsksPath = "/api/ops/asks";
@@ -77,28 +77,33 @@ public static class OpsEndpoints
             : sessionEvent;
     }
 
-    // The hook's PermissionRequest: put on the real board, then held until Mike answers it from a page, he answers in
-    // the session, the hook goes away, or AskLimit passes. With no page watching the real board (none open, or every
-    // one in test mode), nothing is held. Every way it ends without Mike's answer is no decision, so Claude Code
-    // carries on as it would without the hook.
+    // The hook's PermissionRequest or Stop: put on the real board, always. A PermissionRequest, and a Stop that ends on
+    // a question, is then held until Mike answers it from a page, he answers in the session, the hook goes away, or its
+    // limit passes. With no page watching the real board (none open, or every one in test mode), nothing is held.
+    // Every way it ends without Mike's answer is no answer, so Claude Code carries on as it would without the hook.
     private static async Task<IResult> holdAskAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders, TimeProvider clock)
     {
-        var permission = await readEventAsync(request);
-        if (permission is null || permission.HookEventName != "PermissionRequest")
+        var hookEvent = await readEventAsync(request);
+        if (hookEvent?.HookEventName is not ("PermissionRequest" or "Stop"))
         {
             board.MarkNotUnderstood();
             return Results.BadRequest();
         }
 
-        folders.Remember(permission);
-        var held = board.OpenAsk(permission);
-        if (held is null)
-            return Results.Ok(new HookAnswer(null));
+        folders.Remember(hookEvent);
+        var permission = hookEvent.HookEventName == "PermissionRequest";
+        var held = permission ? board.OpenAsk(hookEvent) : board.OpenQuestion(hookEvent);
+        var answer = held is null ? null : await waitAsync(held, board, clock, request.HttpContext.RequestAborted);
+        // The hook reads a permission ask's decision, or a question's reply, and nothing else.
+        return permission ? Results.Ok(new PermissionAnswer(answer)) : Results.Ok(new QuestionAnswer(answer));
+    }
 
+    // Waits for a held Ask's answer; null when it times out or the hook goes away first.
+    private static async Task<string?> waitAsync(AskHold held, SessionBoard board, TimeProvider clock, CancellationToken hookGone)
+    {
         try
         {
-            var decision = await held.Decision.WaitAsync(SessionBoard.AskLimit, clock, request.HttpContext.RequestAborted);
-            return Results.Ok(new HookAnswer(AskKeys.Word(decision)));
+            return await held.Answer.WaitAsync(held.Limit, clock, hookGone);
         }
         catch (TimeoutException)
         {
@@ -110,11 +115,12 @@ public static class OpsEndpoints
             board.CloseAsk(held.Id, AskState.Released);
         }
         // An answer that got in first still counts.
-        return Results.Ok(new HookAnswer(AskKeys.Word(held.Decision.IsCompletedSuccessfully ? held.Decision.Result : null)));
+        return held.Answer.IsCompletedSuccessfully ? held.Answer.Result : null;
     }
 
-    // A page's answer. The key must be one Wren knows and one the Ask has; the first answer to an open Ask wins. Ask ids
-    // are made by the server, so one names an Ask on the real board or the simulated one, never both.
+    // A page's answer: a key Wren knows and the Ask has, or, on a question, Mike's own one-line reply; never both. The
+    // first answer to an open Ask wins. Ask ids are made by the server, so one names an Ask on the real board or the
+    // simulated one, never both.
     private static async Task<IResult> answerAskAsync(HttpRequest request, TestMode mode)
     {
         AnswerRequest? answer;
@@ -127,31 +133,41 @@ public static class OpsEndpoints
             return Results.BadRequest();
         }
 
-        if (string.IsNullOrWhiteSpace(answer?.Id) || !AskKeys.TryDecide(answer.Key, out var decision))
+        if (string.IsNullOrWhiteSpace(answer?.Id) || (answer.Key is null) == (answer.Reply is null))
+            return Results.BadRequest();
+        if (answer.Key is not null && !AskKeys.Known(answer.Key))
+            return Results.BadRequest();
+        var reply = answer.Reply is null ? null : AskKeys.ReplyOf(answer.Reply);
+        if (answer.Reply is not null && reply is null)
             return Results.BadRequest();
 
-        var (outcome, state) = mode.BoardFor(false).Answer(answer.Id, answer.Key!, decision);
+        var (outcome, state) = mode.BoardFor(false).Answer(answer.Id, answer.Key, reply);
         if (outcome == AnswerOutcome.Unknown)
-            (outcome, state) = mode.SimulatedBoard.Answer(answer.Id, answer.Key!, decision);
+            (outcome, state) = mode.SimulatedBoard.Answer(answer.Id, answer.Key, reply);
 
         return outcome switch
         {
             AnswerOutcome.Answered => Results.NoContent(),
-            AnswerOutcome.BadKey => Results.BadRequest(),
+            AnswerOutcome.BadAnswer => Results.BadRequest(),
             // The state as its JSON name (timedOut, letGo, ...), so the page reads one set of words.
             AnswerOutcome.NotOpen when state is { } closed => Results.Conflict(new RefusedAnswer(JsonSerializer.Serialize(closed).Trim('"'))),
             _ => Results.Conflict(new RefusedAnswer("unknown")),
         };
     }
 
-    /// <summary>What the hook gets back from the asks endpoint.</summary>
+    /// <summary>What the hook gets back from the asks endpoint for a PermissionRequest.</summary>
     /// <param name="Decision">allow or deny; null for no decision.</param>
-    private sealed record HookAnswer(string? Decision);
+    private sealed record PermissionAnswer(string? Decision);
 
-    /// <summary>A page's answer to an Ask.</summary>
+    /// <summary>What the hook gets back from the asks endpoint for a Stop. The hook adds "Wren (Mike): " in front.</summary>
+    /// <param name="Reply">The button's sentence or Mike's reply; null for none.</param>
+    private sealed record QuestionAnswer(string? Reply);
+
+    /// <summary>A page's answer to an Ask: a key or a reply, never both.</summary>
     /// <param name="Id">The Ask's id.</param>
     /// <param name="Key">The button's key.</param>
-    private sealed record AnswerRequest(string? Id, string? Key);
+    /// <param name="Reply">Mike's own reply, on a question.</param>
+    private sealed record AnswerRequest(string? Id, string? Key, string? Reply);
 
     /// <summary>Why an answer was refused.</summary>
     /// <param name="State">The Ask's state, or unknown for an id Wren doesn't know.</param>

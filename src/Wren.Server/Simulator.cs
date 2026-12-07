@@ -183,6 +183,7 @@ public sealed class Simulator
     private const string TaskListTool = "mcp__ccd_turn__update_plan";
     private const string NoneWorking = "No simulated session is Working";
     private const string NoneRunning = "No simulated run is running";
+    private const string NoQuestion = "No simulated session is asking a question";
 
     // How long ago a restored session last reported: the "last known, N min ago" on its row.
     private static readonly TimeSpan RestoredAgo = TimeSpan.FromMinutes(12);
@@ -335,6 +336,16 @@ public sealed class Simulator
         registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working, goYourTurn);
         registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working, needYou);
         registerSession("session-asks", "A session asks to run a command (Allow / Deny on Ops)", NoneWorking, working, ask);
+        registerQuestion("session-question-commit", "A session asks: commit it? (Commit it on Ops)", "That’s built and the tests pass.\n\nShall I commit it?");
+        registerQuestion("session-question-merge", "A session asks: merge it? (Merge / Not yet)", "The branch is reviewed and CI is green.\n\nMerge it into main?");
+        registerQuestion("session-question-push", "A session asks: push it? (Push / Not yet)", "Committed on the branch.\n\nWant me to push it?");
+        registerQuestion("session-question-other", "A session asks something else (Yes / Not yet)", "The low-stock report is on the dashboard.\n\nShould I add a CSV export too?");
+        register("session-question-released", "A session’s question is answered in the session", OpsArea, SessionsGroup,
+            () => openQuestion() is null ? NoQuestion : null,
+            () => apply(openQuestion()!.Value.Session, "UserPromptSubmit", hookEvent => hookEvent with { Prompt = "Yes, go ahead." }));
+        register("session-question-times-out", "A session’s question times out (Answer in the session)", OpsArea, SessionsGroup,
+            () => openQuestion() is null ? NoQuestion : null,
+            () => _mode.SimulatedBoard.CloseAsk(openQuestion()!.Value.AskId, AskState.TimedOut));
         registerSession("session-fails", "A session’s turn fails (rate limit)", NoneWorking, working,
             session => apply(session, "StopFailure", hookEvent => hookEvent with
             {
@@ -868,6 +879,22 @@ public sealed class Simulator
             ToolInput = json(new { command = LongCommand, description = "Run the low-stock report tests" }),
         };
         _mode.SimulatedBoard.OpenAsk(hookEvent);
+    }
+
+    // A Working session's turn ends on a question: a Stop through the entry point the asks endpoint uses, held as a
+    // question Ask with the buttons its words give. Nobody waits on its answer; with no page open it isn't held.
+    private void registerQuestion(string id, string label, string message) =>
+        registerSession(id, label, NoneWorking, working, session => _mode.SimulatedBoard.OpenQuestion(
+            new SessionEvent(session.Id, "Stop", session.Repo, session.Branch, LastAssistantMessage: message, Cwd: worktreeOf(session), StopHookActive: false)));
+
+    // The newest open question on the simulated board, and the simulated session asking it; null when none is.
+    private (StartedSession Session, string AskId)? openQuestion()
+    {
+        var question = _mode.SimulatedBoard.Current().Repos.SelectMany(row => row.Asks)
+            .Where(ask => ask is { Kind: AskKind.Question, State: AskState.Open })
+            .OrderBy(ask => ask.OpenedAt)
+            .LastOrDefault(ask => _sessions.Any(session => session.Id == ask.SessionId));
+        return question is null ? null : (_sessions.First(session => session.Id == question.SessionId), question.Id);
     }
 
     private void newTaskList(StartedSession session) =>

@@ -62,6 +62,7 @@ public enum SourceStatus
 /// <param name="Message">Notification's text.</param>
 /// <param name="AgentId">Set when the hook fired inside a subagent.</param>
 /// <param name="Cwd">The hook payload's <c>cwd</c>: the folder the session works in.</param>
+/// <param name="StopHookActive">Stop's <c>stop_hook_active</c>: true when Claude is carrying on after a Stop hook blocked.</param>
 public sealed record SessionEvent(
     string? SessionId,
     string? HookEventName,
@@ -77,7 +78,8 @@ public sealed record SessionEvent(
     string? NotificationType = null,
     string? Message = null,
     string? AgentId = null,
-    string? Cwd = null);
+    string? Cwd = null,
+    bool? StopHookActive = null);
 
 /// <summary>The whole board as a page gets it.</summary>
 /// <param name="Repos">One row per repo, sorted by repo name.</param>
@@ -159,13 +161,23 @@ public sealed partial class SessionBoard
     /// <summary>Longest text kept for a prompt, message or command; pages cut it shorter to fit.</summary>
     public const int TextLimit = 2000;
 
-    /// <summary>An Ask with no answer for this long times out, and its hook gets no decision.</summary>
+    /// <summary>A permission ask with no answer for this long times out, and its hook gets no decision.</summary>
     public static readonly TimeSpan AskLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>A question with no answer for this long times out: Mike answers in the session.</summary>
+    public static readonly TimeSpan QuestionLimit = TimeSpan.FromMinutes(2);
+
+    /// <summary>How long an Ask of this kind is held.</summary>
+    public static TimeSpan LimitOf(AskKind kind) => kind == AskKind.Question ? QuestionLimit : AskLimit;
+
+    /// <summary>The desktop app's next-step box: a turn that asks Mike something in it ends on that question.</summary>
+    public const string WrapUpTool = "mcp__ccd_turn__wrap_up";
 
     // A closed Ask is remembered this long, so a late answer is told what became of it.
     private static readonly TimeSpan ClosedAskMemory = TimeSpan.FromHours(1);
 
-    // The events that mean the whole session has moved on, so every Ask it holds is settled there.
+    // The events that mean the whole session has moved on, so every Ask it holds is settled there. They also end a turn
+    // or start the next, so a wrap_up ask from before one isn't this turn's.
     private static readonly HashSet<string> SettledInSession = new(StringComparer.Ordinal) { "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd" };
 
     private readonly TimeProvider _clock;
@@ -177,6 +189,12 @@ public sealed partial class SessionBoard
     private readonly List<Channel<BoardView>> _subscribers = [];
     private readonly Dictionary<string, HeldAsk> _openAsks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (AskState State, DateTimeOffset ClosedAt)> _closedAsks = new(StringComparer.Ordinal);
+
+    // Questions that timed out: their cards stay, with no buttons, until their session's next event.
+    private readonly Dictionary<string, (AskView View, string Repo)> _timedOutQuestions = new(StringComparer.Ordinal);
+
+    // Each session's latest wrap_up ask this turn, by session id.
+    private readonly Dictionary<string, string> _wrapUpAsks = new(StringComparer.Ordinal);
     private DateTimeOffset? _brokenSince;
     private DateTimeOffset? _degradedSince;
 
@@ -215,6 +233,8 @@ public sealed partial class SessionBoard
             foreach (var id in _openAsks.Keys.ToList())
                 closeAsk(id, AskState.Released, null);
             _closedAsks.Clear();
+            _timedOutQuestions.Clear();
+            _wrapUpAsks.Clear();
             _sessions.Clear();
             _repoOf.Clear();
             _failures.Clear();
@@ -271,30 +291,74 @@ public sealed partial class SessionBoard
             var sessionId = permissionRequest.SessionId!;
             var view = new AskView(
                 Guid.NewGuid().ToString("N"), sessionId, permissionRequest.Branch ?? "", AskKind.Permission, clip(permissionRequest.ToolName),
-                AskKeys.TextOf(permissionRequest.ToolName, permissionRequest.ToolInput), AskKeys.Permission, _clock.GetUtcNow(), AskState.Open);
+                AskKeys.TextOf(permissionRequest.ToolName, permissionRequest.ToolInput), AskKeys.Permission, _clock.GetUtcNow(), AskState.Open, promptOf(sessionId));
             var held = new HeldAsk(view, permissionRequest.Repo!, permissionRequest.AgentId, permissionRequest.ToolName, permissionRequest.ToolInput?.Clone());
             _openAsks[view.Id] = held;
             changedBoard(save);
-            return new AskHold(view.Id, held.Decision.Task);
+            return new AskHold(view.Id, held.Answer.Task, AskLimit);
         }
     }
 
     /// <summary>
-    /// Answers an open Ask with one of its keys. Only the first answer counts: the decision goes to the waiting hook,
-    /// and the session carries on Working, as Claude does once it has its answer.
+    /// Applies a Stop as <see cref="Apply"/> does, always, then holds it as a question Ask when the turn ended on a
+    /// question (<see cref="AskKeys.QuestionOf"/>) and at least one page is watching this board. Answers null when it
+    /// isn't a question, when Claude is carrying on after a block, or when no page is watching.
     /// </summary>
-    public (AnswerOutcome Outcome, AskState? State) Answer(string askId, string key, AskDecision decision)
+    public AskHold? OpenQuestion(SessionEvent stop)
+    {
+        lock (_lock)
+        {
+            var sessionId = stop.SessionId!;
+            // Read before the Stop is applied: a Stop forgets the turn's wrap_up ask.
+            _wrapUpAsks.TryGetValue(sessionId, out var wrapUpAsk);
+            var (changed, save) = apply(stop);
+            var question = stop.StopHookActive == true ? null : AskKeys.QuestionOf(stop.LastAssistantMessage, wrapUpAsk);
+            if (question is not { } asked || _subscribers.Count == 0)
+            {
+                if (changed)
+                    changedBoard(save);
+                return null;
+            }
+
+            var view = new AskView(
+                Guid.NewGuid().ToString("N"), sessionId, stop.Branch ?? "", AskKind.Question, null, asked.Text, asked.Buttons, _clock.GetUtcNow(), AskState.Open, promptOf(sessionId));
+            var held = new HeldAsk(view, stop.Repo!, null, null, null);
+            _openAsks[view.Id] = held;
+            changedBoard(save);
+            return new AskHold(view.Id, held.Answer.Task, QuestionLimit);
+        }
+    }
+
+    /// <summary>
+    /// Answers an open Ask with one of its keys, or a question with Mike's own reply (already checked with
+    /// <see cref="AskKeys.ReplyOf"/>). Only the first answer counts: it goes to the waiting hook, and the session
+    /// carries on Working, as Claude does once it has its answer.
+    /// </summary>
+    public (AnswerOutcome Outcome, AskState? State) Answer(string askId, string? key, string? reply)
     {
         lock (_lock)
         {
             if (!_openAsks.TryGetValue(askId, out var held))
                 return _closedAsks.TryGetValue(askId, out var closed) ? (AnswerOutcome.NotOpen, closed.State) : (AnswerOutcome.Unknown, null);
-            if (!held.View.Buttons.Contains(key, StringComparer.Ordinal))
-                return (AnswerOutcome.BadKey, null);
 
-            closeAsk(askId, AskState.Answered, decision);
+            string answer;
+            if (reply is not null)
+            {
+                if (held.View.Kind != AskKind.Question)
+                    return (AnswerOutcome.BadAnswer, null);
+                answer = reply;
+            }
+            else
+            {
+                if (key is null || !held.View.Buttons.Contains(key, StringComparer.Ordinal))
+                    return (AnswerOutcome.BadAnswer, null);
+                answer = AskKeys.AnswerOf(held.View.Kind, key);
+            }
+
+            closeAsk(askId, AskState.Answered, answer);
             var sessionId = held.View.SessionId;
-            if (_sessions.TryGetValue(sessionId, out var session) && session.State == SessionState.NeedsYou)
+            var waiting = held.View.Kind == AskKind.Question ? SessionState.YourTurn : SessionState.NeedsYou;
+            if (_sessions.TryGetValue(sessionId, out var session) && session.State == waiting)
                 _sessions[sessionId] = session with { State = SessionState.Working, StateSince = _clock.GetUtcNow(), Request = null };
             changedBoard(save: true);
             return (AnswerOutcome.Answered, AskState.Answered);
@@ -365,10 +429,12 @@ public sealed partial class SessionBoard
                 _sessions.Remove(id);
                 _repoOf.Remove(id);
                 _failures.Remove(id);
+                _wrapUpAsks.Remove(id);
                 changed |= releaseAsks(id, _ => true);
+                changed |= forgetTimedOut(id);
             }
 
-            foreach (var held in _openAsks.Values.Where(held => now - held.View.OpenedAt >= AskLimit).ToList())
+            foreach (var held in _openAsks.Values.Where(held => now - held.View.OpenedAt >= LimitOf(held.View.Kind)).ToList())
             {
                 closeAsk(held.View.Id, AskState.TimedOut, null);
                 changed = true;
@@ -422,12 +488,15 @@ public sealed partial class SessionBoard
         var changed = _brokenSince is not null;
         _brokenSince = null;
 
-        // Mike answered in the session: whatever it held for him there is settled.
+        // Mike answered in the session: whatever it held for him there is settled. A timed-out question's card goes at
+        // the session's next event, whatever it is.
         changed |= releaseAsks(id, held => settles(held, sessionEvent));
+        changed |= forgetTimedOut(id);
+        rememberWrapUp(sessionEvent);
 
         _sessions.TryGetValue(id, out var known);
         // A session still holding an Ask after this event stays Needs you, whatever else ran beside it.
-        var stillAsking = _openAsks.Values.Any(held => held.View.SessionId == id);
+        var stillAsking = _openAsks.Values.Any(held => held.View.SessionId == id && held.View.Kind == AskKind.Permission);
         var next = nextView(known, sessionEvent, now, stillAsking);
         if (next is not null)
         {
@@ -444,7 +513,19 @@ public sealed partial class SessionBoard
     // Whether an event from a held Ask's session settles it. Threads (the session's own, each subagent's) are told
     // apart: a newer ask settles only the older one on its own thread, and a tool that ran, or failed, settles only
     // the Ask for that same call (same thread, tool and input), never a parallel call that needed no asking.
-    private static bool settles(HeldAsk held, SessionEvent sessionEvent) => sessionEvent.HookEventName switch
+    //
+    // A question is held while the session's own thread is stopped, so its next prompt, or a tool of its own running or
+    // failing, means Mike answered there; a background subagent's tools don't. Any permission request means the session
+    // has moved on to something else to ask.
+    private static bool settles(HeldAsk held, SessionEvent sessionEvent) => held.View.Kind == AskKind.Question
+        ? sessionEvent.HookEventName switch
+        {
+            "UserPromptSubmit" or "PostToolUse" or "PostToolUseFailure" => sessionEvent.AgentId is null,
+            "PermissionRequest" => true,
+            { } name => SettledInSession.Contains(name),
+            _ => false,
+        }
+        : sessionEvent.HookEventName switch
     {
         "PermissionRequest" => sessionEvent.AgentId == held.AgentId,
         "PostToolUse" or "PostToolUseFailure" => sessionEvent.AgentId == held.AgentId && sessionEvent.ToolName == held.ToolName
@@ -465,13 +546,45 @@ public sealed partial class SessionBoard
         return released.Count > 0;
     }
 
-    // Moves an open Ask to closed and tells its hook. Called under the lock; the caller says the board changed.
-    private void closeAsk(string askId, AskState state, AskDecision? decision)
+    // Moves an open Ask to closed and tells its hook. A question that timed out keeps its card, with no buttons. Called
+    // under the lock; the caller says the board changed.
+    private void closeAsk(string askId, AskState state, string? answer)
     {
         var held = _openAsks[askId];
         _openAsks.Remove(askId);
         _closedAsks[askId] = (state, _clock.GetUtcNow());
-        held.Decision.TrySetResult(decision);
+        if (state == AskState.TimedOut && held.View.Kind == AskKind.Question)
+            _timedOutQuestions[askId] = (held.View with { State = AskState.TimedOut, Buttons = [] }, held.Repo);
+        held.Answer.TrySetResult(answer);
+    }
+
+    // Drops a session's timed-out question cards. Answers whether any was dropped.
+    private bool forgetTimedOut(string sessionId)
+    {
+        var stale = _timedOutQuestions.Where(entry => entry.Value.View.SessionId == sessionId).Select(entry => entry.Key).ToList();
+        foreach (var id in stale)
+            _timedOutQuestions.Remove(id);
+        return stale.Count > 0;
+    }
+
+    // Keeps the latest ask the session's own thread put in the next-step box this turn; a turn ending forgets it. A
+    // later wrap_up with no ask replaces an earlier one's.
+    private void rememberWrapUp(SessionEvent sessionEvent)
+    {
+        var id = sessionEvent.SessionId!;
+        if (sessionEvent.HookEventName is { } name && SettledInSession.Contains(name))
+        {
+            _wrapUpAsks.Remove(id);
+            return;
+        }
+        if (sessionEvent is not { HookEventName: "PostToolUse", ToolName: WrapUpTool, AgentId: null })
+            return;
+        var ask = sessionEvent.ToolInput is { ValueKind: JsonValueKind.Object } input && input.TryGetProperty("ask", out var field)
+            && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+        if (string.IsNullOrWhiteSpace(ask))
+            _wrapUpAsks.Remove(id);
+        else
+            _wrapUpAsks[id] = ask;
     }
 
     // What one event does to a session; null when it doesn't touch the board.
@@ -600,6 +713,9 @@ public sealed partial class SessionBoard
         _ => clip(value.Value.GetRawText()),
     };
 
+    // The start of a session's last prompt, for its Asks.
+    private string? promptOf(string sessionId) => AskKeys.PromptOf(_sessions.TryGetValue(sessionId, out var session) ? session.LastPrompt : null);
+
     private static string? clip(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -625,9 +741,10 @@ public sealed partial class SessionBoard
             .Select(group => new RepoRow(
                 group.Key,
                 group.OrderBy(session => session.Id, StringComparer.Ordinal).ToList(),
-                _openAsks.Values
-                    .Where(held => string.Equals(held.Repo, group.Key, StringComparison.OrdinalIgnoreCase))
-                    .Select(held => held.View)
+                _openAsks.Values.Select(held => (held.View, held.Repo))
+                    .Concat(_timedOutQuestions.Values)
+                    .Where(ask => string.Equals(ask.Repo, group.Key, StringComparison.OrdinalIgnoreCase))
+                    .Select(ask => ask.View)
                     .OrderBy(ask => ask.OpenedAt)
                     .ThenBy(ask => ask.Id, StringComparer.Ordinal)
                     .ToList()))
@@ -639,11 +756,11 @@ public sealed partial class SessionBoard
         return new BoardView(repos, failures, source);
     }
 
-    // An open Ask and the hook waiting on it. The decision completes once, when the Ask closes, under the lock: its
+    // An open Ask and the hook waiting on it. The answer completes once, when the Ask closes, under the lock: its
     // continuations run asynchronously, so the waiting endpoint never carries on inside the lock.
     private sealed record HeldAsk(AskView View, string Repo, string? AgentId, string? ToolName, JsonElement? ToolInput)
     {
-        public TaskCompletionSource<AskDecision?> Decision { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     /// <summary>One page's subscription to the board; disposing it unsubscribes.</summary>
