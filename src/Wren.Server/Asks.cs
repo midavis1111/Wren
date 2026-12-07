@@ -116,15 +116,18 @@ public static class AskKeys
     // Built-in tools whose one field says all there is to decide on.
     private static readonly Dictionary<string, string> OneField = new(StringComparer.Ordinal) { ["Read"] = "file_path", ["WebFetch"] = "url" };
 
-    // Bash fields that only describe the call; every other one (dangerouslyDisableSandbox, run_in_background) is shown.
-    private static readonly HashSet<string> BashQuiet = new(StringComparer.Ordinal) { "command", "description", "timeout" };
+    // The shell tools: their input is a command plus flags, so the card shows the command as typed.
+    private static readonly HashSet<string> Shells = new(StringComparer.Ordinal) { "Bash", "PowerShell" };
+
+    // Shell fields that only describe the call; every other one (dangerouslyDisableSandbox, run_in_background) is shown.
+    private static readonly HashSet<string> ShellQuiet = new(StringComparer.Ordinal) { "command", "description", "timeout" };
 
     // Indented, and readable as typed: no \u escapes for &, <, ' or non-ASCII. The page renders it as text, never HTML.
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     /// <summary>
-    /// A permission ask's text, never shortened, keeping whatever decides the risk: Bash's other fields but the
-    /// description and timeout, one per line, then its command; Read's file and WebFetch's address alone; any other tool's whole
+    /// A permission ask's text, never shortened, keeping whatever decides the risk: a shell's (Bash or PowerShell)
+    /// other fields but the description and timeout, one per line, then its command; Read's file and WebFetch's address alone; any other tool's whole
     /// input (an MCP tool's repo and branch, an edit's content).
     /// </summary>
     public static string TextOf(string? tool, JsonElement? input) => visible(rawTextOf(tool, input));
@@ -150,10 +153,10 @@ public static class AskKeys
         if (value.ValueKind != JsonValueKind.Object)
             return value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.GetRawText();
 
-        if (tool == "Bash" && value.TryGetProperty("command", out var command) && command.ValueKind == JsonValueKind.String)
+        if (tool is not null && Shells.Contains(tool) && value.TryGetProperty("command", out var command) && command.ValueKind == JsonValueKind.String)
         {
             // The flags go first, so a card folded to three lines still shows one that turns safety off.
-            var flags = value.EnumerateObject().Where(field => !BashQuiet.Contains(field.Name)).Select(field => $"# {field.Name}: {field.Value.GetRawText()}\n");
+            var flags = value.EnumerateObject().Where(field => !ShellQuiet.Contains(field.Name)).Select(field => $"# {field.Name}: {field.Value.GetRawText()}\n");
             return string.Concat(flags) + command.GetString();
         }
         if (tool is not null && OneField.TryGetValue(tool, out var name) && value.TryGetProperty(name, out var only)

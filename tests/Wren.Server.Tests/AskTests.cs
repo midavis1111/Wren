@@ -451,7 +451,7 @@ public sealed class AskTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The card's text keeps whatever decides the risk: Bash's command with every flag but its description, and the
+    /// The card's text keeps whatever decides the risk: a shell's command (Bash or PowerShell) with every flag but its description, and the
     /// whole input of any other tool (an MCP tool's repo and branch, an edit's content).
     /// </summary>
     [Theory]
@@ -462,6 +462,7 @@ public sealed class AskTests : IAsyncLifetime
     [InlineData("mcp__shell__run", """{"script":"make && rm -rf ~/'old' < input"}""", "make && rm -rf ~/'old' < input", null)]
     [InlineData("Edit", """{"file_path":"a.cs","new_string":"a\u202Eb\u200Bc"}""", "a[U+202E]b[U+200B]c", null)]
     [InlineData("Bash", """{"command":"echo \u202Egnp.exe","dangerouslyDisableSandbox":true}""", "echo [U+202E]gnp.exe", "dangerouslyDisableSandbox")]
+    [InlineData("PowerShell", """{"command":"Remove-Item -Force \"$env:TEMP\\a.txt\"","description":"Clean","dangerouslyDisableSandbox":true}""", "Remove-Item -Force \"$env:TEMP\\a.txt\"", "dangerouslyDisableSandbox")]
     public async Task An_asks_text_keeps_what_decides_the_risk(string tool, string input, string shows, string? alsoShows)
     {
         var server = await startAsync();
@@ -476,13 +477,17 @@ public sealed class AskTests : IAsyncLifetime
         Assert.Contains(shows, text);
         if (alsoShows is not null)
             Assert.Contains(alsoShows, text);
-        if (tool == "Bash")
+        var shell = tool is "Bash" or "PowerShell";
+        if (shell)
             Assert.DoesNotContain("Clean", text);
         if (tool == "Read")
             Assert.Equal(shows, text);
         // A flag that turns safety off is on the card's first line, never folded away under a long command.
-        if (tool == "Bash")
+        if (shell)
             Assert.StartsWith("# dangerouslyDisableSandbox: true", text);
+        // A shell command reads as typed: the command alone after its flags, not its input as escaped JSON.
+        if (shell)
+            Assert.EndsWith("\n" + shows, text);
         await answerAsync(server, idOf(ask), "deny");
         await held;
     }
