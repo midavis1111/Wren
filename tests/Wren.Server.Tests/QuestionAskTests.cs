@@ -112,6 +112,61 @@ public sealed class QuestionAskTests : IAsyncLifetime
         await held.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    /// <summary>
+    /// E7 (#46): a question Ask carries Claude's whole last message for the open card: trimmed, newlines kept (Windows
+    /// line ends as "\n"), invisible format characters shown as code points, as on its card.
+    /// </summary>
+    [Fact]
+    public async Task A_question_carries_the_whole_last_message()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+
+        var held = postStopAsync(server, stop("s-1", "  Built the report.\r\n\r\nThe tests pass:\n- unit\n- e2e\n\nShall I commit​ it?  \n"));
+        var ask = await openAskAsync(stream, "s-1");
+
+        Assert.Equal("Built the report.\n\nThe tests pass:\n- unit\n- e2e\n\nShall I commit[U+200B] it?", ask.GetProperty("message").GetString());
+        await answerAsync(server, new { id = idOf(ask), key = "commit" });
+        await held.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>E7: a last message longer than 2,000 characters keeps its last 2,000, where the question is, after "…".</summary>
+    [Fact]
+    public async Task A_long_last_message_keeps_its_last_two_thousand()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+
+        var message = new string('a', 2500) + "\n\nPush it?";
+        var held = postStopAsync(server, stop("s-1", message));
+        var ask = await openAskAsync(stream, "s-1");
+
+        Assert.Equal("…" + message[^SessionBoard.TextLimit..], ask.GetProperty("message").GetString());
+        await answerAsync(server, new { id = idOf(ask), key = "notYet" });
+        await held.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>E7: a permission Ask, and a question caught from the next-step box with no "?" message, carry no message.</summary>
+    [Fact]
+    public async Task A_permission_ask_and_a_wrap_up_question_carry_no_message()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var permission = postRawAsync(server, SessionEvents.Event("PermissionRequest", "s-1", fields: new { tool_name = "Bash", tool_input = new { command = "git push" } }));
+        await postEventAsync(server, wrapUp("s-2", "Push the branch?"));
+        var question = postStopAsync(server, stop("s-2", "It's built and the tests pass."));
+
+        var permissionAsk = await openAskAsync(stream, "s-1");
+        var questionAsk = await openAskAsync(stream, "s-2");
+
+        Assert.Equal(JsonValueKind.Null, permissionAsk.GetProperty("message").ValueKind);
+        Assert.Equal(JsonValueKind.Null, questionAsk.GetProperty("message").ValueKind);
+        await answerAsync(server, new { id = idOf(permissionAsk), key = "deny" });
+        await answerAsync(server, new { id = idOf(questionAsk), key = "notYet" });
+        await permission.WaitAsync(TimeSpan.FromSeconds(5));
+        await question.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     /// <summary>The Ask carries the start of the session's last prompt, on one line and clipped to 120 characters, so two cards on one branch can be told apart.</summary>
     [Fact]
     public async Task A_question_carries_the_start_of_the_last_prompt()

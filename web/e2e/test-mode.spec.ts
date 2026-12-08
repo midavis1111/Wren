@@ -46,13 +46,18 @@ test('test mode switches every window to simulated data, a fired event shows in 
   const turnOff = marker.getByRole('button', { name: 'Turn off test mode' });
   expect((await turnOff.boundingBox())!.height).toBeGreaterThanOrEqual(48);
 
-  // Working can't apply until a session exists; the Ops tab counts the simulated board.
+  // Working can't apply until a session exists; the Ops tab counts the simulated board's open Asks.
   await expect(desk.getByRole('button', { name: 'A session goes Working' })).toBeDisabled();
   await desk.getByRole('button', { name: 'A session starts' }).click();
-  await expect(desk.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: /^Ops 1 waiting$/ })).toBeVisible();
   await expect(edge.getByRole('region', { name: simulatedRepo })).toContainText('Your turn');
   await desk.getByRole('button', { name: 'A session goes Working' }).click();
   await expect(edge.getByRole('region', { name: simulatedRepo })).toContainText('Working');
+  await desk.getByRole('button', { name: /^A session asks to run a command/ }).click();
+  await expect(desk.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: /^Ops 1$/ })).toBeVisible();
+  await expect(edge.getByRole('region', { name: simulatedRepo }).getByRole('article', { name: 'Needs you' })).toBeVisible();
+  await edge.getByRole('region', { name: simulatedRepo }).getByRole('button', { name: 'Allow' }).click();
+  await expect(edge.getByRole('region', { name: simulatedRepo })).toContainText('Working');
+  await expect(desk.getByRole('navigation', { name: 'Areas' }).locator('.waiting-count')).toHaveCount(0);
 
   // A real session that starts meanwhile stays off the simulated board.
   await postEvent(request, 'UserPromptSubmit', `${realRepo}-second`, realRepo, 'main');
@@ -132,7 +137,7 @@ test('a scenario plays in every window at once: the same step on two Test pages,
   await edge.goto('/settings/test');
   // The scenarios come above the single events.
   const scenarios = desk.getByRole('group', { name: 'Ops scenarios' });
-  await expect(scenarios.getByRole('listitem')).toHaveCount(4);
+  await expect(scenarios.getByRole('listitem')).toHaveCount(5);
   await expect(edge.getByRole('status')).toHaveCount(0);
 
   await desk.getByRole('button', { name: 'Play Bad day' }).click();

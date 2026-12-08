@@ -60,8 +60,23 @@ permission ask, when Claude wants to run a tool (a Needs you card), or a questio
 Your turn card, with buttons read from the question's final sentence and a Reply…). It is open until Mike answers it, it is
 released (Mike answered in the session), it times out (after 10 minutes for a permission ask, 2 for a question,
 whose card stays until the session's next event), or it is let go (no Wren page was open to show it). Only the first
-answer counts.
+answer counts. The Ops badge counts the open Asks.
 _Avoid_: Prompt, request, approval
+
+**Stack**:
+A repo's Asks at the top of its column, oldest open Ask on top so nothing waits forever behind newer ones, with
+"1 of 2" when there is more than one. Only the top card shows in full.
+_Avoid_: Queue, list
+
+**Pop-up**:
+A new Ask shown large over the board for 8 seconds, answerable there, while it also sits on its stack. Never for an
+Ask already there when the page loaded, nor while an open card is up.
+_Avoid_: Toast, notification, alert
+
+**Open card**:
+One Ask opened over the board: Claude's whole message, its buttons, a reply box, the next card on its stack and what
+is moving in its repo.
+_Avoid_: Detail view, modal
 
 ## Session states
 

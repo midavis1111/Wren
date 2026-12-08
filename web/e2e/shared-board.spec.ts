@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { LAYOUTS, postEvent, uniqueRepo } from './opsEvents';
+import { LAYOUTS, holdAsk, postEvent, uniqueRepo } from './opsEvents';
 
 /*
  * Things every window shares: the Waiting count, failure pop-ups and the source's health. These run in their own
@@ -7,7 +7,7 @@ import { LAYOUTS, postEvent, uniqueRepo } from './opsEvents';
  * race them.
  */
 
-/** The number in the Ops tab's "N waiting", or 0 when it shows none. */
+/** The Ops tab's badge, the open Asks as a bare number, or 0 when it shows none. */
 async function waitingOnTab(page: Page): Promise<number> {
   const count = page.getByRole('navigation', { name: 'Areas' }).locator('.waiting-count');
   if ((await count.count()) === 0) return 0;
@@ -15,7 +15,7 @@ async function waitingOnTab(page: Page): Promise<number> {
 }
 
 for (const [layout, size] of LAYOUTS) {
-  test(`${layout} layout: the Ops tab counts waiting sessions live, and clicking it opens Ops with them first`, async ({ page, request }) => {
+  test(`${layout} layout: the Ops tab counts open Asks live, and clicking it opens Ops with them first`, async ({ page, request }) => {
     await page.setViewportSize(size);
     await page.goto('/utilities/json');
     await expect(page.getByRole('navigation', { name: 'Areas' })).toBeVisible();
@@ -25,9 +25,11 @@ for (const [layout, size] of LAYOUTS) {
     const repo = uniqueRepo(`count-${layout}`);
 
     await postEvent(request, 'UserPromptSubmit', `${repo}-busy`, repo, 'main');
-    await postEvent(request, 'PermissionRequest', `${repo}-asking`, repo, 'main', { tool_name: 'Bash', tool_input: { command: 'ls' } });
+    // A session waiting with no Ask held isn't counted; a held one is (this page keeps it held).
+    await postEvent(request, 'Stop', `${repo}-done`, repo, 'main', { last_assistant_message: 'Done.' });
+    const held = holdAsk(request, `${repo}-asking`, repo, 'ls', 'main');
 
-    const ops = page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: new RegExp(`^Ops ${before + 1} waiting$`) });
+    const ops = page.getByRole('navigation', { name: 'Areas' }).getByRole('link', { name: new RegExp(`^Ops ${before + 1}$`) });
     await expect(ops).toBeVisible();
     const box = await ops.boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(layout === 'strip' ? 48 : 40);
@@ -39,11 +41,13 @@ for (const [layout, size] of LAYOUTS) {
     await expect(first).toHaveAttribute('data-state', /needsYou|yourTurn/);
     const row = page.getByRole('region', { name: repo }).locator('.ops-session');
     await expect(row.first()).toContainText('Needs you');
-    await expect(row.nth(1)).toContainText('Working');
+    await expect(row.last()).toContainText('Working');
 
-    // Answered: the count goes back down, live.
+    // Answered in the session: the count goes back down, live.
     await postEvent(request, 'UserPromptSubmit', `${repo}-asking`, repo, 'main');
+    expect(await held).toEqual({ decision: null });
     await expect.poll(() => waitingOnTab(page)).toBe(before);
+    for (const id of ['busy', 'done', 'asking']) await postEvent(request, 'SessionEnd', `${repo}-${id}`, repo, 'main');
   });
 }
 

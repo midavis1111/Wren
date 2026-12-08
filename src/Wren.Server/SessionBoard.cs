@@ -321,7 +321,8 @@ public sealed partial class SessionBoard
             }
 
             var view = new AskView(
-                Guid.NewGuid().ToString("N"), sessionId, stop.Branch ?? "", AskKind.Question, null, asked.Text, asked.Buttons, _clock.GetUtcNow(), AskState.Open, promptOf(sessionId));
+                Guid.NewGuid().ToString("N"), sessionId, stop.Branch ?? "", AskKind.Question, null, asked.Text, asked.Buttons, _clock.GetUtcNow(), AskState.Open, promptOf(sessionId),
+                asked.Message);
             var held = new HeldAsk(view, stop.Repo!, null, null, null);
             _openAsks[view.Id] = held;
             changedBoard(save);

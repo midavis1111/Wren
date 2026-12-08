@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { taskProgress, useNow, waitingCount, type Board } from './sessionBoard';
 import { useLayout, type Layout } from './layout';
 import { AreaIcon, BackIcon, ChevronIcon, CrossIcon } from './icons';
@@ -41,7 +41,7 @@ import {
   Age,
   sessionAnchor,
 } from './OpsParts';
-import { AskStack } from './OpsAsks';
+import { AskOverlays, AskStack, usePopupRepo } from './OpsAsks';
 import { RepoPage } from './OpsRepo';
 import { planWatched } from './opsPath';
 import { useSettings } from './settingsApi';
@@ -119,17 +119,25 @@ export interface OpsViewProps {
   testMode?: boolean;
   /** The marker's way out of test mode. */
   onLeaveTestMode?: () => void;
+  /** How long an Ask's card holds still before its buttons work; tests set 0. */
+  armAfterMs?: number;
 }
 
-/** Any Ops screen; in test mode, under the test-data marker. */
-export function OpsView({ testMode = false, onLeaveTestMode, ...screen }: OpsViewProps) {
-  if (!testMode) return <OpsScreen {...screen} />;
+/**
+ * Any Ops screen, with the pop-up and the open card over it (#46); in test mode, under the test-data marker. The open
+ * card covers the board, not the rail.
+ */
+export function OpsView({ testMode = false, onLeaveTestMode, armAfterMs, ...screen }: OpsViewProps) {
+  const overlays = (body: ReactNode) => (
+    <AskOverlays board={screen.board} feeds={screen.feeds} now={screen.now} armAfterMs={armAfterMs}>
+      {body}
+    </AskOverlays>
+  );
+  if (!testMode) return overlays(<OpsScreen {...screen} />);
   return (
     <div className="ops-test" data-layout={screen.layout}>
       <TestDataMarker onTurnOff={onLeaveTestMode} />
-      <div className="ops-test-body">
-        <OpsScreen {...screen} />
-      </div>
+      <div className="ops-test-body">{overlays(<OpsScreen {...screen} />)}</div>
     </div>
   );
 }
@@ -303,8 +311,17 @@ interface CardProps {
 function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = false, width }: CardProps) {
   const { repo } = activity;
   const cantRead = pointer?.repos.get(repo);
+  // The pop-up's Ask is in this repo: its column is amber while it shows.
+  const popup = usePopupRepo() === repo;
   return (
-    <section className="ops-repo" data-need={activity.need} data-wide={wide || undefined} aria-label={repo} style={width ? { width } : undefined}>
+    <section
+      className="ops-repo"
+      data-need={activity.need}
+      data-popup={popup || undefined}
+      data-wide={wide || undefined}
+      aria-label={repo}
+      style={width ? { width } : undefined}
+    >
       <header className="ops-repo-head">
         <h3 className="ops-repo-name">
           <a href={repoHref(repo)}>{repo}</a>
@@ -315,8 +332,8 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
           <ChevronIcon size={20} />
         </a>
       </header>
-      {/* What waits on Mike sits at the top of its repo (board 3). */}
-      <AskStack asks={board.repos.find((row) => row.repo === repo)?.asks ?? []} now={now} />
+      {/* What waits on Mike sits at the top of its repo, as a stack (boards 3 and 5). */}
+      <AskStack asks={board.repos.find((row) => row.repo === repo)?.asks ?? []} repo={repo} now={now} />
       {activity.work.map((work) => (
         <WorkLinks key={work.branch} repo={repo} work={work} />
       ))}
@@ -381,7 +398,7 @@ function SlimCard({ activity, now, feeds, width }: CardProps) {
   const pipeline = slimPipeline(aws, hasNoPipelines(feeds, repo));
 
   return (
-    <section className="ops-repo" data-slim="true" data-need={activity.need} aria-label={repo} style={{ width }}>
+    <section className="ops-repo" data-slim="true" data-need={activity.need} data-popup={usePopupRepo() === repo || undefined} aria-label={repo} style={{ width }}>
       <a href={repoHref(repo)} className="ops-slim">
         <span className="ops-slim-name">{repo}</span>
         <span className="ops-slim-need">

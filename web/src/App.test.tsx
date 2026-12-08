@@ -560,7 +560,7 @@ for (const [layout, height] of [
   ['normal', 1000],
   ['strip', 720],
 ] as const) {
-  test(`${layout} layout: the Ops tab shows how many sessions are waiting, and links to Ops from another area`, () => {
+  test(`${layout} layout: the Ops tab shows how many Asks are open, as a bare number, and links to Ops from another area`, () => {
     FakeEventSource.open = [];
     vi.stubGlobal('EventSource', FakeEventSource);
     stubServer();
@@ -570,14 +570,33 @@ for (const [layout, height] of [
     const areas = screen.getByRole('navigation', { name: 'Areas' });
     expect(within(areas).getByRole('link', { name: 'Ops' })).toBeTruthy();
 
-    streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('1', 'needsYou'), liveSession('2', 'yourTurn'), liveSession('3', 'working')] }] });
+    const openAsk = (id: string, sessionId: string, state = 'open') => ({
+      id,
+      sessionId,
+      branch: 'main',
+      kind: 'question',
+      tool: null,
+      text: 'Commit it?',
+      buttons: state === 'open' ? ['commit'] : [],
+      openedAt: new Date().toISOString(),
+      state,
+      prompt: null,
+      message: null,
+    });
+    // Two open Asks count; a timed-out question and a waiting session with no Ask don't.
+    streamBoard({
+      repos: [
+        { repo: 'a/b', sessions: [liveSession('1', 'needsYou'), liveSession('2', 'yourTurn'), liveSession('3', 'working')], asks: [openAsk('x', '1'), openAsk('y', '2', 'timedOut')] },
+        { repo: 'c/d', sessions: [liveSession('5', 'yourTurn'), liveSession('6', 'needsYou')], asks: [openAsk('z', '5')] },
+      ],
+    });
 
-    const ops = within(areas).getByRole('link', { name: 'Ops 2 waiting' });
+    const ops = within(areas).getByRole('link', { name: 'Ops 2' });
     expect(ops.getAttribute('href')).toBe('/ops');
 
-    streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('3', 'working'), liveSession('4', 'ended')] }] });
+    streamBoard({ repos: [{ repo: 'a/b', sessions: [liveSession('1', 'needsYou'), liveSession('4', 'ended')], asks: [] }] });
 
-    expect(within(areas).queryByText(/waiting/)).toBeNull();
+    expect(areas.querySelector('.waiting-count')).toBeNull();
     expect(within(areas).getByRole('link', { name: 'Ops' }).getAttribute('href')).toBe('/ops');
   });
 

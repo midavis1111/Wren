@@ -39,6 +39,47 @@ export async function quietTheBoard(page: Page, request: APIRequestContext) {
       if (session.state !== 'ended') await postEvent(request, 'SessionEnd', session.id, row.repo, session.branch);
 }
 
+/**
+ * Holds a PermissionRequest the way the hook does: posted to the asks endpoint from a program (no Origin, no
+ * Sec-Fetch-Site), waiting for the answer. Resolves with what Wren answers the hook. Only held while a page is open.
+ */
+export async function holdAsk(request: APIRequestContext, sessionId: string, repo: string, command: string, branch = 'issue-44') {
+  const response = await request.post('/api/ops/asks', {
+    data: {
+      session_id: sessionId,
+      hook_event_name: 'PermissionRequest',
+      cwd: 'D:\\x',
+      permission_mode: 'default',
+      repo,
+      branch,
+      tool_name: 'Bash',
+      tool_input: { command, description: 'Run it' },
+    },
+    timeout: 60_000,
+  });
+  expect(response.status()).toBe(200);
+  return (await response.json()) as { decision: string | null };
+}
+
+/** Holds a Stop the way the hook does. Resolves with what Wren answers the hook. */
+export async function holdQuestion(request: APIRequestContext, sessionId: string, repo: string, message: string, branch = 'issue-45') {
+  const response = await request.post('/api/ops/asks', {
+    data: {
+      session_id: sessionId,
+      hook_event_name: 'Stop',
+      stop_hook_active: false,
+      cwd: 'D:\\x',
+      permission_mode: 'default',
+      repo,
+      branch,
+      last_assistant_message: message,
+    },
+    timeout: 60_000,
+  });
+  expect(response.status()).toBe(200);
+  return (await response.json()) as { reply: string | null };
+}
+
 /** A repo name no other test uses, since the browser tests share one server and run in parallel. */
 export const uniqueRepo = (label: string) => `e2e/${label}-${Math.random().toString(36).slice(2, 8)}`;
 

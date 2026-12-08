@@ -281,6 +281,10 @@ public sealed class Simulator
     private static readonly (string Branch, string Prompt) SiteSecond = ("issue-325", "Show the engraving preview on the product page");
     private static readonly (string Branch, string Prompt) MorningWordSecond = ("issue-61", "Add the weekly summary email");
 
+    // What a simulated session says when its turn ends on a commit or a merge question.
+    private const string CommitQuestion = "That’s built and the tests pass.\n\nShall I commit it?";
+    private const string MergeQuestion = "The branch is reviewed and CI is green.\n\nMerge it into main?";
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
@@ -336,8 +340,8 @@ public sealed class Simulator
         registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working, goYourTurn);
         registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working, needYou);
         registerSession("session-asks", "A session asks to run a command (Allow / Deny on Ops)", NoneWorking, working, ask);
-        registerQuestion("session-question-commit", "A session asks: commit it? (Commit it on Ops)", "That’s built and the tests pass.\n\nShall I commit it?");
-        registerQuestion("session-question-merge", "A session asks: merge it? (Merge / Not yet)", "The branch is reviewed and CI is green.\n\nMerge it into main?");
+        registerQuestion("session-question-commit", "A session asks: commit it? (Commit it on Ops)", CommitQuestion);
+        registerQuestion("session-question-merge", "A session asks: merge it? (Merge / Not yet)", MergeQuestion);
         registerQuestion("session-question-push", "A session asks: push it? (Push / Not yet)", "Committed on the branch.\n\nWant me to push it?");
         registerQuestion("session-question-other", "A session asks something else (Yes / Not yet)", "The low-stock report is on the dashboard.\n\nShould I add a CSV export too?");
         register("session-question-released", "A session’s question is answered in the session", OpsArea, SessionsGroup,
@@ -498,6 +502,30 @@ public sealed class Simulator
             step(10, "run-advances", "run-fails"),
             step(20, "pipeline-advances", "build-fails"),
             step(30, "account-github-breaks"));
+        registerScenario("new-ask-while-two-wait", "A new ask while two wait",
+            "Morning Word Needs you and Wren asks to commit; three seconds later a merge question pops up on Morning Word.",
+            new ScenarioStep(TimeSpan.Zero, twoWait),
+            new ScenarioStep(TimeSpan.FromSeconds(3), newAskArrives));
+    }
+
+    // A new ask while two wait, its first step: Morning Word asks to run Bash, and Wren asks to commit.
+    private void twoWait()
+    {
+        var (morningWord, wren) = (Repos[2], Repos[3]);
+        var needing = start(morningWord.Name, SessionSamples[2].Branch, SessionSamples[2].Prompt);
+        goWorking(needing);
+        ask(needing);
+        var committing = start(wren.Name, SessionSamples[3].Branch, SessionSamples[3].Prompt);
+        goWorking(committing);
+        question(committing, CommitQuestion);
+    }
+
+    // Its second step: a merge question on Morning Word, stacked behind the Needs you.
+    private void newAskArrives()
+    {
+        var merging = start(Repos[2].Name, MorningWordSecond.Branch, MorningWordSecond.Prompt);
+        goWorking(merging);
+        question(merging, MergeQuestion);
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -884,8 +912,10 @@ public sealed class Simulator
     // A Working session's turn ends on a question: a Stop through the entry point the asks endpoint uses, held as a
     // question Ask with the buttons its words give. Nobody waits on its answer; with no page open it isn't held.
     private void registerQuestion(string id, string label, string message) =>
-        registerSession(id, label, NoneWorking, working, session => _mode.SimulatedBoard.OpenQuestion(
-            new SessionEvent(session.Id, "Stop", session.Repo, session.Branch, LastAssistantMessage: message, Cwd: worktreeOf(session), StopHookActive: false)));
+        registerSession(id, label, NoneWorking, working, session => question(session, message));
+
+    private void question(StartedSession session, string message) => _mode.SimulatedBoard.OpenQuestion(
+        new SessionEvent(session.Id, "Stop", session.Repo, session.Branch, LastAssistantMessage: message, Cwd: worktreeOf(session), StopHookActive: false));
 
     // The newest open question on the simulated board, and the simulated session asking it; null when none is.
     private (StartedSession Session, string AskId)? openQuestion()

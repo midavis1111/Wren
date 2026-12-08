@@ -52,7 +52,8 @@ for (const [layout, size] of LAYOUTS) {
 
     await expect(page).toHaveURL(`/ops?repo=${encodeURIComponent(repo)}`);
     await expect(page.getByRole('heading', { level: 1, name: repo })).toBeVisible();
-    await page.getByRole('link', { name: layout === 'strip' ? 'All repos' : 'Ops', exact: true }).click();
+    // The page's own way back, not the Ops tab (which reads just "Ops" with no open Asks).
+    await page.getByRole('main').getByRole('link', { name: layout === 'strip' ? 'All repos' : 'Ops', exact: true }).click();
     await expect(page).toHaveURL(/\/ops$/);
   });
 }

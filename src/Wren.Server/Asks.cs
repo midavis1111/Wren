@@ -59,8 +59,14 @@ public enum AskState
 /// <param name="OpenedAt">When it was held, by the server's clock.</param>
 /// <param name="State">Where it stands.</param>
 /// <param name="Prompt">The start of the session's last prompt (<see cref="AskKeys.PromptOf"/>); null when none was seen.</param>
+/// <param name="Message">
+/// A question's whole last message, for the open card (#46): trimmed, newlines kept; past
+/// <see cref="SessionBoard.TextLimit"/>, its last that many characters after "…", so the question stays on it. Null on a permission ask, and on a question caught from the next-step box with
+/// no "?" message.
+/// </param>
 public sealed record AskView(
-    string Id, string SessionId, string Branch, AskKind Kind, string? Tool, string Text, IReadOnlyList<string> Buttons, DateTimeOffset OpenedAt, AskState State, string? Prompt);
+    string Id, string SessionId, string Branch, AskKind Kind, string? Tool, string Text, IReadOnlyList<string> Buttons, DateTimeOffset OpenedAt, AskState State, string? Prompt,
+    string? Message = null);
 
 /// <summary>A held Ask, as the asks endpoint waits on it.</summary>
 /// <param name="Id">The Ask's id.</param>
@@ -176,12 +182,14 @@ public static partial class AskKeys
     /// the ask Claude put in the desktop app's next-step box this turn, on one line. Null when it ends on neither. The
     /// text is clipped to <see cref="SessionBoard.TextLimit"/>, and invisible format characters are shown as code
     /// points, as on a permission ask; the buttons are read from the last paragraph's final sentence alone
-    /// (<see cref="ButtonsFor"/>) before either.
+    /// (<see cref="ButtonsFor"/>) before either. The whole message goes with it, for the open card, clipped at its front
+    /// (keeping the question) and shown the same way; none when the question came from the next-step box.
     /// </summary>
-    public static (string Text, IReadOnlyList<string> Buttons)? QuestionOf(string? lastMessage, string? wrapUpAsk)
+    public static (string Text, IReadOnlyList<string> Buttons, string? Message)? QuestionOf(string? lastMessage, string? wrapUpAsk)
     {
         var trimmed = lastMessage?.Trim().ReplaceLineEndings("\n");
         string? question;
+        string? message = null;
         IReadOnlyList<string> buttons;
         if (!string.IsNullOrEmpty(trimmed) && trimmed.EndsWith('?'))
         {
@@ -189,6 +197,7 @@ public static partial class AskKeys
             var last = paragraphs[^1];
             buttons = ButtonsFor(last);
             question = !last.Contains('\n') && paragraphs.Count > 1 ? paragraphs[^2] + "\n\n" + last : last;
+            message = visible(clipFront(trimmed));
         }
         else
         {
@@ -197,10 +206,16 @@ public static partial class AskKeys
                 return null;
             buttons = ButtonsFor(question);
         }
-        if (question.Length > SessionBoard.TextLimit)
-            question = string.Concat(question.AsSpan(0, SessionBoard.TextLimit), "…");
-        return (visible(question), buttons);
+        return (visible(clip(question)), buttons, message);
     }
+
+    // Text past the limit is cut there, with "…".
+    private static string clip(string text) =>
+        text.Length > SessionBoard.TextLimit ? string.Concat(text.AsSpan(0, SessionBoard.TextLimit), "…") : text;
+
+    // A whole message past the limit keeps its end, where the question is, after "…".
+    private static string clipFront(string text) =>
+        text.Length > SessionBoard.TextLimit ? string.Concat("…", text.AsSpan(text.Length - SessionBoard.TextLimit)) : text;
 
     /// <summary>
     /// The start of a session's last prompt for a card, so two cards on one branch can be told apart: on one line,

@@ -3,7 +3,11 @@
  *
  *   GET  /api/ops/board                   → Server-Sent Events (see sessionBoard.ts); each repo row carries `asks`,
  *                                            its open Asks, oldest first, and its timed-out questions (state
- *                                            timedOut, no buttons) until their session's next event.
+ *                                            timedOut, no buttons) until their session's next event. A question
+ *                                            carries Claude's whole last message for the open card (#46).
+ *
+ * A page shows a repo's Asks as a stack (asksModel.ts: oldest open on top), pops a new one up for 8 seconds, and
+ * opens one over the board as the open card. All three answer through the same path (OpsAsks.tsx).
  *   POST /api/ops/asks/answer {id, key}   → 204: the first answer, sent to the waiting session;
  *        or {id, reply}                     400: a key Wren doesn't know, one that isn't on the Ask, a reply on a
  *                                            permission Ask, a reply that isn't one line of 1-500 characters after
@@ -51,7 +55,8 @@ export interface AskView {
   tool: string | null;
   /**
    * A permission ask's command, file or address, else its whole input as JSON: never shortened. A question's last
-   * paragraph (with the one before it when the last is one line), newlines kept (clipped at 2000 characters), or the ask from the desktop app's next-step box, on one line.
+   * paragraph (with the one before it when the last is one line), newlines kept (clipped at 2000 characters), or the
+   * ask from the desktop app's next-step box, on one line.
    */
   text: string;
   /** Its buttons, in order; none once a question has timed out. */
@@ -61,6 +66,11 @@ export interface AskView {
   state: AskState;
   /** The start of the session's last prompt, on one line, at most 120 characters and "…"; null when none was seen. */
   prompt: string | null;
+  /**
+   * A question's whole last message, for the open card: trimmed, newlines kept, clipped at 2000 characters. Null on a
+   * permission ask (its `text` is already whole), and on a question caught from the next-step box with no "?" message.
+   */
+  message: string | null;
 }
 
 /** What became of an answer. */
@@ -111,8 +121,12 @@ async function sendAnswer(body: { id: string; key: AskKey } | { id: string; repl
 }
 
 /** Why a card can no longer be answered, in a few words. */
-export function refusedWords(state: AskState | 'unknown'): string {
+export function refusedWords(state: AskState | 'unknown' | 'gone'): string {
   switch (state) {
+    // Left the board while its card was open: answered in the session, timed out, let go or answered in another
+    // window. The page can't tell which, so it says only what is sure.
+    case 'gone':
+      return 'No longer waiting here.';
     case 'answered':
       return 'Already answered.';
     case 'released':

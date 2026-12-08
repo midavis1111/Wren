@@ -26,6 +26,7 @@ function ask(fields: Partial<AskView> = {}): AskView {
     openedAt: new Date(now.getTime() - 2 * 60_000).toISOString(),
     state: 'open',
     prompt: null,
+    message: null,
     ...fields,
   };
 }
@@ -61,7 +62,7 @@ function stubFetch(status: number, body: unknown = null) {
 }
 
 test('a Needs you card shows the tool and its whole command, three lines until Show all', () => {
-  render(<AskStack armAfterMs={0} asks={[ask({ text: LONG_COMMAND })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask({ text: LONG_COMMAND })]} now={now} />);
 
   const card = screen.getByRole('article', { name: 'Needs you' });
   expect(within(card).getByText(/Bash/)).toBeTruthy();
@@ -78,27 +79,29 @@ test('a Needs you card shows the tool and its whole command, three lines until S
 });
 
 test('a short command has no Show all', () => {
-  render(<AskStack armAfterMs={0} asks={[ask()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask()]} now={now} />);
 
   expect(screen.queryByRole('button', { name: 'Show all' })).toBeNull();
 });
 
-test('Allow answers its own Ask by id, once, and holds both buttons while it goes', async () => {
+test('Allow answers its own Ask by id (the oldest, on top), once, and holds both buttons while it goes', async () => {
   const calls = stubFetch(204);
-  render(<AskStack armAfterMs={0} asks={[ask({ id: 'ask-1' }), ask({ id: 'ask-2', sessionId: 's-2', text: 'git push' })]} now={now} />);
+  const older = new Date(now.getTime() - 9 * 60_000).toISOString();
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask({ id: 'ask-1' }), ask({ id: 'ask-2', sessionId: 's-2', text: 'git push', openedAt: older })]} now={now} />);
 
-  const second = screen.getAllByRole('article', { name: 'Needs you' })[1];
-  fireEvent.click(within(second).getByRole('button', { name: 'Allow' }));
+  const top = screen.getByRole('article', { name: 'Needs you' });
+  expect(within(top).getByText('git push')).toBeTruthy();
+  fireEvent.click(within(top).getByRole('button', { name: 'Allow' }));
 
-  expect((within(second).getByRole('button', { name: 'Allow' }) as HTMLButtonElement).disabled).toBe(true);
-  expect((within(second).getByRole('button', { name: 'Deny' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((within(top).getByRole('button', { name: 'Allow' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((within(top).getByRole('button', { name: 'Deny' }) as HTMLButtonElement).disabled).toBe(true);
   await waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]).toEqual({ url: ANSWER_ASK, body: { id: 'ask-2', key: 'allow' } });
 });
 
 test('Deny sends deny', async () => {
   const calls = stubFetch(204);
-  render(<AskStack armAfterMs={0} asks={[ask()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
 
@@ -113,7 +116,7 @@ test.each([
   ['unknown', 'No longer held. Answer in the session.'],
 ])('a 409 (%s) says what happened and takes the buttons away', async (state, words) => {
   stubFetch(409, { state });
-  render(<AskStack armAfterMs={0} asks={[ask()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
 
@@ -124,18 +127,18 @@ test.each([
 
 test('a refused card stays a moment after its Ask leaves the board, so the words are seen', async () => {
   stubFetch(409, { state: 'answered' });
-  const { rerender } = render(<AskStack armAfterMs={0} asks={[ask()]} now={now} />);
+  const { rerender } = render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
   await screen.findByText('Already answered.');
-  rerender(<AskStack armAfterMs={0} asks={[]} now={now} />);
+  rerender(<AskStack repo="acme/widgets" armAfterMs={0} asks={[]} now={now} />);
 
   expect(screen.getByText('Already answered.')).toBeTruthy();
 });
 
 test('when Wren can’t be reached, it says so and the buttons work again', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
-  render(<AskStack armAfterMs={0} asks={[ask()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
 
@@ -188,17 +191,17 @@ test('a card’s buttons arm only after it has held its place a moment, and agai
   stubFetch(204);
   const first = ask({ id: 'ask-1' });
   const second = ask({ id: 'ask-2', sessionId: 's-2', text: 'git push --force' });
-  const { rerender } = render(<AskStack armAfterMs={150} asks={[first, second]} now={now} />);
-  const allowOf = (index: number) => within(screen.getAllByRole('article', { name: 'Needs you' })[index]).getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
+  const { rerender } = render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[first, second]} now={now} />);
+  const allow = () => screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
 
-  expect(allowOf(0).disabled).toBe(true);
-  await waitFor(() => expect(allowOf(0).disabled).toBe(false));
-  expect(allowOf(1).disabled).toBe(false);
+  expect(allow().disabled).toBe(true);
+  await waitFor(() => expect(allow().disabled).toBe(false));
 
-  // The first card leaves: the second slides into its place under Mike's finger, so it isn't live at once.
-  rerender(<AskStack armAfterMs={150} asks={[second]} now={now} />);
-  expect(allowOf(0).disabled).toBe(true);
-  await waitFor(() => expect(allowOf(0).disabled).toBe(false));
+  // The top card leaves: the next slides into its place under Mike's finger, so it isn't live at once.
+  rerender(<AskStack repo="acme/widgets" armAfterMs={150} asks={[second]} now={now} />);
+  expect(screen.getByText('git push --force')).toBeTruthy();
+  expect(allow().disabled).toBe(true);
+  await waitFor(() => expect(allow().disabled).toBe(false));
 });
 
 test('a card that moves on screen without changing its place in the stack (a column sliding over) is disarmed until it settles', async () => {
@@ -209,12 +212,12 @@ test('a card that moves on screen without changing its place in the stack (a col
   );
   try {
     const card = ask();
-    const { rerender } = render(<AskStack armAfterMs={150} asks={[card]} now={now} />);
+    const { rerender } = render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[card]} now={now} />);
     const allow = () => screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
     await waitFor(() => expect(allow().disabled).toBe(false));
 
     top = 40;
-    rerender(<AskStack armAfterMs={150} asks={[card]} now={new Date(now.getTime() + 1_000)} />);
+    rerender(<AskStack repo="acme/widgets" armAfterMs={150} asks={[card]} now={new Date(now.getTime() + 1_000)} />);
 
     expect(allow().disabled).toBe(true);
     await waitFor(() => expect(allow().disabled).toBe(false));
@@ -227,11 +230,12 @@ function question(fields: Partial<AskView> = {}): AskView {
   return ask({ id: 'q-1', kind: 'question', tool: null, text: 'Shall I commit it?', buttons: ['commit'], ...fields });
 }
 
-test('a Your turn card quotes its question, with its buttons and Reply…', () => {
-  render(<AskStack armAfterMs={0} asks={[question({ text: 'Merge it into main?', buttons: ['merge', 'notYet'] })]} now={now} />);
+test('a merge question’s card is headed Wants to merge, quotes its question, with its buttons and Reply…', () => {
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ text: 'Merge it into main?', buttons: ['merge', 'notYet'] })]} now={now} />);
 
-  const card = screen.getByRole('article', { name: 'Your turn' });
-  expect(within(card).getByText('Your turn')).toBeTruthy();
+  const card = screen.getByRole('article', { name: 'Wants to merge' });
+  expect(within(card).getByText('Wants to merge')).toBeTruthy();
+  expect(card.getAttribute('data-tone')).toBe('amber');
   expect(within(card).getByText('issue-44')).toBeTruthy();
   const quoted = card.querySelector('.ops-ask-question')!;
   expect(quoted.textContent).toBe('Merge it into main?');
@@ -242,7 +246,7 @@ test('a Your turn card quotes its question, with its buttons and Reply…', () =
 
 test('a Your turn card shows its whole last paragraph, three lines until Show all, as a Needs you card does', () => {
   const paragraph = 'Plan: rebase and force-push,\nthen delete the old branch,\nthen tidy the tags.\nGo ahead?';
-  render(<AskStack armAfterMs={0} asks={[question({ text: paragraph, buttons: ['yes', 'notYet'] })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ text: paragraph, buttons: ['yes', 'notYet'] })]} now={now} />);
 
   const card = screen.getByRole('article', { name: 'Your turn' });
   const quoted = card.querySelector('.ops-ask-question')!;
@@ -257,7 +261,7 @@ test('a Your turn card shows its whole last paragraph, three lines until Show al
 });
 
 test('a Your turn card says what it answers: Re: the session’s last prompt, under its header', () => {
-  render(<AskStack armAfterMs={0} asks={[question({ prompt: 'Fix the low-stock report' })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ prompt: 'Fix the low-stock report' })]} now={now} />);
 
   const card = screen.getByRole('article', { name: 'Your turn' });
   const re = card.querySelector('.ops-ask-prompt')!;
@@ -266,7 +270,7 @@ test('a Your turn card says what it answers: Re: the session’s last prompt, un
 });
 
 test('a Your turn card with no prompt seen has no Re: line', () => {
-  render(<AskStack armAfterMs={0} asks={[question({ prompt: null })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ prompt: null })]} now={now} />);
 
   expect(screen.getByRole('article', { name: 'Your turn' }).querySelector('.ops-ask-prompt')).toBeNull();
 });
@@ -276,14 +280,14 @@ test.each([
   [['push', 'notYet'], ['Push', 'Not yet']],
   [['yes', 'notYet'], ['Yes', 'Not yet']],
 ] as const)('a question with %j shows %j', (keys, labels) => {
-  render(<AskStack armAfterMs={0} asks={[question({ buttons: [...keys] })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ buttons: [...keys] })]} now={now} />);
 
   for (const label of labels) expect(screen.getByRole('button', { name: label })).toBeTruthy();
 });
 
 test('Commit it answers its own question by id', async () => {
   const calls = stubFetch(204);
-  render(<AskStack armAfterMs={0} asks={[ask(), question({ id: 'q-7' })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask(), question({ id: 'q-7', openedAt: new Date(now.getTime() - 9 * 60_000).toISOString() })]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Commit it' }));
 
@@ -293,7 +297,7 @@ test('Commit it answers its own question by id', async () => {
 
 test('Reply… turns into a one-line box whose Send posts the words as typed', async () => {
   const calls = stubFetch(204);
-  render(<AskStack armAfterMs={0} asks={[question()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
   const box = screen.getByRole('textbox', { name: 'Reply' }) as HTMLInputElement;
@@ -312,7 +316,7 @@ test('Reply… turns into a one-line box whose Send posts the words as typed', a
 
 test('Enter in the reply box sends it, and Escape closes it unsent', async () => {
   const calls = stubFetch(204);
-  render(<AskStack armAfterMs={0} asks={[question()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
   fireEvent.keyDown(screen.getByRole('textbox', { name: 'Reply' }), { key: 'Escape' });
@@ -330,7 +334,7 @@ test('Enter in the reply box sends it, and Escape closes it unsent', async () =>
 
 test('a reply of only spaces can’t be sent', () => {
   stubFetch(204);
-  render(<AskStack armAfterMs={0} asks={[question()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: '   ' } });
@@ -340,7 +344,7 @@ test('a reply of only spaces can’t be sent', () => {
 
 test('Send waits for the card to arm, like the buttons', async () => {
   stubFetch(204);
-  render(<AskStack armAfterMs={150} asks={[question()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[question()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Yes' } });
@@ -351,7 +355,7 @@ test('Send waits for the card to arm, like the buttons', async () => {
 });
 
 test('E6: a timed-out question says Answer in the session, with no buttons and no Reply…', () => {
-  render(<AskStack armAfterMs={0} asks={[question({ state: 'timedOut', buttons: [] })]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ state: 'timedOut', buttons: [] })]} now={now} />);
 
   const card = screen.getByRole('article', { name: 'Your turn' });
   expect(within(card).getByText('Answer in the session')).toBeTruthy();
@@ -362,7 +366,7 @@ test('E6: a timed-out question says Answer in the session, with no buttons and n
 
 test('a refused reply says what happened and takes the box away', async () => {
   stubFetch(409, { state: 'released' });
-  render(<AskStack armAfterMs={0} asks={[question()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Yes' } });
@@ -375,7 +379,7 @@ test('a refused reply says what happened and takes the box away', async () => {
 
 test('a reply that can’t reach Wren keeps its words, says so, and can be sent again', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))));
-  render(<AskStack armAfterMs={0} asks={[question()]} now={now} />);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question()]} now={now} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'Yes, and push.' } });
@@ -393,7 +397,7 @@ test('a tap on a card that has moved since it armed is not sent', async () => {
     () => ({ top, left: 40, bottom: top + 200, right: 640, width: 600, height: 200, x: 40, y: top, toJSON: () => ({}) }) as DOMRect,
   );
   try {
-    render(<AskStack armAfterMs={150} asks={[ask()]} now={now} />);
+    render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[ask()]} now={now} />);
     const allow = () => screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
     await waitFor(() => expect(allow().disabled).toBe(false));
 

@@ -17,7 +17,7 @@ public sealed partial class TestModeTests
     private const string StagingPipeline = "laurens-hope-inventory-admin-deploy-staging";
     private const string MorningWordPipeline = "morningword-deploy-main";
 
-    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day"];
+    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day", "new-ask-while-two-wait"];
 
     /// <summary>The path event is in the catalog under Path of work, in Ops; with no branch on this PC it can't apply.</summary>
     [Fact]
@@ -339,6 +339,57 @@ public sealed partial class TestModeTests
         Assert.Single(accounts, account => account.Value.GetProperty("status").GetString() == "broken");
         Assert.NotEmpty(BoardStream.Sessions(await simulatedBoardAsync(server)));
     }
+
+    /// <summary>
+    /// E12 (#46): A new ask while two wait plays its two steps on the server's clock. At once, Morning Word Needs you
+    /// (Bash) and Wren asks to commit; at 3 seconds a merge question arrives on Morning Word, behind its older Ask. An
+    /// answer moves its session on, as any simulated Ask's does.
+    /// </summary>
+    [Fact]
+    public async Task A_new_ask_while_two_wait_plays_its_two_steps_on_the_clock()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var server = await startWithClockAsync(clock);
+        await setModeAsync(server, true);
+        // A page is watching: with none, nothing would be held.
+        await using var stream = await BoardStream.OpenAsync(server);
+        await modeAsync(stream, true);
+
+        Assert.Equal(HttpStatusCode.NoContent, await playAsync(server, "new-ask-while-two-wait"));
+
+        var first = await stream.BoardWhereAsync(board => openAsksIn(board).Count == 2);
+        var needing = Assert.Single(asksIn(first, MorningWord));
+        Assert.Equal("permission", needing.GetProperty("kind").GetString());
+        Assert.Equal("Bash", needing.GetProperty("tool").GetString());
+        var commit = Assert.Single(asksIn(first, NeverDeploys));
+        Assert.Equal(["commit"], commit.GetProperty("buttons").EnumerateArray().Select(button => button.GetString()));
+
+        // Nothing more until the clock reaches 3 seconds.
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(1, (await stateAsync(server)).GetProperty("playing").GetProperty("step").GetInt32());
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        var second = await stream.BoardWhereAsync(board => openAsksIn(board).Count == 3);
+        var stack = asksIn(second, MorningWord);
+        Assert.Equal(2, stack.Count);
+        Assert.Equal(needing.GetProperty("id").GetString(), stack[0].GetProperty("id").GetString());
+        var merge = stack[1];
+        Assert.Equal("question", merge.GetProperty("kind").GetString());
+        Assert.Equal(["merge", "notYet"], merge.GetProperty("buttons").EnumerateArray().Select(button => button.GetString()));
+        Assert.Contains("?", merge.GetProperty("message").GetString());
+
+        using var answered = await sendAsync(server, HttpMethod.Post, "/api/ops/asks/answer", new { id = merge.GetProperty("id").GetString(), key = "merge" });
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+        var after = await stream.BoardWhereAsync(board => openAsksIn(board).Count == 2);
+        var asker = BoardStream.Sessions(after).Single(session => session.GetProperty("id").GetString() == merge.GetProperty("sessionId").GetString());
+        Assert.Equal("working", asker.GetProperty("state").GetString());
+    }
+
+    private static IReadOnlyList<JsonElement> asksIn(JsonElement board, string repo) =>
+        board.GetProperty("repos").EnumerateArray().Where(row => row.GetProperty("repo").GetString() == repo).SelectMany(row => row.GetProperty("asks").EnumerateArray()).ToList();
+
+    private static IReadOnlyList<JsonElement> openAsksIn(JsonElement board) =>
+        [.. simulatedAsks(board).Where(ask => ask.GetProperty("state").GetString() == "open")];
 
     /// <summary>Starting a scenario while another plays stops the first: the board is cleared and only the new one plays.</summary>
     [Fact]

@@ -1,27 +1,5 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
-import { postEvent, quietTheBoard, uniqueRepo } from './opsEvents';
-
-/**
- * Holds a PermissionRequest the way the hook does: posted to the asks endpoint from a program (no Origin, no
- * Sec-Fetch-Site), waiting for the answer. Resolves with what Wren answers the hook.
- */
-async function holdAsk(request: APIRequestContext, sessionId: string, repo: string, command: string) {
-  const response = await request.post('/api/ops/asks', {
-    data: {
-      session_id: sessionId,
-      hook_event_name: 'PermissionRequest',
-      cwd: 'D:\\x',
-      permission_mode: 'default',
-      repo,
-      branch: 'issue-44',
-      tool_name: 'Bash',
-      tool_input: { command, description: 'Run it' },
-    },
-    timeout: 60_000,
-  });
-  expect(response.status()).toBe(200);
-  return (await response.json()) as { decision: string | null };
-}
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { holdAsk, holdQuestion, postEvent, quietTheBoard, uniqueRepo } from './opsEvents';
 
 const LONG_COMMAND =
   'dotnet test LaurensHope.Inventory.slnx --configuration Release --filter "FullyQualifiedName~LowStockReportTests|FullyQualifiedName~AdminDashboardTests" ' +
@@ -68,26 +46,7 @@ test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and 
   expect(await otherHeld).toEqual({ decision: 'deny' });
 });
 
-/** Holds a Stop the way the hook does. Resolves with what Wren answers the hook. */
-async function holdQuestion(request: APIRequestContext, sessionId: string, repo: string, message: string) {
-  const response = await request.post('/api/ops/asks', {
-    data: {
-      session_id: sessionId,
-      hook_event_name: 'Stop',
-      stop_hook_active: false,
-      cwd: 'D:\\x',
-      permission_mode: 'default',
-      repo,
-      branch: 'issue-45',
-      last_assistant_message: message,
-    },
-    timeout: 60_000,
-  });
-  expect(response.status()).toBe(200);
-  return (await response.json()) as { reply: string | null };
-}
-
-// E10b, on the Edge's own size.
+// E10b, on the Edge's own size. Two in one repo stack (#46): the older on top, then the other once it is answered.
 test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and prompt, and Commit it answers only that Ask', async ({ page, request }) => {
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/ops');
@@ -101,14 +60,16 @@ test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and
 
   const plan = 'Plan: rebase onto main,\nthen force-push,\nthen delete the old branch.\nShall I commit it first?';
   const held = holdQuestion(request, `${repo}-a`, repo, `The low-stock report is built and the tests pass.\n\n${plan}`);
-  const otherHeld = holdQuestion(request, `${repo}-b`, repo, 'Committed as abc123. Want me to push the branch?');
-  let otherSettled = false;
-  void otherHeld.then(() => (otherSettled = true));
-
-  const cards = page.getByRole('region', { name: repo }).getByRole('article', { name: 'Your turn' });
+  const cards = page.getByRole('region', { name: repo }).locator('.ops-ask');
   const card = cards.filter({ hasText: 'Re: Build the low-stock report' });
   const quoted = card.locator('.ops-ask-question');
   await expect(quoted).toHaveText(plan);
+  // The newer one stacks behind it.
+  const otherHeld = holdQuestion(request, `${repo}-b`, repo, 'Committed as abc123. Want me to push the branch?');
+  let otherSettled = false;
+  void otherHeld.then(() => (otherSettled = true));
+  await expect(card.locator('.ops-ask-age')).toContainText('1 of 2');
+  await expect(cards).toHaveCount(1);
   // Folded to three of its four lines until Show all; then all four show.
   await expect(quoted).toHaveAttribute('data-open', 'false');
   const folded = (await quoted.boundingBox())!.height;
@@ -116,11 +77,6 @@ test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and
   await expect(quoted).toHaveAttribute('data-open', 'true');
   const opened = (await quoted.boundingBox())!.height;
   expect(opened).toBeGreaterThan(folded * 1.2);
-  const otherCard = cards.filter({ hasText: 'Re: Tidy the branch' });
-  await expect(otherCard.locator('.ops-ask-question')).toHaveText('Committed as abc123. Want me to push the branch?');
-  // Read from the final sentence alone: Push, not Commit it.
-  await expect(otherCard.getByRole('button', { name: 'Push' })).toBeVisible();
-  await expect(otherCard.getByRole('button', { name: 'Commit it' })).toHaveCount(0);
   // Buttons 48-64px tall, and no type under 15px on the card.
   const commit = card.getByRole('button', { name: 'Commit it' });
   const height = (await commit.boundingBox())!.height;
@@ -135,7 +91,13 @@ test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and
 
   expect(await held).toEqual({ reply: 'Yes, commit it.' });
   await expect(card).toHaveCount(0);
-  // The other session's question is still held, and a reply answers it as typed.
+  // The other session's question comes to the top, still held, and a reply answers it as typed.
+  const otherCard = cards.filter({ hasText: 'Re: Tidy the branch' });
+  await expect(otherCard.locator('.ops-ask-question')).toHaveText('Committed as abc123. Want me to push the branch?');
+  // Read from the final sentence alone: Push, not Commit it; and so headed Wants to push.
+  await expect(otherCard.getByRole('button', { name: 'Push' })).toBeVisible();
+  await expect(otherCard.getByRole('button', { name: 'Commit it' })).toHaveCount(0);
+  await expect(otherCard.locator('.ops-ask-label')).toHaveText('Wants to push');
   await page.waitForTimeout(300);
   expect(otherSettled).toBe(false);
   await otherCard.getByRole('button', { name: 'Reply…' }).click();
@@ -146,6 +108,178 @@ test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and
   // The repo goes Quiet again, so it doesn't narrow the columns of tests that run after it.
   await postEvent(request, 'SessionEnd', `${repo}-a`, repo, 'issue-45');
   await postEvent(request, 'SessionEnd', `${repo}-b`, repo, 'issue-45');
+});
+
+/*
+ * Stacks, the pop-up and the open card (#46, boards 5 and 6), on the Edge's own size. Each test starts from a quiet
+ * board and ends its own sessions, which releases anything still held.
+ */
+
+async function onTheEdge(page: Page, request: APIRequestContext) {
+  await page.setViewportSize({ width: 2560, height: 720 });
+  await page.goto('/ops');
+  await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+  await quietTheBoard(page, request);
+}
+
+async function endSessions(request: APIRequestContext, repo: string, ...sessionIds: string[]) {
+  for (const sessionId of sessionIds) await postEvent(request, 'SessionEnd', sessionId, repo, 'issue-46');
+}
+
+/** E6: no visible text under 15px, and every button 48-64px tall. */
+async function readableFromTheChair(box: Locator) {
+  const { smallest, heights } = await box.evaluate((element) => {
+    const shown = [element, ...element.querySelectorAll('*')].filter((node) => node.textContent?.trim() && node.getClientRects().length > 0);
+    return {
+      smallest: Math.min(...shown.map((node) => parseFloat(getComputedStyle(node).fontSize))),
+      heights: [...element.querySelectorAll('button')].filter((button) => button.getClientRects().length > 0).map((button) => button.getBoundingClientRect().height),
+    };
+  });
+  expect(smallest).toBeGreaterThanOrEqual(15);
+  expect(heights.length).toBeGreaterThan(0);
+  for (const height of heights) {
+    expect(height).toBeGreaterThanOrEqual(48);
+    expect(height).toBeLessThanOrEqual(64);
+  }
+}
+
+// E1.
+test('Edge 2560×720: three Asks across two repos stack as board 5, the oldest on top with "1 of 2", and the badge reads 3', async ({ page, request }) => {
+  await onTheEdge(page, request);
+  const two = uniqueRepo('stack-two');
+  const one = uniqueRepo('stack-one');
+  const column = (repo: string) => page.getByRole('region', { name: repo });
+
+  const older = holdAsk(request, `${two}-a`, two, 'dotnet test Wren.slnx', 'issue-46');
+  await expect(column(two).locator('.ops-ask')).toHaveCount(1);
+  const newer = holdQuestion(request, `${two}-b`, two, 'The branch is reviewed.\n\nMerge it into main?', 'issue-46');
+  const third = holdQuestion(request, `${one}-c`, one, 'Shall I commit it?', 'issue-46');
+
+  const top = column(two).locator('.ops-ask');
+  await expect(top.locator('.ops-ask-age')).toContainText('1 of 2');
+  await expect(top).toHaveCount(1);
+  await expect(top).toHaveAttribute('aria-label', 'Needs you');
+  await expect(top).toContainText('dotnet test Wren.slnx');
+  await expect(column(two).locator('.ops-ask-slab')).toBeVisible();
+  await expect(column(one).locator('.ops-ask')).toHaveAttribute('aria-label', 'Your turn');
+  await expect(column(one).locator('.ops-ask-age')).not.toContainText('of');
+  await expect(page.getByRole('navigation', { name: 'Areas' }).locator('.waiting-count')).toHaveText('3');
+
+  await endSessions(request, two, `${two}-a`, `${two}-b`);
+  await endSessions(request, one, `${one}-c`);
+  expect(await older).toEqual({ decision: null });
+  expect(await newer).toEqual({ reply: null });
+  expect(await third).toEqual({ reply: null });
+  await expect(page.getByRole('navigation', { name: 'Areas' }).locator('.waiting-count')).toHaveCount(0);
+});
+
+// E2 and E6 on the pop-up.
+test('Edge 2560×720: a new Ask pops up for 8 seconds and stays on its stack; answering from the pop-up answers that Ask', async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await onTheEdge(page, request);
+  const repo = uniqueRepo('popup');
+  const column = page.getByRole('region', { name: repo });
+
+  const first = holdAsk(request, `${repo}-a`, repo, 'git status', 'issue-46');
+  const popup = page.getByRole('complementary', { name: 'New ask' });
+  await expect(popup).toBeVisible();
+  const shownAt = Date.now();
+  await expect(popup).toContainText(`${repo} · just now`);
+  await expect(popup).toContainText('Wants to run Bash');
+  await expect(popup).toContainText(`Goes away in 8 sec; it stays on the ${repo} stack`);
+  await expect(column).toHaveAttribute('data-popup', 'true');
+  await expect(column.getByRole('article', { name: 'Needs you' })).toBeVisible();
+  const width = (await popup.boundingBox())!.width;
+  expect(width).toBeGreaterThan(560);
+  await readableFromTheChair(popup);
+
+  await expect(popup).toBeHidden({ timeout: 12_000 });
+  expect(Date.now() - shownAt).toBeGreaterThan(6_500);
+  await expect(column.getByRole('article', { name: 'Needs you' })).toBeVisible();
+  await expect(column).not.toHaveAttribute('data-popup', 'true');
+
+  // A second one, answered from the pop-up once its buttons arm.
+  const second = holdQuestion(request, `${repo}-b`, repo, 'Committed on the branch.\n\nWant me to push it?', 'issue-46');
+  await expect(popup).toContainText('Wants to push');
+  await popup.getByRole('button', { name: 'Push' }).click();
+  expect(await second).toEqual({ reply: 'Yes, push it.' });
+  await expect(popup).toBeHidden();
+
+  await column.getByRole('article', { name: 'Needs you' }).getByRole('button', { name: 'Deny' }).click();
+  expect(await first).toEqual({ decision: 'deny' });
+  await endSessions(request, repo, `${repo}-a`, `${repo}-b`);
+});
+
+// E3 and E6 on the open card.
+test('Edge 2560×720: tapping a top card opens board 6 with its whole message; Send posts the reply, it closes and the next card is on top', async ({ page, request }) => {
+  test.setTimeout(60_000);
+  await onTheEdge(page, request);
+  const repo = uniqueRepo('open');
+  const column = page.getByRole('region', { name: repo });
+  // Long enough to overflow the Edge's 720px: it scrolls in its own box, and the card still fits.
+  const files = Array.from({ length: 40 }, (_, index) => `- src/Reports/LowStock${index}.cs`).join('\n');
+  const message = `The low-stock report is built.\n\nIt adds:\n${files}\n\nShall I commit it?`;
+
+  const held = holdQuestion(request, `${repo}-a`, repo, message, 'issue-46');
+  const top = column.locator('.ops-ask');
+  await expect(top).toHaveAttribute('aria-label', 'Your turn');
+  const next = holdAsk(request, `${repo}-b`, repo, 'npm run build', 'issue-46');
+  await expect(top.locator('.ops-ask-age')).toContainText('1 of 2');
+
+  // X returns to the board.
+  await top.locator('.ops-ask-label').click();
+  const card = page.getByRole('dialog');
+  await expect(card.getByLabel('Claude’s message')).toHaveText(message);
+  await expect(card).toContainText(repo);
+  await expect(card.getByRole('complementary', { name: 'Also in this repo' })).toContainText('Wants to run Bash');
+  await expect(card.getByRole('complementary', { name: 'Also in this repo' })).toContainText('Nothing moving.');
+  await expect(card.getByRole('button', { name: /Open session|Show the diff/ })).toHaveCount(0);
+  // Over the board, not the rail.
+  const rail = (await page.getByRole('navigation', { name: 'Areas' }).boundingBox())!;
+  expect((await card.boundingBox())!.x).toBeGreaterThanOrEqual(rail.x + rail.width);
+  await readableFromTheChair(card);
+  const fits = (await card.boundingBox())!;
+  expect(fits.y + fits.height).toBeLessThanOrEqual(720);
+  await expect(card.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 1 });
+  expect(await card.getByLabel('Claude’s message').evaluate((box) => box.scrollHeight > box.clientHeight)).toBe(true);
+  await card.getByRole('button', { name: 'Close the card' }).click();
+  await expect(card).toHaveCount(0);
+
+  await top.locator('.ops-ask-label').click();
+  await card.getByRole('textbox', { name: 'Reply' }).fill('Commit it, then run the e2e tests.');
+  await card.getByRole('button', { name: 'Send' }).click();
+
+  expect(await held).toEqual({ reply: 'Commit it, then run the e2e tests.' });
+  await expect(card).toHaveCount(0);
+  await expect(top).toHaveAttribute('aria-label', 'Needs you');
+  await expect(top).toContainText('npm run build');
+
+  await top.getByRole('button', { name: 'Deny' }).click();
+  expect(await next).toEqual({ decision: 'deny' });
+  await endSessions(request, repo, `${repo}-a`, `${repo}-b`);
+});
+
+// E4.
+test('Edge 2560×720: an Ask answered in the session while its card is open stays, says so, and its buttons and Send stop', async ({ page, request }) => {
+  await onTheEdge(page, request);
+  const repo = uniqueRepo('elsewhere');
+  const held = holdQuestion(request, `${repo}-a`, repo, 'Shall I commit it?', 'issue-46');
+  const top = page.getByRole('region', { name: repo }).locator('.ops-ask');
+  await top.locator('.ops-ask-label').click();
+  const card = page.getByRole('dialog');
+  await card.getByRole('textbox', { name: 'Reply' }).fill('Yes');
+
+  // Mike answers in the session: its next prompt releases the Ask.
+  await postEvent(request, 'UserPromptSubmit', `${repo}-a`, repo, 'issue-46', { prompt: 'Yes, commit it.' });
+
+  expect(await held).toEqual({ reply: null });
+  await expect(card.getByRole('status')).toHaveText('No longer waiting here.');
+  await expect(card.getByRole('button', { name: 'Commit it' })).toBeDisabled();
+  await expect(card.getByRole('button', { name: 'Send' })).toBeDisabled();
+  await expect(card.getByRole('textbox', { name: 'Reply' })).toBeDisabled();
+  await card.getByRole('button', { name: 'Close the card' }).click();
+  await expect(card).toHaveCount(0);
+  await endSessions(request, repo, `${repo}-a`);
 });
 
 test('a web page, even Wren’s own, cannot post an Ask', async ({ page }) => {
