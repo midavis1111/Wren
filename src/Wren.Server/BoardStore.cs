@@ -5,7 +5,8 @@ namespace Wren.Server;
 /// <summary>One session as saved: its repo and everything the board shows for it.</summary>
 /// <param name="Repo">The repo as owner/name.</param>
 /// <param name="Session">The session.</param>
-public sealed record SavedSession(string Repo, SessionView Session);
+/// <param name="Folder">The folder its hook events last reported from, where its diff is read; null when none said.</param>
+public sealed record SavedSession(string Repo, SessionView Session, string? Folder = null);
 
 /// <summary>
 /// Saves the board to <c>ops-board.json</c> in the data folder on every change, and reads it back at start, so a

@@ -113,7 +113,7 @@ test('E3: tapping the top card opens it over the board with Claude’s whole mes
   expect(within(card).getByText('acme/widgets')).toBeTruthy();
   expect(within(card).getByRole('heading', { name: 'Re: Build the report' })).toBeTruthy();
   expect(within(card).getByLabelText('Claude’s message').textContent).toBe(message);
-  expect(within(card).queryByRole('button', { name: /Open session|Show the diff/ })).toBeNull();
+  expect(within(card).queryByRole('button', { name: /Open session/ })).toBeNull();
 
   fireEvent.change(within(card).getByRole('textbox', { name: 'Reply' }), { target: { value: 'Run the e2e tests first.' } });
   fireEvent.click(within(card).getByRole('button', { name: 'Send' }));

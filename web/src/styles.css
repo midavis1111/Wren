@@ -2851,6 +2851,159 @@ kbd {
   font-size: 16px;
 }
 
+.ops-open-title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-open-title-row .ops-open-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/*
+ * Show the diff (#47): the session's changed files, then one file's lines, in the message's place. It scrolls inside
+ * its own box, as the message does, so the buttons and reply box below never move.
+ */
+.ops-open-diff-toggle,
+.ops-diff-button {
+  flex: 0 0 auto;
+  min-height: 52px;
+  max-height: 64px;
+  padding: 0 18px;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-open-diff-toggle[aria-pressed='true'] {
+  border-color: var(--text);
+}
+
+.ops-diff {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ops-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-diff-note {
+  margin: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.ops-diff-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-diff-file {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 52px;
+  max-height: 64px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 17px;
+  color: var(--text);
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-diff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 16px;
+}
+
+.ops-diff-added,
+.ops-diff-removed,
+.ops-diff-tag {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ops-diff-added {
+  color: var(--status-ok);
+}
+
+.ops-diff-removed {
+  color: var(--status-failed);
+}
+
+.ops-diff-tag {
+  color: var(--muted);
+}
+
+.ops-diff-lines {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.ops-diff-line {
+  padding: 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-diff-line[data-kind='added'] {
+  color: var(--status-ok);
+  background: rgb(95 203 138 / 10%);
+}
+
+.ops-diff-line[data-kind='removed'] {
+  color: var(--status-failed);
+  background: rgb(255 123 107 / 10%);
+}
+
+.ops-diff-line[data-kind='hunk'] {
+  color: var(--muted);
+}
+
+.ops-open-diff-toggle:focus-visible,
+.ops-diff-button:focus-visible,
+.ops-diff-file:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
 .ops-open-banner {
   margin: 0;
   padding: 10px 14px;

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Age } from './OpsParts';
 import { CrossIcon } from './icons';
+import { DiffPane } from './OpsDiff';
 import {
   ASK_BUTTON_LABELS,
   REPLY_LIMIT,
@@ -304,7 +305,8 @@ function AskPopup({
 
 /**
  * One Ask opened over the board (board 6). Left: its repo, branch, state and how long it has waited, its title, Claude's
- * whole message (or a permission ask's whole command), its buttons and, on a question, a reply box with Send. Right,
+ * whole message (or a permission ask's whole command), or with Show the diff the session's changed files in its place (#47),
+ * its buttons and, on a question, a reply box with Send. Right,
  * "Also in this repo": the next card on its stack, which opens in place, and what is moving. Closes on X, Esc, or once
  * an answer goes through. Answered elsewhere while open, it stays with the board's refusal words, and stops.
  */
@@ -336,6 +338,10 @@ function OpenCard({
   const close = useRef<HTMLButtonElement>(null);
   const [refused, setRefused] = useState<Refusal | null>(null);
   const [reply, setReply] = useState('');
+  // Show the diff (#47): the middle shows the session's changed files instead of the message. Kept by Ask id, so Next on
+  // the stack shows the next Ask's message at once, and no diff is read for its session.
+  const [diffFor, setDiffFor] = useState<string | null>(null);
+  const diff = diffFor === ask.id;
   const answering = useAnswering(ask, armAfterMs, card, setRefused, onClose);
   const label = askLabel(ask);
 
@@ -378,10 +384,19 @@ function OpenCard({
               <CrossIcon size={24} />
             </button>
           </header>
-          <h2 className="ops-open-title">{askTitle(ask)}</h2>
-          <div className="ops-open-message" data-kind={ask.kind} tabIndex={0} aria-label="Claude’s message">
-            {message}
+          <div className="ops-open-title-row">
+            <h2 className="ops-open-title">{askTitle(ask)}</h2>
+            <button type="button" className="ops-open-diff-toggle" aria-pressed={diff} onClick={() => setDiffFor(diff ? null : ask.id)}>
+              {diff ? 'Hide the diff' : 'Show the diff'}
+            </button>
           </div>
+          {diff ? (
+            <DiffPane key={ask.sessionId} sessionId={ask.sessionId} />
+          ) : (
+            <div className="ops-open-message" data-kind={ask.kind} tabIndex={0} aria-label="Claude’s message">
+              {message}
+            </div>
+          )}
           {stopped !== null && (
             <p className="ops-open-banner" role="status">
               {refusedWords(stopped)}

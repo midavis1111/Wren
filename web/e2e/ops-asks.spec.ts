@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { holdAsk, holdQuestion, postEvent, quietTheBoard, uniqueRepo } from './opsEvents';
 
@@ -233,7 +237,7 @@ test('Edge 2560×720: tapping a top card opens board 6 with its whole message; S
   await expect(card).toContainText(repo);
   await expect(card.getByRole('complementary', { name: 'Also in this repo' })).toContainText('Wants to run Bash');
   await expect(card.getByRole('complementary', { name: 'Also in this repo' })).toContainText('Nothing moving.');
-  await expect(card.getByRole('button', { name: /Open session|Show the diff/ })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: /Open session/ })).toHaveCount(0);
   // Over the board, not the rail.
   const rail = (await page.getByRole('navigation', { name: 'Areas' }).boundingBox())!;
   expect((await card.boundingBox())!.x).toBeGreaterThanOrEqual(rail.x + rail.width);
@@ -257,6 +261,59 @@ test('Edge 2560×720: tapping a top card opens board 6 with its whole message; S
   await top.getByRole('button', { name: 'Deny' }).click();
   expect(await next).toEqual({ decision: 'deny' });
   await endSessions(request, repo, `${repo}-a`, `${repo}-b`);
+});
+
+// #47: Show the diff on the open card, read from a real repo the session works in.
+test('Edge 2560×720: Show the diff lists the files, a file shows its lines, ‹ Files goes back, and Commit it stays in view and answers', async ({ page, request }) => {
+  await onTheEdge(page, request);
+  const folder = mkdtempSync(join(tmpdir(), 'wren-e2e-diff-'));
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', folder, '-c', 'user.name=e2e', '-c', 'user.email=e2e@example.com', '-c', 'core.autocrlf=false', ...args], { stdio: 'pipe' });
+  git('init', '-b', 'main');
+  writeFileSync(join(folder, 'report.cs'), 'one\ntwo\nthree\n');
+  git('add', '-A');
+  git('commit', '-m', 'first');
+  writeFileSync(join(folder, 'report.cs'), 'one\nTWO\nthree\n');
+  writeFileSync(join(folder, 'query.cs'), 'new\n');
+  const repo = uniqueRepo('diff');
+
+  const held = holdQuestion(request, `${repo}-a`, repo, 'Built the report.\n\nShall I commit it?', 'issue-47', folder);
+  const top = page.getByRole('region', { name: repo }).locator('.ops-ask');
+  await top.locator('.ops-ask-label').click();
+  const card = page.getByRole('dialog');
+  const commit = card.getByRole('button', { name: 'Commit it' });
+  const fitsTheEdge = async () => {
+    await expect(commit).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 1 });
+    const box = (await card.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(720);
+    await readableFromTheChair(card);
+  };
+
+  // Files: the changed one and the untracked new one, each with green +n and red −n.
+  await card.getByRole('button', { name: 'Show the diff' }).click();
+  const list = card.getByRole('list', { name: 'Changed files' });
+  await expect(list.getByRole('button')).toHaveText([/^query\.csnew\+1−0$/, /^report\.cs\+1−1$/]);
+  await fitsTheEdge();
+
+  // Then a file's lines, in 15px monospace, wrapped.
+  await list.getByRole('button', { name: /report\.cs/ }).click();
+  const lines = card.getByRole('region', { name: 'Lines of report.cs' }).locator('.ops-diff-line');
+  await expect(lines).toHaveCount(5);
+  expect(await lines.evaluateAll((all) => all.map((line) => line.textContent))).toEqual(['@@ -1,3 +1,3 @@', ' one', '-two', '+TWO', ' three']);
+  expect(await lines.first().evaluate((line) => [getComputedStyle(line).fontSize, getComputedStyle(line).whiteSpace])).toEqual(['15px', 'pre-wrap']);
+  await fitsTheEdge();
+
+  // Then back.
+  await card.getByRole('button', { name: '‹ Files' }).click();
+  await expect(list).toBeVisible();
+  await fitsTheEdge();
+
+  await commit.click();
+  expect(await held).toEqual({ reply: 'Yes, commit it.' });
+  await expect(card).toHaveCount(0);
+  await endSessions(request, repo, `${repo}-a`);
+  rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
 });
 
 // E4.

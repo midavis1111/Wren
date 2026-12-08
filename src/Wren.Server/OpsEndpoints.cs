@@ -33,6 +33,14 @@ public static class OpsEndpoints
     /// <summary>Where a page answers an Ask. A data API under the same-origin guard.</summary>
     public const string AnswerPath = "/api/ops/asks/answer";
 
+    /// <summary>
+    /// Where a page reads a session's changed files, by session id only (<c>?session=</c>), never a folder (#47). A data API under the same-origin guard.
+    /// </summary>
+    public const string DiffPath = "/api/ops/diff";
+
+    /// <summary>Where a page reads one changed file's lines, naming it from the list (<c>?session=&amp;path=</c>).</summary>
+    public const string DiffFilePath = "/api/ops/diff/file";
+
     /// <summary>Maps the Ops API.</summary>
     public static void MapOps(this IEndpointRouteBuilder app)
     {
@@ -41,6 +49,45 @@ public static class OpsEndpoints
         app.MapPost(AnswerPath, answerAskAsync);
         app.MapGet(BoardPath, streamBoardAsync);
         app.MapPost(DismissPath, dismissAsync);
+        app.MapGet(DiffPath, diffAsync);
+        app.MapGet(DiffFilePath, diffFileAsync);
+    }
+
+    // A session's diff, read in the folder its own hook events report from: the page names the session, never a folder.
+    // A session on the real board is read with git; one on test mode's board gets the simulated diff. Unknown: 404.
+    private static async Task<IResult> diffAsync(string? session, HttpContext context, TestMode mode, SessionDiffs diffs)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (string.IsNullOrEmpty(session))
+            return Results.NotFound();
+        if (mode.BoardFor(false).FolderOf(session) is { Known: true } real)
+            return await readDiffAsync<DiffView>(async () => await diffs.FilesAsync(real.Folder, context.RequestAborted));
+        return mode.SimulatedBoard.FolderOf(session).Known ? Results.Ok(SimulatedDiff.Files) : Results.NotFound();
+    }
+
+    // One file's lines: only a file the session's list names (else 404), as the list is when asked.
+    private static async Task<IResult> diffFileAsync(string? session, string? path, HttpContext context, TestMode mode, SessionDiffs diffs)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (string.IsNullOrEmpty(session) || string.IsNullOrEmpty(path))
+            return Results.NotFound();
+        if (mode.BoardFor(false).FolderOf(session) is { Known: true } real)
+            return await readDiffAsync(() => diffs.LinesAsync(real.Folder, path, context.RequestAborted));
+        return mode.SimulatedBoard.FolderOf(session).Known && SimulatedDiff.Lines(path) is { } lines ? Results.Ok(lines) : Results.NotFound();
+    }
+
+    // git that couldn't answer (not found, too slow, or failing on a file it just listed) is Wren's failure, not "no diff"
+    // or "not in the list": the page says it couldn't read.
+    private static async Task<IResult> readDiffAsync<T>(Func<Task<T?>> read) where T : class
+    {
+        try
+        {
+            return await read() is { } view ? Results.Ok(view) : Results.NotFound();
+        }
+        catch (Exception exception) when (exception is TimeoutException or GitNotFoundException or GitCommandException)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
     }
 
     private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders)

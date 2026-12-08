@@ -61,14 +61,14 @@ export async function holdAsk(request: APIRequestContext, sessionId: string, rep
   return (await response.json()) as { decision: string | null };
 }
 
-/** Holds a Stop the way the hook does. Resolves with what Wren answers the hook. */
-export async function holdQuestion(request: APIRequestContext, sessionId: string, repo: string, message: string, branch = 'issue-45') {
+/** Holds a Stop the way the hook does, from `cwd`. Resolves with what Wren answers the hook. */
+export async function holdQuestion(request: APIRequestContext, sessionId: string, repo: string, message: string, branch = 'issue-45', cwd = 'D:\\x') {
   const response = await request.post('/api/ops/asks', {
     data: {
       session_id: sessionId,
       hook_event_name: 'Stop',
       stop_hook_active: false,
-      cwd: 'D:\\x',
+      cwd,
       permission_mode: 'default',
       repo,
       branch,

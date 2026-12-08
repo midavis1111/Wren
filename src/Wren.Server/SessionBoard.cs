@@ -185,6 +185,9 @@ public sealed partial class SessionBoard
     private readonly Lock _lock = new();
     private readonly Dictionary<string, SessionView> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _repoOf = new(StringComparer.Ordinal);
+
+    // The folder each session's hook events last reported from: where its diff is read (#47).
+    private readonly Dictionary<string, string> _folderOf = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FailureView> _failures = new(StringComparer.Ordinal);
     private readonly List<Channel<BoardView>> _subscribers = [];
     private readonly Dictionary<string, HeldAsk> _openAsks = new(StringComparer.Ordinal);
@@ -237,6 +240,7 @@ public sealed partial class SessionBoard
             _wrapUpAsks.Clear();
             _sessions.Clear();
             _repoOf.Clear();
+            _folderOf.Clear();
             _failures.Clear();
             _brokenSince = null;
             _degradedSince = null;
@@ -429,6 +433,7 @@ public sealed partial class SessionBoard
             {
                 _sessions.Remove(id);
                 _repoOf.Remove(id);
+                _folderOf.Remove(id);
                 _failures.Remove(id);
                 _wrapUpAsks.Remove(id);
                 changed |= releaseAsks(id, _ => true);
@@ -446,6 +451,16 @@ public sealed partial class SessionBoard
             if (changed || dropped.Count > 0)
                 changedBoard(save: dropped.Count > 0);
         }
+    }
+
+    /// <summary>
+    /// Whether a session is on this board, and the folder its own hook events last reported from (null when none
+    /// said). The diff is read there; a page never names a folder.
+    /// </summary>
+    public (bool Known, string? Folder) FolderOf(string sessionId)
+    {
+        lock (_lock)
+            return _sessions.ContainsKey(sessionId) ? (true, _folderOf.GetValueOrDefault(sessionId)) : (false, null);
     }
 
     /// <summary>The whole board as a page would get it now: the GitHub reader asks which branches have sessions.</summary>
@@ -479,6 +494,8 @@ public sealed partial class SessionBoard
     {
         _sessions[saved.Session.Id] = saved.Session with { LastKnown = true };
         _repoOf[saved.Session.Id] = saved.Repo;
+        if (!string.IsNullOrWhiteSpace(saved.Folder))
+            _folderOf[saved.Session.Id] = saved.Folder;
     }
 
     // Applies one event under the lock: whether the board changed, and whether the change is one to save.
@@ -504,6 +521,9 @@ public sealed partial class SessionBoard
             _sessions[id] = next;
             _repoOf[id] = sessionEvent.Repo!;
             changed = true;
+
+            if (!string.IsNullOrWhiteSpace(sessionEvent.Cwd))
+                _folderOf[id] = sessionEvent.Cwd;
 
             if (sessionEvent.HookEventName == "StopFailure")
                 _failures[id] = new FailureView(id, sessionEvent.Repo!, next.Branch, clip(sessionEvent.Error) ?? "unknown", next.LastMessage, now);
@@ -728,7 +748,7 @@ public sealed partial class SessionBoard
     private void changedBoard(bool save)
     {
         if (save)
-            _store?.Save(_sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session)).ToList());
+            _store?.Save(_sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session, _folderOf.GetValueOrDefault(session.Id))).ToList());
         var board = view();
         foreach (var subscriber in _subscribers)
             subscriber.Writer.TryWrite(board);

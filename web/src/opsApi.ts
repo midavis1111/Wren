@@ -16,6 +16,16 @@
  *                                            or unknown for an id Wren has never held or has forgotten).
  *                                            Same-origin only, like every data API.
  *
+ * Show the diff on the open card (#47), by session id only: the page never names a folder. Wren reads the folder the
+ * session's own hook events report from, with git that only reads. Both are same-origin only.
+ *   GET /api/ops/diff?session=<id>         → 200 DiffFiles: against HEAD plus untracked, sorted by path, at most 1,500
+ *                                            (tooBig past that); status noDiff when the folder isn't a git work tree.
+ *                                            404: a session Wren doesn't know. 503: git couldn't answer.
+ *   GET /api/ops/diff/file?session=<id>&path=<a path from that list>
+ *                                          → 200 DiffLines: from its first hunk on, at most 1,500 (tooBig past that);
+ *                                            404: a path not in the list as it is now. 503: git couldn't answer.
+ * A simulated session (test mode) gets the simulated diff.
+ *
  * Not for pages (ADR 0003): the session hook posts a PermissionRequest or a Stop to POST /api/ops/asks, with no Origin
  * and no Sec-Fetch-Site, and waits there. For a PermissionRequest Wren answers {decision: 'allow' | 'deny' | null};
  * for a Stop, {reply: string | null}: a question key's fixed sentence or Mike's reply. The hook turns that into Claude
@@ -137,5 +147,65 @@ export function refusedWords(state: AskState | 'unknown' | 'gone'): string {
     case 'open':
     case 'unknown':
       return 'No longer held. Answer in the session.';
+  }
+}
+
+/** One changed file in a session's diff. */
+export interface DiffFile {
+  /** From the top of the work tree, with forward slashes. */
+  path: string;
+  added: number;
+  removed: number;
+  /** A new file git isn't tracking yet. */
+  untracked: boolean;
+  /** No lines to show; its counts are 0. */
+  binary: boolean;
+  /** An untracked file past 8 MB: not counted (its counts are 0), and its lines are cut. */
+  tooBig?: boolean;
+}
+
+/** A session's changed files. */
+export interface DiffFiles {
+  /** noDiff: its folder isn't a git work tree, or no hook event said where it works. */
+  status: 'ok' | 'noDiff';
+  files: DiffFile[];
+  /** More than 1,500 files: the rest aren't listed. */
+  tooBig: boolean;
+}
+
+/** One file's changed lines, each as git writes it: "@@" hunk header, "+" added, "-" removed, " " unchanged. */
+export interface DiffLines {
+  path: string;
+  lines: string[];
+  /** More than 1,500 lines: the rest aren't sent. */
+  tooBig: boolean;
+  binary: boolean;
+}
+
+/** Where a page reads a session's diff. */
+export const diffUrl = (sessionId: string) => `/api/ops/diff?session=${encodeURIComponent(sessionId)}`;
+
+/** Where a page reads one file of it. */
+export const diffFileUrl = (sessionId: string, path: string) =>
+  `/api/ops/diff/file?session=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`;
+
+/** A session's changed files; null when they couldn't be read. Never throws. */
+export async function readDiff(sessionId: string): Promise<DiffFiles | null> {
+  try {
+    const response = await fetch(diffUrl(sessionId));
+    return response.ok ? ((await response.json()) as DiffFiles) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One file's lines; 'gone' when it is no longer in the session's list, null when they couldn't be read. Never throws. */
+export async function readDiffFile(sessionId: string, path: string): Promise<DiffLines | 'gone' | null> {
+  try {
+    const response = await fetch(diffFileUrl(sessionId, path));
+    if (response.status === 404) return 'gone';
+    return response.ok ? ((await response.json()) as DiffLines) : null;
+  } catch {
+    return null;
   }
 }
