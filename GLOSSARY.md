@@ -96,6 +96,12 @@ What a Working session's own thread is doing at this moment, from the hook's Pre
 "Editing Reports/LowStockReport.cs", or Thinking between tools. Working when the hook doesn't send PreToolUse.
 _Avoid_: Activity, current tool
 
+**Quiet turn**:
+A session's turn that Mike didn't start (a child's report, another session's message, a subagent handing back, a
+scheduled run), which Ops leaves off the board unless it asks for a permission. Told apart by the prompt's opening once
+the desktop app's system reminders in front of it are set aside.
+_Avoid_: Background turn, system turn
+
 ## Session states
 
 **Working**:

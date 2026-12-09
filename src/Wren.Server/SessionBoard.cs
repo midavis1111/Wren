@@ -210,6 +210,19 @@ public sealed partial class SessionBoard
     // Each session's latest wrap_up ask this turn, by session id.
     private readonly Dictionary<string, string> _wrapUpAsks = new(StringComparer.Ordinal);
 
+    // The sessions in a quiet turn (#50): one Mike didn't start, which leaves the board alone. In memory only: a restart
+    // forgets it, so the rest of that turn shows as any turn would (Doing now, its task list, then Your turn at its Stop)
+    // and a scheduled run caught mid-turn comes onto the board.
+    private readonly HashSet<string> _quiet = new(StringComparer.Ordinal);
+
+    // The subagents a quiet turn started, by session and agent id: theirs are left out until they stop, even past the
+    // quiet turn, so they never count. A subagent of Mike's own turn is applied as ever, quiet turn or not.
+    private readonly HashSet<(string Session, string Agent)> _quietAgents = [];
+
+    // The sessions only a SessionStart has put on the board, still waiting for their first prompt. One whose first prompt
+    // opens a quiet turn (a scheduled run starts as a new session) leaves the board again.
+    private readonly HashSet<string> _startedOnly = new(StringComparer.Ordinal);
+
     // Each walk from Workbench (#49), by repo (any case), issue and phase: the newest event for it.
     private readonly Dictionary<(string Repo, int Issue, string Phase), (string Repo, WalkView Walk)> _walks = new(WalkKeys.Instance);
 
@@ -266,6 +279,9 @@ public sealed partial class SessionBoard
             _closedAsks.Clear();
             _timedOutQuestions.Clear();
             _wrapUpAsks.Clear();
+            _quiet.Clear();
+            _quietAgents.Clear();
+            _startedOnly.Clear();
             _sessions.Clear();
             _repoOf.Clear();
             _folderOf.Clear();
@@ -378,7 +394,8 @@ public sealed partial class SessionBoard
     /// <summary>
     /// Applies a Stop as <see cref="Apply"/> does, always, then holds it as a question Ask when the turn ended on a
     /// question (<see cref="AskKeys.QuestionOf"/>) and at least one page is watching this board. Answers null when it
-    /// isn't a question, when Claude is carrying on after a block, or when no page is watching.
+    /// isn't a question, when Claude is carrying on after a block, when the turn is a quiet one Mike didn't start, or
+    /// when no page is watching.
     /// </summary>
     public AskHold? OpenQuestion(SessionEvent stop)
     {
@@ -387,8 +404,9 @@ public sealed partial class SessionBoard
             var sessionId = stop.SessionId!;
             // Read before the Stop is applied: a Stop forgets the turn's wrap_up ask.
             _wrapUpAsks.TryGetValue(sessionId, out var wrapUpAsk);
+            var quiet = _quiet.Contains(sessionId);
             var (changed, save) = apply(stop);
-            var question = stop.StopHookActive == true ? null : AskKeys.QuestionOf(stop.LastAssistantMessage, wrapUpAsk);
+            var question = quiet || stop.StopHookActive == true ? null : AskKeys.QuestionOf(stop.LastAssistantMessage, wrapUpAsk);
             if (question is not { } asked || _subscribers.Count == 0)
             {
                 if (changed)
@@ -521,6 +539,9 @@ public sealed partial class SessionBoard
                 _folderOf.Remove(id);
                 _failures.Remove(id);
                 _wrapUpAsks.Remove(id);
+                _quiet.Remove(id);
+                _quietAgents.RemoveWhere(agent => agent.Session == id);
+                _startedOnly.Remove(id);
                 changed |= releaseAsks(id, _ => true);
                 changed |= forgetTimedOut(id);
             }
@@ -607,6 +628,21 @@ public sealed partial class SessionBoard
         var changed = _brokenSince is not null;
         _brokenSince = null;
 
+        // A card's headline is what Mike typed, not the system reminders the desktop app put in front of it.
+        if (sessionEvent.HookEventName == "UserPromptSubmit")
+            sessionEvent = sessionEvent with { Prompt = TurnPrompts.WithoutReminders(sessionEvent.Prompt) };
+        // A quiet turn leaves the session, and its Asks held or timed out, as they were; a card only its SessionStart put
+        // there goes, as that session has never been Mike's.
+        if (inQuietTurn(sessionEvent))
+        {
+            if (!_startedOnly.Remove(id))
+                return (changed, false);
+            _sessions.Remove(id);
+            _repoOf.Remove(id);
+            _folderOf.Remove(id);
+            return (true, true);
+        }
+
         // Mike answered in the session: whatever it held for him there is settled. A timed-out question's card goes at
         // the session's next event, whatever it is.
         changed |= releaseAsks(id, held => settles(held, sessionEvent));
@@ -622,6 +658,10 @@ public sealed partial class SessionBoard
             _sessions[id] = next;
             _repoOf[id] = sessionEvent.Repo!;
             changed = true;
+            if (sessionEvent.HookEventName != "SessionStart")
+                _startedOnly.Remove(id);
+            else if (known is null)
+                _startedOnly.Add(id);
 
             if (!string.IsNullOrWhiteSpace(sessionEvent.Cwd))
                 _folderOf[id] = sessionEvent.Cwd;
@@ -631,6 +671,54 @@ public sealed partial class SessionBoard
         }
         // What a known session is doing now isn't restored after a restart, so a PreToolUse needn't rewrite the saved board.
         return (changed, next is not null && !(sessionEvent.HookEventName == "PreToolUse" && known is not null));
+    }
+
+    // Whether an event is part of a quiet turn (#50), and so leaves the board alone. A prompt opening one (TurnPrompts.IsQuiet)
+    // starts it, for a session the board doesn't know too, so a scheduled run stays off. Its own thread's tools, task list
+    // and Stop are left out, and so are the subagents it starts, to their end. A subagent of Mike's earlier turn is
+    // applied as ever, so its count and its Asks stay true. Mike's next prompt ends it, and so does anything he has to see:
+    // a permission ask, a failure or a session on the board ending, each applied as any turn's. The Stop doesn't end it: a
+    // Stop hook that blocks has Claude carry on in the same turn, which stays quiet until the next prompt.
+    private bool inQuietTurn(SessionEvent sessionEvent)
+    {
+        var id = sessionEvent.SessionId!;
+        // A subagent's own events: left out only for one the quiet turn started. A permission ask from it still shows.
+        if (sessionEvent.AgentId is { } agent && sessionEvent.HookEventName is "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "SubagentStart" or "SubagentStop")
+        {
+            var subagent = (id, agent);
+            if (sessionEvent.HookEventName == "SubagentStart" && _quiet.Contains(id))
+            {
+                _quietAgents.Add(subagent);
+                return true;
+            }
+            if (sessionEvent.HookEventName == "SubagentStop" && _quietAgents.Remove(subagent))
+                return true;
+            // A subagent of Mike's turn is applied, but never puts a quiet session the board doesn't know on it.
+            return _quietAgents.Contains(subagent) || (_quiet.Contains(id) && !_sessions.ContainsKey(id));
+        }
+        switch (sessionEvent.HookEventName)
+        {
+            case "UserPromptSubmit":
+                var quiet = TurnPrompts.IsQuiet(sessionEvent.Prompt);
+                if (quiet)
+                    _quiet.Add(id);
+                else
+                    _quiet.Remove(id);
+                return quiet;
+            // A SessionStart in a quiet turn is an auto-compact partway through it.
+            case "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "SubagentStart" or "SubagentStop" or "Stop" or "SessionStart":
+                return _quiet.Contains(id);
+            case "SessionEnd":
+                _quietAgents.RemoveWhere(subagent => subagent.Session == id);
+                // A quiet session the board doesn't know (a scheduled run) ending stays off it; a known one shows ended.
+                return _quiet.Remove(id) && !_sessions.ContainsKey(id);
+            case "PermissionRequest" or "StopFailure":
+            case "Notification" when sessionEvent.NotificationType == "permission_prompt":
+                _quiet.Remove(id);
+                return false;
+            default:
+                return false;
+        }
     }
 
     // Whether an event from a held Ask's session settles it. Threads (the session's own, each subagent's) are told
@@ -734,7 +822,8 @@ public sealed partial class SessionBoard
                 next = current with { State = started };
                 break;
             case "UserPromptSubmit":
-                next = current with { State = SessionState.Working, LastPrompt = clip(sessionEvent.Prompt), Request = null, Doing = null };
+                // A prompt that was only system reminders keeps the headline Mike last typed.
+                next = current with { State = SessionState.Working, LastPrompt = clip(sessionEvent.Prompt) ?? current.LastPrompt, Request = null, Doing = null };
                 break;
             case "Stop":
                 next = current with { State = SessionState.YourTurn, LastMessage = clip(sessionEvent.LastAssistantMessage), Request = null, Doing = null };
