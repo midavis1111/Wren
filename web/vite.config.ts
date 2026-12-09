@@ -2,8 +2,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// The backend's port; keep in step with Wren:Port in src/Wren.Server/appsettings.json.
-const backendPort = process.env.WREN_PORT ?? '5170';
+// The dev backend's port; keep in step with Wren:Port in src/Wren.Server/appsettings.json. The release Wren (5170, Mike's
+// real Ops board) is never proxied unless WREN_PORT says so.
+const backendPort = process.env.WREN_PORT ?? '5171';
 
 export default defineConfig({
   plugins: [react()],
