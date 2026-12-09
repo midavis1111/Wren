@@ -3127,6 +3127,15 @@ kbd {
   border-left-color: var(--waiting);
 }
 
+/* A walk (#49) is blue, and amber while it waits on Mike's decision. */
+.ops-open-move[data-kind='walk'] {
+  border-left-color: #6aa5f0;
+}
+
+.ops-open-move[data-kind='walk'][data-state='waiting'] {
+  border-left-color: var(--waiting);
+}
+
 .ops-open-move-name {
   font-weight: 700;
 }
@@ -3405,6 +3414,18 @@ kbd {
 
 .edge-line[data-state='waiting'] .edge-line-icon,
 .edge-line[data-state='waiting'] .edge-line-word {
+  color: var(--waiting);
+}
+
+/* A walk (#49): blue edge, word and icon at every stage, signed off included; amber words while it waits on Mike's
+   decision, like any wait. After the state colors, so blue wins over a passed line's green. */
+.edge-line[data-kind='walk'] .edge-line-icon,
+.edge-line[data-kind='walk'] .edge-line-word {
+  color: var(--edge-walk);
+}
+
+.edge-line[data-kind='walk'][data-state='waiting'] .edge-line-icon,
+.edge-line[data-kind='walk'][data-state='waiting'] .edge-line-word {
   color: var(--waiting);
 }
 

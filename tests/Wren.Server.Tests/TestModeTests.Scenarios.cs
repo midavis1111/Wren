@@ -18,7 +18,7 @@ public sealed partial class TestModeTests
     private const string StagingPipeline = "laurens-hope-inventory-admin-deploy-staging";
     private const string MorningWordPipeline = "morningword-deploy-main";
 
-    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day", "edge-working", "edge-failed-and-waiting", "new-ask-while-two-wait"];
+    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day", "edge-working", "edge-failed-and-waiting", "new-ask-while-two-wait", "walk-round"];
 
     /// <summary>The path event is in the catalog under Path of work, in Ops; with no branch on this PC it can't apply.</summary>
     [Fact]

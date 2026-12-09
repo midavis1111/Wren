@@ -115,6 +115,9 @@ public sealed class Simulator
     /// <summary>The group for a branch moving along its path of work, through every source.</summary>
     public const string PathGroup = "Path of work";
 
+    /// <summary>The group for a simulated walk from Workbench (#49), one event per stage.</summary>
+    public const string WalksGroup = "Walks";
+
     /// <summary>The simulated GitHub account whose token expires.</summary>
     public const string BreakingGitHubAccount = "sim-gh-work";
 
@@ -515,10 +518,31 @@ public sealed class Simulator
         registerScenario("edge-failed-and-waiting", "Edge: failed and waiting",
             "The site’s end-to-end run failed and the inventory’s production deploy waits on its approval, loaded at once.",
             new ScenarioStep(TimeSpan.Zero, edgeFailedAndWaiting));
+        // Walks (#49): one simulated walk, moved a stage at a time through the same board call Workbench's events reach.
+        register("walk-walking", "A walk takes shots (Taking shots, n of m)", OpsArea, WalksGroup,
+            () => _walk is { Stage: WalkStage.Walking } walking && walking.Shots.Done >= walking.Shots.Of ? "Every shot of the round is taken"
+                : _walk is { Stage: WalkStage.Review or WalkStage.Decide } ? "The simulated walk is with Design or waiting on you" : null,
+            takeShots);
+        registerWalk("walk-review", "Design reviews the shots (n of m pass)", "No simulated walk has shots to review",
+            walk => walk.Stage == WalkStage.Walking,
+            walk => walk with { Stage = WalkStage.Review, Counts = walk.Round == 1 ? FirstReview : CleanReview, Shots = new(ShotsInRound, ShotsInRound) });
+        registerWalk("walk-decide", "Design asks you to decide (You decide, amber)", "No simulated walk is with Design",
+            walk => walk.Stage == WalkStage.Review,
+            walk => walk with { Stage = WalkStage.Decide, Decisions = WalkDecisions });
+        registerWalk("walk-fixing", "Code fixes what Design found (Code is fixing n)", "No simulated walk is with Design or waiting on you",
+            walk => walk.Stage is WalkStage.Review or WalkStage.Decide,
+            walk => walk with { Stage = WalkStage.Fixing, Decisions = [] });
+        registerWalk("walk-signed-off", "Design signs the walk off", "No simulated walk is going",
+            walk => walk.Stage != WalkStage.SignedOff,
+            walk => walk with { Stage = WalkStage.SignedOff, Decisions = [] });
         registerScenario("new-ask-while-two-wait", "A new ask while two wait",
             "Morning Word Needs you and Wren asks to commit; three seconds later a merge question pops up on Morning Word.",
             new ScenarioStep(TimeSpan.Zero, twoWait),
             new ScenarioStep(TimeSpan.FromSeconds(3), newAskArrives));
+        registerScenario("walk-round", "A full walk round",
+            "Shots, Design’s review, your decisions and Code’s fixes, then a second round to sign-off, over 24 seconds.",
+            step(0, "walk-walking"), step(3, "walk-walking"), step(6, "walk-walking"), step(9, "walk-review"), step(12, "walk-decide"),
+            step(15, "walk-fixing"), step(18, "walk-walking"), step(21, "walk-review"), step(24, "walk-signed-off"));
     }
 
     // A new ask while two wait, its first step: Morning Word asks to run Bash, and Wren asks to commit.
@@ -689,6 +713,7 @@ public sealed class Simulator
         _mergedBranches.Clear();
         _worktreesAdded = 0;
         _toolsUsed = 0;
+        _walk = null;
         _reading.Clear();
         _accountSlots.Clear();
         _brokenAccounts.Clear();
@@ -896,6 +921,46 @@ public sealed class Simulator
         ("Grep", _ => new { pattern = "LowStock" }),
     ];
     private int _toolsUsed;
+
+    // The simulated walk (#49): on Wren's repo, for this issue, one phase. Null until one starts.
+    private const string WalkPhase = "Edge layout";
+    private const int WalkIssue = 49;
+    private const int ShotsInRound = 12;
+    private const int ShotsPerPress = 4;
+    private static readonly WalkCounts NoCounts = new(0, 0, 0, 0);
+    private static readonly WalkCounts FirstReview = new(9, 1, 1, 1);
+    private static readonly WalkCounts CleanReview = new(ShotsInRound, 0, 0, 0);
+    private static readonly IReadOnlyList<string> WalkDecisions = ["The empty Edge: keep the check mark, or show the last finished run only?"];
+    private WalkView? _walk;
+
+    // A walk's repo: Wren's own, which never deploys.
+    private static string WalkRepo => Repos[3].Name;
+
+    // Taking shots: more of this round's, the next round's after Code has fixed, or a new walk.
+    private void takeShots()
+    {
+        var round = _walk switch
+        {
+            null or { Stage: WalkStage.SignedOff } => 1,
+            { Stage: WalkStage.Fixing } fixing => fixing.Round + 1,
+            var walking => walking.Round,
+        };
+        var done = _walk is { Stage: WalkStage.Walking } taking ? Math.Min(taking.Shots.Done + ShotsPerPress, ShotsInRound) : ShotsPerPress;
+        applyWalk(new WalkView(WalkIssue, WalkPhase, round, WalkStage.Walking, NoCounts, [], new WalkShots(done, ShotsInRound), default));
+    }
+
+    // Sends the walk as Workbench would, through the board call its events reach, at the server's clock: never at the same
+    // moment as the walk's last event, which the board would take for one already seen.
+    private void applyWalk(WalkView walk)
+    {
+        var now = _clock.GetUtcNow();
+        var at = _walk is { } last && now <= last.At ? last.At.AddTicks(1) : now;
+        _walk = walk with { At = at };
+        _mode.SimulatedBoard.ApplyWalk(new WalkEvent(WalkRepo, _walk));
+    }
+
+    private void registerWalk(string id, string label, string unavailable, Func<WalkView, bool> applies, Func<WalkView, WalkView> change) =>
+        register(id, label, OpsArea, WalksGroup, () => _walk is { } walk && applies(walk) ? null : unavailable, () => applyWalk(change(_walk!)));
 
     // Bad day's first step: a session Working on each of three repos, with CI running and a deploy under way on
     // Morning Word, whose accounts stay live through what follows.

@@ -4,14 +4,14 @@ using Microsoft.AspNetCore.Http.Features;
 namespace Wren.Server;
 
 /// <summary>
-/// The Ops API: the events endpoint the session hook posts to, and the board stream every open page reads.
+/// The Ops API: the events endpoint the session hook and Workbench post to, and the board stream every open page reads.
 /// The board stream is a data API under <see cref="SameOriginGuard"/>; the events endpoint is its one exception
 /// (ADR 0002). The stream sends the real board and sources, or test mode's simulated ones (<see cref="TestMode"/>);
 /// the hook's events always go to the real board.
 /// </summary>
 public static class OpsEndpoints
 {
-    /// <summary>Where the session hook posts events.</summary>
+    /// <summary>Where the session hook posts events, and Workbench its walk events (#49).</summary>
     public const string EventsPath = "/api/ops/events";
 
     /// <summary>Where pages read the board, as Server-Sent Events.</summary>
@@ -90,9 +90,24 @@ public static class OpsEndpoints
         }
     }
 
+    // A hook event, or a walk event from Workbench (its source says so). Either one Wren can't read gets 400 and marks
+    // the Sessions source broken: the hook's or Workbench's format may have changed, and Ops says so rather than quietly
+    // showing less.
     private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders)
     {
-        var sessionEvent = await readEventAsync(request);
+        var posted = await readJsonAsync(request);
+        if (posted is { } workbench && WalkEvents.IsFromWorkbench(workbench))
+        {
+            if (WalkEvents.Read(workbench) is not { } walkEvent)
+            {
+                board.MarkNotUnderstood();
+                return Results.BadRequest();
+            }
+            board.ApplyWalk(walkEvent);
+            return Results.NoContent();
+        }
+
+        var sessionEvent = posted is { } hook ? eventOf(hook) : null;
         if (sessionEvent is null)
         {
             board.MarkNotUnderstood();
@@ -105,14 +120,30 @@ public static class OpsEndpoints
         return Results.NoContent();
     }
 
+    // The posted body as JSON; null when it isn't JSON.
+    private static async Task<JsonElement?> readJsonAsync(HttpRequest request)
+    {
+        try
+        {
+            using var document = await JsonDocument.ParseAsync(request.Body, cancellationToken: request.HttpContext.RequestAborted);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     // A hook event, or null when Wren can't read it. An event Wren can't read means the hook format may have changed:
     // the caller marks Ops's source broken rather than quietly showing fewer sessions.
-    private static async Task<SessionEvent?> readEventAsync(HttpRequest request)
+    private static async Task<SessionEvent?> readEventAsync(HttpRequest request) => await readJsonAsync(request) is { } posted ? eventOf(posted) : null;
+
+    private static SessionEvent? eventOf(JsonElement posted)
     {
         SessionEvent? sessionEvent;
         try
         {
-            sessionEvent = await JsonSerializer.DeserializeAsync<SessionEvent>(request.Body, EventJson, request.HttpContext.RequestAborted);
+            sessionEvent = posted.Deserialize<SessionEvent>(EventJson);
         }
         catch (JsonException)
         {

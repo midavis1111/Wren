@@ -12,6 +12,7 @@ import {
   type AskKey,
   type AskState,
   type AskView,
+  type WalkView,
 } from './opsApi';
 import { askLabel, askTitle, movingFor, nextOnStack, stackOf } from './asksModel';
 import type { Board } from './sessionBoard';
@@ -315,6 +316,7 @@ function OpenCard({
   live,
   repo,
   stack,
+  walks,
   feeds,
   now,
   armAfterMs,
@@ -328,6 +330,8 @@ function OpenCard({
   repo: string;
   /** Its repo's Asks now. */
   stack: AskView[];
+  /** Its repo's walks now (#49). */
+  walks: WalkView[];
   feeds: OpsFeeds;
   now: Date;
   armAfterMs: number;
@@ -367,7 +371,7 @@ function OpenCard({
   const elsewhere: Refusal | null = live === null ? (answering.sending ? null : 'gone') : live.state === 'open' ? null : live.state;
   const stopped = refused ?? elsewhere;
   const next = nextOnStack(stack, ask.id);
-  const moving = movingFor(feeds, repo);
+  const moving = movingFor(feeds, repo, walks);
   const message = ask.kind === 'question' ? (ask.message ?? ask.text) : ask.text;
 
   return (
@@ -523,6 +527,7 @@ export function AskOverlays({
           live={openLive?.ask ?? null}
           repo={opened.repo}
           stack={board?.repos.find((row) => row.repo === opened.repo)?.asks ?? []}
+          walks={board?.repos.find((row) => row.repo === opened.repo)?.walks ?? []}
           feeds={feeds}
           now={now}
           armAfterMs={armAfterMs}

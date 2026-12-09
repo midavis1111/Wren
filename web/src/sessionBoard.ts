@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { AskView } from './opsApi';
+import type { AskView, WalkView } from './opsApi';
 import type { Sources } from './opsModel';
 
 /**
@@ -69,6 +69,8 @@ export interface RepoRow {
   sessions: SessionView[];
   /** Its open Asks, oldest first (opsApi.ts). The server always sends it; a page's own fixtures may leave it out. */
   asks?: AskView[];
+  /** Its walks from Workbench (#49), by issue then phase. The server always sends it; a page's own fixtures may leave it out. */
+  walks?: WalkView[];
 }
 
 export interface FailureView {

@@ -1,11 +1,11 @@
-import type { AskView } from './opsApi';
+import type { AskView, WalkView } from './opsApi';
 import { COLUMN_GAP, MORE_WIDTH, planOps, shownSessions, type ActionsRun, type OpsFeeds, type PipelineRun, type ShownSession } from './opsModel';
 import { STATE_LABELS, type Board, type SessionView } from './sessionBoard';
 import { formatAge } from './time';
 
 /**
  * The Edge board's view of Ops (#48, Design's "Ops · Edge, all states"): a column per repo with something going on,
- * its Claude sessions, then its runs one line each. Watch-only: a line links to the run's own page, nothing more.
+ * its Claude sessions, then its runs and walks one line each. Watch-only: a line links to the run's own page, nothing more.
  * Pure functions, so the rules are tested without a browser.
  */
 
@@ -14,19 +14,21 @@ export type LineState = 'failed' | 'waiting' | 'slow' | 'running' | 'queued' | '
 
 const LINE_ORDER: Record<LineState, number> = { failed: 0, waiting: 1, slow: 2, running: 3, queued: 4, passed: 5 };
 
-/** One run on the Edge: a GitHub Actions run or a pipeline's latest run. Walks (#49) join as a third kind. */
+/** One line on the Edge: a GitHub Actions run, a pipeline's latest run, or a walk from Workbench (#49). */
 export interface RunLine {
   key: string;
-  kind: 'action' | 'pipeline';
-  /** "e2e.yml · Playwright", "site-deploy-production · Build", "inventory-staging". */
+  kind: 'action' | 'pipeline' | 'walk';
+  /** "e2e.yml · Playwright", "site-deploy-production · Build", "inventory-staging", "Walk · Edge layout · R2". */
   name: string;
   state: LineState;
-  /** "Running", "Deploying", "Queued", "Passed", "Deployed", "Failed", "Approval". */
+  /** "Running", "Deploying", "Queued", "Passed", "Deployed", "Failed", "Approval"; a walk's stage, "Taking shots". */
   word: string;
-  /** "2 min", "18 min · usually 6", "after 4 min", "2 min ago". */
+  /** "2 min", "18 min · usually 6", "after 4 min", "2 min ago"; a walk's "4 of 12 shots", or empty. */
   time: string;
   /** The run's or pipeline's own page; null when the server didn't send one. */
   url: string | null;
+  /** A walk's issue, named on hover. */
+  issue?: number;
   /** Last finished only: the repo it ran in, without the owner ("laurens-hope-site"). Columns name it in their head. */
   repo?: string;
   /** When it finished, for ordering finished lines; null while it runs. */
@@ -90,15 +92,55 @@ function pipelineLine(run: PipelineRun, now: Date): RunLine | null {
 
 const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
+/** Whether Wren watches a repo: any source reads it. A walk for a repo it doesn't watch shows nowhere (#49). */
+export function isWatched(feeds: OpsFeeds, repo: string): boolean {
+  return [feeds.localGit, feeds.github, feeds.aws].some((feed) => feed.status !== 'notConnected' && Object.keys(feed.data).some((name) => sameRepo(name, repo)));
+}
+
+/** A walk's name on its line: "Walk · Edge layout · R2". */
+export const walkName = (walk: WalkView) => `Walk · ${walk.phase} · R${walk.round}`;
+
+/**
+ * Where a walk stands, in words: its line state (You decide waits on Mike, amber; Signed off is done), its stage, and
+ * how far along ("4 of 12 shots", "9 of 12 pass"; nothing for the rest).
+ */
+export function walkWords(walk: WalkView): { state: LineState; word: string; detail: string } {
+  const { counts, shots } = walk;
+  switch (walk.stage) {
+    case 'walking':
+      return { state: 'running', word: 'Taking shots', detail: `${shots.done} of ${shots.of} shots` };
+    case 'review': {
+      const of = shots.of > 0 ? shots.of : counts.pass + counts.fix + counts.fail + counts.decide;
+      return { state: 'running', word: 'Design is reviewing', detail: `${counts.pass} of ${of} pass` };
+    }
+    case 'decide':
+      return { state: 'waiting', word: 'You decide', detail: '' };
+    case 'fixing':
+      return { state: 'running', word: `Code is fixing ${counts.fix + counts.fail}`, detail: '' };
+    case 'signed-off':
+      return { state: 'passed', word: 'Signed off', detail: '' };
+  }
+}
+
+/** A walk as an Edge line; null once it signed off 10 minutes ago. */
+function walkLine(walk: WalkView, now: Date): RunLine | null {
+  const { state, word, detail } = walkWords(walk);
+  const base = { key: `walk:${walk.issue}:${walk.phase}`, kind: 'walk' as const, name: walkName(walk), state, word, url: null, issue: walk.issue };
+  if (walk.stage !== 'signed-off') return { ...base, time: detail, finishedAt: null };
+  if (elapsedMs(walk.at, now) >= PASSED_FOR_MS) return null;
+  return { ...base, time: `${formatAge(elapsedMs(walk.at, now))} ago`, finishedAt: walk.at };
+}
+
 function slice<T>(data: Record<string, T>, repo: string): T | undefined {
   return data[repo] ?? Object.entries(data).find(([name]) => sameRepo(name, repo))?.[1];
 }
 
 /**
- * A repo's runs as Edge lines, in the order they show: failed, waiting on an approval, running (slow first), queued,
- * then what passed or deployed in the last 10 minutes.
+ * A repo's runs and walks as Edge lines, in the order they show: failed, waiting on an approval or on Mike's decision,
+ * running (slow first), queued, then what passed, deployed or signed off in the last 10 minutes. Walks only for a
+ * repo Wren watches.
  */
-export function runLines(repo: string, feeds: OpsFeeds, now: Date): RunLine[] {
+export function runLines(repo: string, feeds: OpsFeeds, now: Date, walks: WalkView[] = []): RunLine[] {
   const lines: RunLine[] = [];
   const actions = feeds.github.status === 'notConnected' ? undefined : slice(feeds.github.data, repo);
   if (actions) {
@@ -124,6 +166,13 @@ export function runLines(repo: string, feeds: OpsFeeds, now: Date): RunLine[] {
     const line = pipelineLine(run, now);
     if (!line || (line.state === 'passed' && elapsedMs(line.finishedAt!, now) >= PASSED_FOR_MS)) continue;
     lines.push(line);
+  }
+  // Walks after runs and pipelines, so within a state the runs come first.
+  if (walks.length > 0 && isWatched(feeds, repo)) {
+    for (const walk of walks) {
+      const line = walkLine(walk, now);
+      if (line) lines.push(line);
+    }
   }
   // Array sort is stable: within a state, the source's order holds.
   return lines.sort((a, b) => LINE_ORDER[a.state] - LINE_ORDER[b.state]);
@@ -158,7 +207,7 @@ export function edgeColumns(board: Board, feeds: OpsFeeds, now: Date): EdgeColum
     const row = board.repos.find((candidate) => candidate.repo === repo);
     const sessions = row ? shownSessions(row, board.failures).filter((item) => item.shown !== 'ended') : [];
     const asks = row?.asks ?? [];
-    const lines = runLines(repo, feeds, now);
+    const lines = runLines(repo, feeds, now, row?.walks ?? []);
     if (sessions.length === 0 && asks.length === 0 && lines.length === 0) return [];
     const need = active.find((activity) => activity.repo === repo)?.need;
     const rank = asks.length > 0 ? -1 : need ? NEED_RANK[need] : lines.some((line) => line.state === 'failed' || line.state === 'waiting') ? 4 : 5;

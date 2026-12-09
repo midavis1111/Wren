@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { askLabel, askTitle, movingFor, nextOnStack, openAskCount, stackOf } from './asksModel';
-import type { AskView } from './opsApi';
+import type { AskView, WalkView } from './opsApi';
 import type { Board, SessionView } from './sessionBoard';
 import { NOT_CONNECTED, type ActionsRun, type OpsFeeds, type PipelineRun } from './opsModel';
 
@@ -169,4 +169,26 @@ test('Moving is empty when nothing runs, or a source isn’t connected', () => {
   expect(movingFor(feeds([], [pipeline({ status: 'succeeded' })]), 'acme/one')).toEqual([]);
   expect(movingFor(NOT_CONNECTED, 'acme/one')).toEqual([]);
   expect(movingFor(feeds([run({})], []), 'acme/other')).toEqual([]);
+});
+
+test('Moving lists the repo’s walks that aren’t signed off, deciding as waiting; none for a repo that isn’t watched', () => {
+  const walk = (stage: WalkView['stage'], phase: string): WalkView => ({
+    issue: 49,
+    phase,
+    round: 2,
+    stage,
+    counts: { pass: 9, fix: 2, fail: 1, decide: 1 },
+    decisions: [],
+    shots: { done: 4, of: 13 },
+    at: minutesAgo(1),
+  });
+
+  const walks = [walk('walking', 'Edge layout'), walk('decide', 'Walk line'), walk('signed-off', 'Rail')];
+  const lines = movingFor(feeds([], []), 'acme/one', walks);
+
+  expect(lines).toEqual([
+    { kind: 'walk', state: 'running', name: 'Walk · Edge layout · R2', words: 'Taking shots, 4 of 13 shots' },
+    { kind: 'walk', state: 'waiting', name: 'Walk · Walk line · R2', words: 'You decide' },
+  ]);
+  expect(movingFor(NOT_CONNECTED, 'acme/one', walks)).toEqual([]);
 });
