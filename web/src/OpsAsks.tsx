@@ -12,6 +12,7 @@ import {
   type AskKey,
   type AskState,
   type AskView,
+  type WalkView,
 } from './opsApi';
 import { askLabel, askTitle, movingFor, nextOnStack, stackOf } from './asksModel';
 import type { Board } from './sessionBoard';
@@ -137,6 +138,17 @@ function AskCard({
     setReply('');
   }, [ask.id]);
 
+  // Opening or closing the reply box changes the card under a finger that may still be tapping: it arms again.
+  const startReply = () => {
+    setReplying(true);
+    answering.rearm();
+  };
+  const cancelReply = () => {
+    setReplying(false);
+    setReply('');
+    answering.rearm();
+  };
+
   // A tap on the card, not on one of its controls, opens it.
   const openOnTap = (event: React.MouseEvent) => {
     if (!onOpen || (event.target as HTMLElement).closest('button, input, textarea, a, form')) return;
@@ -174,12 +186,12 @@ function AskCard({
       {ask.kind === 'question' ? (
         <>
           {ask.prompt !== null && <p className="ops-ask-prompt">Re: {ask.prompt}</p>}
-          <Folded as="p" className="ops-ask-question" text={ask.text} />
+          <Folded as="p" className="ops-ask-question" text={ask.text} onToggle={answering.rearm} />
         </>
       ) : (
         <>
           <p className="ops-ask-tool">Wants to use {ask.tool ?? 'a tool'}</p>
-          <Folded as="pre" className="ops-ask-text" text={ask.text} />
+          <Folded as="pre" className="ops-ask-text" text={ask.text} onToggle={answering.rearm} />
         </>
       )}
       {timedOut ? (
@@ -192,23 +204,20 @@ function AskCard({
         <>
           <div className="ops-ask-buttons">
             <AskButtons ask={ask} disabled={answering.sending || !answering.armed} onAnswer={answering.answer} />
-            {ask.kind === 'question' && !replying && (
-              <button type="button" className="ops-ask-button" data-key="reply" disabled={answering.sending} onClick={() => setReplying(true)}>
-                Reply…
-              </button>
-            )}
+            {/* One slot, Reply… or Cancel, the same size either way: the buttons beside it never move. */}
+            {ask.kind === 'question' &&
+              (replying ? (
+                <button type="button" className="ops-ask-button" data-key="cancel" disabled={answering.sending} onClick={cancelReply}>
+                  Cancel
+                </button>
+              ) : (
+                <button type="button" className="ops-ask-button" data-key="reply" disabled={answering.sending} onClick={startReply}>
+                  Reply…
+                </button>
+              ))}
           </div>
           {ask.kind === 'question' && replying && (
-            <ReplyBox
-              reply={reply}
-              setReply={setReply}
-              answering={answering}
-              autoFocus
-              onEscape={() => {
-                setReplying(false);
-                setReply('');
-              }}
-            />
+            <ReplyBox reply={reply} setReply={setReply} answering={answering} autoFocus onEscape={cancelReply} />
           )}
         </>
       )}
@@ -217,10 +226,13 @@ function AskCard({
   );
 }
 
+/** Why a pop-up is held: its answer on its way, or it couldn't go. */
+type PopupHeld = 'sending' | 'failed';
+
 /**
  * A new Ask, popped up large over the board for 8 seconds (board 5): its repo, title and quote, and its buttons, armed
  * after it has held still a moment. It stays on its stack the whole time. X closes it early; a tap on its body opens
- * the open card; a tap anywhere else does nothing.
+ * the open card, except while its answer is on its way; a tap anywhere else does nothing.
  */
 function AskPopup({
   ask,
@@ -229,6 +241,7 @@ function AskPopup({
   armAfterMs,
   onClose,
   onOpen,
+  onHeld,
 }: {
   /** The Ask as last seen on the board. */
   ask: AskView;
@@ -238,6 +251,8 @@ function AskPopup({
   armAfterMs: number;
   onClose: () => void;
   onOpen: () => void;
+  /** Says whether its answer is on its way or couldn't go, so nothing replaces it meanwhile. */
+  onHeld: (held: PopupHeld | null) => void;
 }) {
   const card = useRef<HTMLElement>(null);
   const [refused, setRefused] = useState<Refusal | null>(null);
@@ -247,6 +262,19 @@ function AskPopup({
   closing.current = onClose;
   // Held while its answer is on its way or couldn't go, so what happened to it is seen.
   const held = answering.sending || answering.failed;
+  const holding = useRef(onHeld);
+  holding.current = onHeld;
+  // Before the next board is read: a held pop-up is not replaced by a newer arrival.
+  const heldAs = answering.sending ? 'sending' : answering.failed ? 'failed' : null;
+  useLayoutEffect(() => {
+    holding.current(heldAs);
+  }, [heldAs]);
+  useLayoutEffect(() => () => holding.current(null), []);
+  // While its answer is on its way, opening it would take the pop-up away before what happened to the answer shows.
+  // Once a failure shows, a tap on it is Mike choosing to open it.
+  const openUnlessHeld = () => {
+    if (!answering.sending) onOpen();
+  };
 
   // Its own 8 seconds, waiting while held; refused, it stays long enough for the words to be read.
   useEffect(() => {
@@ -274,11 +302,12 @@ function AskPopup({
         role="button"
         tabIndex={0}
         aria-label={`Open ${askTitle(ask)}`}
-        onClick={onOpen}
+        aria-disabled={answering.sending || undefined}
+        onClick={openUnlessHeld}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            onOpen();
+            openUnlessHeld();
           }
         }}
       >
@@ -315,6 +344,7 @@ function OpenCard({
   live,
   repo,
   stack,
+  walks,
   feeds,
   now,
   armAfterMs,
@@ -328,6 +358,8 @@ function OpenCard({
   repo: string;
   /** Its repo's Asks now. */
   stack: AskView[];
+  /** Its repo's walks now (#49). */
+  walks: WalkView[];
   feeds: OpsFeeds;
   now: Date;
   armAfterMs: number;
@@ -367,7 +399,7 @@ function OpenCard({
   const elsewhere: Refusal | null = live === null ? (answering.sending ? null : 'gone') : live.state === 'open' ? null : live.state;
   const stopped = refused ?? elsewhere;
   const next = nextOnStack(stack, ask.id);
-  const moving = movingFor(feeds, repo);
+  const moving = movingFor(feeds, repo, walks);
   const message = ask.kind === 'question' ? (ask.message ?? ask.text) : ask.text;
 
   return (
@@ -386,7 +418,16 @@ function OpenCard({
           </header>
           <div className="ops-open-title-row">
             <h2 className="ops-open-title">{askTitle(ask)}</h2>
-            <button type="button" className="ops-open-diff-toggle" aria-pressed={diff} onClick={() => setDiffFor(diff ? null : ask.id)}>
+            <button
+              type="button"
+              className="ops-open-diff-toggle"
+              aria-pressed={diff}
+              onClick={() => {
+                // The diff and the message differ in height, so the buttons below move: they arm again.
+                setDiffFor(diff ? null : ask.id);
+                answering.rearm();
+              }}
+            >
               {diff ? 'Hide the diff' : 'Show the diff'}
             </button>
           </div>
@@ -444,9 +485,12 @@ function OpenCard({
 /**
  * Where an Ask can be answered on the Ops page, besides its stack: the pop-up and the open card. Holds which Ask is
  * popped up and which is open, from the board as it comes. A new Ask pops up only when it arrives after the page's
- * first board, and never while a card is open; a newer one replaces the older. The pop-up goes after 8 seconds, on X,
- * on an answer, or when its Ask stops being open, but stays while its answer is on its way or couldn't go, and a few
- * seconds with the words when it was refused. Whenever either goes away, the stack cards it uncovered arm again.
+ * first board, and never while a card is open; a newer one replaces the older, except while the older's answer is on
+ * its way or couldn't go: then the newer only joins its stack (it never pops up). While its answer is on its way, no
+ * card opens (the pop-up's body included), so a failure isn't lost with it; once the failure shows, a tap opens as usual. The pop-up goes after 8 seconds, on X, on an answer, or when its
+ * Ask stops being open, but stays while its answer is on its way or couldn't go, and a few seconds with the words when
+ * it was refused; once it goes the usual rules apply again. Whenever either goes away, the stack cards it uncovered arm
+ * again.
  */
 export function AskOverlays({
   board,
@@ -466,6 +510,8 @@ export function AskOverlays({
   const [opened, setOpened] = useState<{ ask: AskView; repo: string } | null>(null);
   const [uncovered, setUncovered] = useState(0);
   const covered = useRef(false);
+  // The Ask whose pop-up is held, and why: its answer on its way, or it couldn't go.
+  const heldPopup = useRef<{ id: string; state: PopupHeld } | null>(null);
 
   const entries = board?.repos.flatMap((row) => (row.asks ?? []).map((ask) => ({ ask, repo: row.repo }))) ?? [];
   const find = (id: string) => entries.find((entry) => entry.ask.id === id) ?? null;
@@ -482,9 +528,12 @@ export function AskOverlays({
     const arrived = all.filter(({ ask }) => !known.has(ask.id));
     for (const { ask } of arrived) known.add(ask.id);
     const fresh = arrived.filter(({ ask }) => ask.state === 'open').sort((a, b) => Date.parse(a.ask.openedAt) - Date.parse(b.ask.openedAt));
-    // The newest arrival pops up, replacing any other; the one up keeps following its Ask (it closes itself).
+    // The newest arrival pops up, replacing any other, unless the one up is held (its answer on its way or couldn't
+    // go): then the arrival only joins its stack, so the held one's result is seen. The one up keeps following its Ask
+    // (it closes itself).
+    const held = heldPopup.current?.id;
     setPopup((current) =>
-      fresh.length > 0 && opened === null
+      fresh.length > 0 && opened === null && (current === null || current.ask.id !== held)
         ? fresh[fresh.length - 1]
         : current && { ...current, ask: all.find(({ ask }) => ask.id === current.ask.id)?.ask ?? current.ask },
     );
@@ -497,7 +546,10 @@ export function AskOverlays({
     covered.current = covering;
   }, [covering]);
 
+  // Not while the pop-up's answer is on its way: opening a card takes the pop-up away before what happened to it
+  // shows. Once a failure shows, the board isn't held up by it.
   const open = (ask: AskView, repo: string) => {
+    if (heldPopup.current?.state === 'sending') return;
     setPopup(null);
     setOpened({ ask, repo });
   };
@@ -523,6 +575,7 @@ export function AskOverlays({
           live={openLive?.ask ?? null}
           repo={opened.repo}
           stack={board?.repos.find((row) => row.repo === opened.repo)?.asks ?? []}
+          walks={board?.repos.find((row) => row.repo === opened.repo)?.walks ?? []}
           feeds={feeds}
           now={now}
           armAfterMs={armAfterMs}
@@ -539,6 +592,11 @@ export function AskOverlays({
           armAfterMs={armAfterMs}
           onClose={() => closePopup(popup.ask.id)}
           onOpen={() => open(popup.ask, popup.repo)}
+          onHeld={(state) => {
+            const id = popup.ask.id;
+            if (state) heldPopup.current = { id, state };
+            else if (heldPopup.current?.id === id) heldPopup.current = null;
+          }}
         />
       )}
     </AskOverlayContext.Provider>
@@ -620,13 +678,15 @@ interface Answering {
   sending: boolean;
   failed: boolean;
   armed: boolean;
+  /** Starts the card's hold again: a tap has just changed it (its reply box, its text folding). */
+  rearm: () => void;
   answer: (key: AskKey) => void;
   reply: (text: string) => void;
 }
 
 /**
- * The one way the stack card, the pop-up and the open card answer an Ask: armed only once the card has held still,
- * checked again at the tap; held while the answer goes; on a 409 the refusal goes to `onRefused`, and on a failure the
+ * The one way the stack card, the pop-up and the open card answer an Ask: armed only once the card and its buttons row
+ * have held still, checked again at the tap; held while the answer goes; on a 409 the refusal goes to `onRefused`, and on a failure the
  * card says so and can be tried again. `onAnswered` runs once the answer has gone through.
  */
 function useAnswering(
@@ -640,7 +700,7 @@ function useAnswering(
 ): Answering {
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
-  const { armed, stillInPlace } = useArmed(armAfterMs, place, card);
+  const { armed, stillInPlace, rearm } = useArmed(armAfterMs, place, card);
 
   // A new Ask starts fresh.
   useEffect(() => {
@@ -668,6 +728,7 @@ function useAnswering(
     sending,
     failed,
     armed,
+    rearm,
     answer: (key) => void send(() => answerAsk(ask.id, key)),
     reply: (text) => {
       if (text.trim() === '' || sending || !armed) return;
@@ -678,9 +739,10 @@ function useAnswering(
 
 /**
  * A card's text, whole: a long one (more than 160 characters or three lines) starts folded to three lines, with Show
- * all to open it. A permission ask's command and a question's paragraph fold the same way.
+ * all to open it. A permission ask's command and a question's paragraph fold the same way. Folding moves whatever is
+ * below it, the buttons included, so `onToggle` tells the card to arm again.
  */
-function Folded({ as: Tag, className, text }: { as: 'p' | 'pre'; className: string; text: string }) {
+function Folded({ as: Tag, className, text, onToggle }: { as: 'p' | 'pre'; className: string; text: string; onToggle?: () => void }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const folds = text.length > FOLD_CHARACTERS || text.split('\n').length > FOLD_LINES;
@@ -690,7 +752,16 @@ function Folded({ as: Tag, className, text }: { as: 'p' | 'pre'; className: stri
         {text}
       </Tag>
       {folds && (
-        <button type="button" className="ops-ask-more" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+        <button
+          type="button"
+          className="ops-ask-more"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => {
+            setOpen(!open);
+            onToggle?.();
+          }}
+        >
           {open ? 'Show less' : 'Show all'}
         </button>
       )}
@@ -700,26 +771,55 @@ function Folded({ as: Tag, className, text }: { as: 'p' | 'pre'; className: stri
 
 /**
  * Whether a card's buttons work: not until `armAfterMs` has passed with the card in the same place, both as the same
- * Ask (`place`) and on screen (where it is drawn). Worked out on render, so the very frame a card moves in is already
- * disarmed. `stillInPlace` measures again at the tap, and disarms the card if it has moved since. Always armed when
- * `armAfterMs` is 0.
+ * Ask (`place`) and on screen. On screen means the card's corner and its buttons row's whole box: a row that moves or
+ * resizes inside a card that hasn't moved (text above it folding, a button leaving the row) puts other buttons under a
+ * finger just as surely. Worked out on render, and on any resize the browser reports, so the very frame it moves in is
+ * already disarmed. `stillInPlace` measures again at the tap, and disarms the card if anything has moved since.
+ * `rearm` starts the hold again by hand, for a change to the card a tap has just made. Always armed when `armAfterMs`
+ * is 0.
  */
-function useArmed(armAfterMs: number, place: string, card: RefObject<HTMLElement | null>): { armed: boolean; stillInPlace: () => boolean } {
+function useArmed(
+  armAfterMs: number,
+  place: string,
+  card: RefObject<HTMLElement | null>,
+): { armed: boolean; stillInPlace: () => boolean; rearm: () => void } {
   const [moves, setMoves] = useState(0);
   const [armedAt, setArmedAt] = useState<string | null>(null);
   const drawnAt = useRef<string | null>(null);
   const stamp = `${place}#${moves}`;
 
   const where = () => {
-    const box = card.current?.getBoundingClientRect();
-    return box ? `${Math.round(box.left)},${Math.round(box.top)}` : null;
+    const element = card.current;
+    if (!element) return null;
+    const box = element.getBoundingClientRect();
+    const row = element.querySelector('.ops-ask-buttons')?.getBoundingClientRect();
+    const at = `${Math.round(box.left)},${Math.round(box.top)}`;
+    return row ? `${at}|${Math.round(row.left)},${Math.round(row.top)},${Math.round(row.width)},${Math.round(row.height)}` : at;
   };
-  // After every render: if the card is drawn somewhere new, that is a move.
+  const moved = () => setMoves((count) => count + 1);
+  // After every render: if the card or its buttons are drawn somewhere new, that is a move.
   useLayoutEffect(() => {
     const now = where();
-    if (drawnAt.current !== null && now !== drawnAt.current) setMoves((count) => count + 1);
+    if (drawnAt.current !== null && now !== drawnAt.current) moved();
     drawnAt.current = now;
   });
+  // A reflow no render of this card sees (a child folding, a pane loading): the browser reports the resize.
+  useEffect(() => {
+    const element = card.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const now = where();
+      if (drawnAt.current !== null && now !== drawnAt.current) {
+        drawnAt.current = now;
+        moved();
+      }
+    });
+    observer.observe(element);
+    const row = element.querySelector('.ops-ask-buttons');
+    if (row) observer.observe(row);
+    return () => observer.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `where` reads refs only; observe once per card element.
+  }, [card, place]);
   useEffect(() => {
     if (armAfterMs === 0) return;
     const timer = window.setTimeout(() => setArmedAt(stamp), armAfterMs);
@@ -731,8 +831,8 @@ function useArmed(armAfterMs: number, place: string, card: RefObject<HTMLElement
     const now = where();
     if (now === drawnAt.current) return true;
     drawnAt.current = now;
-    setMoves((count) => count + 1);
+    moved();
     return false;
   };
-  return { armed: armAfterMs === 0 || armedAt === stamp, stillInPlace };
+  return { armed: armAfterMs === 0 || armedAt === stamp, stillInPlace, rearm: moved };
 }

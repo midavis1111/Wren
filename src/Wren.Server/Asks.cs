@@ -180,7 +180,7 @@ public static partial class AskKeys
     /// the card shows its last paragraph (after its last blank line), newlines kept, so what Claude said just before the
     /// question is on it; when that paragraph is one line, the paragraph before it too, a blank line between. Otherwise
     /// the ask Claude put in the desktop app's next-step box this turn, on one line. Null when it ends on neither. The
-    /// text is clipped to <see cref="SessionBoard.TextLimit"/>, and invisible format characters are shown as code
+    /// text is clipped to its last <see cref="SessionBoard.TextLimit"/> characters after "…", so the question stays on it, and invisible format characters are shown as code
     /// points, as on a permission ask; the buttons are read from the last paragraph's final sentence alone
     /// (<see cref="ButtonsFor"/>) before either. The whole message goes with it, for the open card, clipped at its front
     /// (keeping the question) and shown the same way; none when the question came from the next-step box.
@@ -206,14 +206,10 @@ public static partial class AskKeys
                 return null;
             buttons = ButtonsFor(question);
         }
-        return (visible(clip(question)), buttons, message);
+        return (visible(clipFront(question)), buttons, message);
     }
 
-    // Text past the limit is cut there, with "…".
-    private static string clip(string text) =>
-        text.Length > SessionBoard.TextLimit ? string.Concat(text.AsSpan(0, SessionBoard.TextLimit), "…") : text;
-
-    // A whole message past the limit keeps its end, where the question is, after "…".
+    // Text past the limit keeps its end, where the question its buttons were read from is, after "…".
     private static string clipFront(string text) =>
         text.Length > SessionBoard.TextLimit ? string.Concat("…", text.AsSpan(text.Length - SessionBoard.TextLimit)) : text;
 

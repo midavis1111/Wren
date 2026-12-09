@@ -344,11 +344,14 @@ function Breakable({ text }: { text: string }) {
   );
 }
 
-/** One run, one line: icon, name, kind, state word, time; a failed or waiting one opens its page. Never Approve. */
+/**
+ * One run or walk, one line: icon, name, kind, state word, time; a failed or waiting run opens its page. Never Approve.
+ * A walk (#49) has no page to open, and names its issue on hover.
+ */
 function Line({ line }: { line: RunLine }) {
   const open = (line.state === 'failed' || line.state === 'waiting') && line.url;
   return (
-    <li className="edge-line" data-kind={line.kind} data-state={line.state}>
+    <li className="edge-line" data-kind={line.kind} data-state={line.state} title={line.issue ? `Issue #${line.issue}` : undefined}>
       <span className="edge-line-icon">
         <LineIcon line={line} />
       </span>
@@ -361,7 +364,8 @@ function Line({ line }: { line: RunLine }) {
           </span>
         )}
       </span>
-      <span className="edge-line-kind">{line.kind === 'action' ? 'Action' : 'Pipeline'}</span>
+      {/* A walk's name already says Walk. */}
+      {line.kind !== 'walk' && <span className="edge-line-kind">{line.kind === 'action' ? 'Action' : 'Pipeline'}</span>}
       <span className="edge-line-word">{line.word}</span>
       <span className="edge-line-time">{line.time}</span>
       {open && (

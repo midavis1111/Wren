@@ -32,8 +32,9 @@ POST_TIMEOUT = 1.0
 GIT_TIMEOUT = 1.0
 
 # Reaching Wren gets its own short timeout, apart from the wait for Mike: with Wren off, a refused loopback connect
-# takes about 2 seconds on Windows.
-CONNECT_TIMEOUT = 1.0
+# takes about 2 seconds on Windows. Half a second keeps the hook well inside 2 seconds on a busy machine, and a
+# loopback connect to a running Wren takes far less.
+CONNECT_TIMEOUT = 0.5
 # Wren holds a permission ask for 10 minutes at most; a little longer here, and less than the 660 seconds Claude Code
 # gives the hook (hooks/README.md).
 HOLD_TIMEOUT = 630.0

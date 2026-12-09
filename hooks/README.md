@@ -83,14 +83,14 @@ source as broken, so a mismatch is visible rather than silent.
 ## Answering from Ops (PermissionRequest)
 
 PermissionRequest is one of two events the hook waits on (Stop is the other, below). It posts the request to `http://127.0.0.1:5170/api/ops/asks`
-(1-second connect timeout) and waits for Mike to tap Allow or Deny on Ops:
+(half-second connect timeout) and waits for Mike to tap Allow or Deny on Ops:
 
 - **Allow** prints Claude Code's allow decision for that one call. Never "always allow": no `updatedInput`, no
   `updatedPermissions`, so a tap never changes a permission rule.
 - **Deny** prints the deny decision with the message "Mike denied this from Wren.", so Claude knows why.
 - **No decision** prints nothing, and Claude Code's own permission prompt carries on as if the hook weren't there.
-  That's what happens when no Wren page is open (at once), when Wren is off (within about a second), after 10
-  minutes with no answer, or on any error.
+  That's what happens when no Wren page is open (at once), when Wren is off (within about a second), when Wren stops
+  while holding it (at once), after 10 minutes with no answer, or on any error.
 
 Claude Code shows its own permission prompt at the same time, so Mike can still answer in the session. Answering No
 or pressing Esc there ends the hook at once. Answering Yes there runs the tool at once; the tool's PostToolUse then
@@ -99,7 +99,7 @@ its card and end the hook's wait. Only the same call releases it: the same tool 
 
 ## Answering from Ops (Stop)
 
-Every Stop goes to the asks endpoint too (1-second connect timeout), and Wren decides whether the turn ended on a
+Every Stop goes to the asks endpoint too (half-second connect timeout), and Wren decides whether the turn ended on a
 question: Claude's last message, trimmed, ends in "?" (the card shows its whole last paragraph, the text after its
 last blank line, and the paragraph before it too when the last is one line, so a plan set apart from its "Go ahead?"
 shows; folded to three lines with Show all), or Claude asked one in the desktop app's next-step box that

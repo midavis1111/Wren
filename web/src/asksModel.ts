@@ -1,4 +1,5 @@
-import type { AskView } from './opsApi';
+import { isWatched, walkName, walkWords } from './edgeModel';
+import type { AskView, WalkView } from './opsApi';
 import type { Board } from './sessionBoard';
 import { NO_PIPELINES, feedFor, type OpsFeeds } from './opsModel';
 
@@ -50,19 +51,19 @@ export function openAskCount(board: Board | null): number {
   return board?.repos.reduce((sum, row) => sum + (row.asks ?? []).filter((ask) => ask.state === 'open').length, 0) ?? 0;
 }
 
-/** One line of the open card's Moving: an Actions run or a pipeline. */
+/** One line of the open card's Moving: an Actions run, a pipeline or a walk. */
 export interface MovingLine {
-  kind: 'run' | 'pipeline';
+  kind: 'run' | 'pipeline' | 'walk';
   state: 'running' | 'queued' | 'waiting' | 'failed';
   name: string;
   words: string;
 }
 
 /**
- * What moves in a repo, for the open card: its Actions runs (queued, running, and the latest failed) and its
- * pipelines that are deploying, waiting on an approval or failed. Walks join it with their own ticket.
+ * What moves in a repo, for the open card: its Actions runs (queued, running, and the latest failed), its pipelines
+ * that are deploying, waiting on an approval or failed, and its walks not yet signed off (#49), when Wren watches it.
  */
-export function movingFor(feeds: OpsFeeds, repo: string): MovingLine[] {
+export function movingFor(feeds: OpsFeeds, repo: string, walks: WalkView[] = []): MovingLine[] {
   const github = feedFor(feeds.github, repo, { runs: [], passed: null });
   const aws = feedFor(feeds.aws, repo, NO_PIPELINES);
   const runs: MovingLine[] =
@@ -91,5 +92,13 @@ export function movingFor(feeds: OpsFeeds, repo: string): MovingLine[] {
       }
     }
   }
-  return [...runs, ...pipelines];
+  const walking: MovingLine[] = isWatched(feeds, repo)
+    ? walks
+        .filter((walk) => walk.stage !== 'signed-off')
+        .map((walk) => {
+          const { state, word, detail } = walkWords(walk);
+          return { kind: 'walk', state: state === 'waiting' ? 'waiting' : 'running', name: walkName(walk), words: detail ? `${word}, ${detail}` : word };
+        })
+    : [];
+  return [...runs, ...pipelines, ...walking];
 }

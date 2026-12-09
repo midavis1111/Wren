@@ -137,7 +137,7 @@ test('a scenario plays in every window at once: the same step on two Test pages,
   await edge.goto('/settings/test');
   // The scenarios come above the single events.
   const scenarios = desk.getByRole('group', { name: 'Ops scenarios' });
-  await expect(scenarios.getByRole('listitem')).toHaveCount(7);
+  await expect(scenarios.getByRole('listitem')).toHaveCount(8);
   await expect(edge.getByRole('status')).toHaveCount(0);
 
   await desk.getByRole('button', { name: 'Play Bad day' }).click();

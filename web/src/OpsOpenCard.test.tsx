@@ -420,7 +420,7 @@ test('E9: a tap on the pop-up outside its body and buttons does nothing', () => 
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-test('a pop-up’s answer that lands after a newer one replaced it leaves the newer one up', async () => {
+test('a newer Ask arriving while a pop-up’s answer is on its way doesn’t replace it; once that answer lands the pop-up goes, and the newer one waits on its stack', async () => {
   let land: (response: Response) => void = () => {};
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => (land = resolve))));
   const older = ask({ id: 'a-1' });
@@ -429,11 +429,74 @@ test('a pop-up’s answer that lands after a newer one replaced it leaves the ne
   fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
 
   stream(boardOf({ 'acme/widgets': [older, question({ id: 'q-2', openedAt: now.toISOString() })] }));
-  expect(within(popup()!).getByText('Your turn')).toBeTruthy();
+  expect(within(popup()!).getByText('Needs you')).toBeTruthy();
   await act(async () => land(new Response(null, { status: 204 })));
 
-  expect(popup()).not.toBeNull();
-  expect(within(popup()!).getByText('Your turn')).toBeTruthy();
+  expect(popup()).toBeNull();
+});
+
+test('a pop-up whose answer fails after a newer Ask arrived mid-send still shows Couldn’t reach Wren', async () => {
+  vi.useFakeTimers();
+  let fail: (error: Error) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
+  const older = ask({ id: 'a-1' });
+  const { stream } = draw(boardOf({ 'acme/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [older] }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+
+  stream(boardOf({ 'acme/widgets': [older, question({ id: 'q-2', openedAt: now.toISOString() })] }));
+  expect(within(popup()!).getByText('Needs you')).toBeTruthy();
+  await act(async () => {
+    fail(new TypeError('Failed to fetch'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(within(popup()!).getByText('Needs you')).toBeTruthy();
+  expect(within(popup()!).getByRole('alert').textContent).toBe('Couldn’t reach Wren. Try again.');
+});
+
+test('a tap on the pop-up’s body while its answer is on its way doesn’t open it, so a failure stays seen', async () => {
+  vi.useFakeTimers();
+  let fail: (error: Error) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
+  const { stream } = draw(boardOf({ 'acme/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => {
+    fail(new TypeError('Failed to fetch'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(within(popup()!).getByRole('alert').textContent).toBe('Couldn’t reach Wren. Try again.');
+  // Once the failure shows, a tap on the body is Mike choosing to open it.
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  expect(screen.queryByRole('dialog')).not.toBeNull();
+});
+
+test('a tap on a stack card while the pop-up’s answer is on its way doesn’t open it, so the pop-up and its failure stay', async () => {
+  vi.useFakeTimers();
+  let fail: (error: Error) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
+  const { stream } = draw(boardOf({ 'acme/widgets': [], 'acme/gadgets': [question({ id: 'q-9', sessionId: 's-9' })] }));
+  stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })], 'acme/gadgets': [question({ id: 'q-9', sessionId: 's-9' })] }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+
+  const column = screen.getByRole('region', { name: 'acme/gadgets' });
+  const tapStackCard = () => fireEvent.click(within(column).getByRole('article', { name: 'Your turn' }).querySelector('.ops-ask-question')!);
+  tapStackCard();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await act(async () => {
+    fail(new TypeError('Failed to fetch'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(within(popup()!).getByRole('alert').textContent).toBe('Couldn’t reach Wren. Try again.');
+  // Once the failure shows, the rest of the board isn't held up by it: a tap on a card opens that card.
+  tapStackCard();
+  expect(screen.queryByRole('dialog')).not.toBeNull();
 });
 
 test('an open card’s answer that lands after another card was opened leaves that card open', async () => {

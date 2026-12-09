@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 /*
- * The Edge board (#48): Design's "Ops · Edge, all states", boards 1, 2 and 7, played from test mode's scenarios on the
+ * The Edge board (#48, walks #49): Design's "Ops · Edge, all states", boards 1-3 and 7, played from test mode's scenarios on the
  * Edge's 2560×720 strip. Test mode swaps every window to simulated data, so these run in the shared-board project, one
  * at a time, and always leave test mode off.
  */
@@ -10,6 +10,11 @@ const SAME_ORIGIN = { 'Sec-Fetch-Site': 'same-origin' };
 const AMBER = 'rgb(245, 181, 68)';
 const GREEN = 'rgb(95, 203, 138)';
 const RED = 'rgb(255, 123, 107)';
+const BLUE = 'rgb(106, 165, 240)';
+
+async function fire(request: APIRequestContext, id: string) {
+  expect((await request.post('/api/test/events', { headers: SAME_ORIGIN, data: { id } })).status()).toBe(204);
+}
 
 async function play(request: APIRequestContext, scenario: string) {
   expect((await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } })).status()).toBe(200);
@@ -154,4 +159,56 @@ test('T3: "Quiet morning" matches board 1: nothing running, how many repos Wren 
   await expect(finished.first().locator('.edge-line-time')).toHaveText('34 min ago');
 
   expect(await sizeProblems(page)).toEqual([]);
+});
+
+test('T5: a walk shows each stage as one blue line under its repo, as on board 2; You decide is amber (#49)', async ({ page, request }) => {
+  expect((await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } })).status()).toBe(200);
+  await request.post('/api/test/reset', { headers: SAME_ORIGIN });
+  await edge(page);
+
+  const line = page.getByRole('list', { name: 'midavis1111/Wren runs and walks' }).locator('.edge-line[data-kind="walk"]');
+  const stages: [string, string, string | RegExp, string][] = [
+    ['walk-walking', 'Taking shots', '4 of 12 shots', BLUE],
+    ['walk-review', 'Design is reviewing', '9 of 12 pass', BLUE],
+    ['walk-decide', 'You decide', '', AMBER],
+    ['walk-fixing', 'Code is fixing 2', '', BLUE],
+    ['walk-signed-off', 'Signed off', /^\d+ sec ago$/, BLUE],
+  ];
+  for (const [id, word, time, color] of stages) {
+    await fire(request, id);
+    await expect(line.locator('.edge-line-word')).toHaveText(word);
+    await expect(line).toHaveCount(1);
+    await expect(line.locator('.edge-line-name')).toHaveText('Walk · Edge layout · R1');
+    await expect(line.locator('.edge-line-time')).toHaveText(time);
+    await expect(line.locator('.edge-line-word')).toHaveCSS('color', color);
+    await expect(line.locator('.edge-line-icon')).toHaveCSS('color', color);
+    // The blue edge at every stage, deciding included.
+    await expect(line).toHaveCSS('box-shadow', /rgb\(106, 165, 240\).* inset|inset.*rgb\(106, 165, 240\)/);
+    // A walk has no page of its own: never an Open, and no Action or Pipeline kind beside its name.
+    await expect(line.getByRole('link')).toHaveCount(0);
+    await expect(line.locator('.edge-line-kind')).toHaveCount(0);
+    expect((await line.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+    expect(await sizeProblems(page)).toEqual([]);
+  }
+});
+
+test('T6: a walk waiting on your decision sits under the stack, as on board 3, and the open card lists it as moving (#49)', async ({ page, request }) => {
+  // An Ask is held only while a page is watching, so the page opens first.
+  expect((await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } })).status()).toBe(200);
+  await edge(page);
+  await play(request, 'new-ask-while-two-wait');
+  for (const id of ['walk-walking', 'walk-review', 'walk-decide']) await fire(request, id);
+
+  const wren = page.getByRole('region', { name: 'midavis1111/Wren' });
+  const top = wren.locator('.ops-ask');
+  await expect(top).toHaveAttribute('aria-label', 'Your turn');
+  const line = wren.locator('.edge-line[data-kind="walk"]');
+  await expect(line.locator('.edge-line-word')).toHaveText('You decide');
+  await expect(line.locator('.edge-line-word')).toHaveCSS('color', AMBER);
+  expect((await line.boundingBox())!.y).toBeGreaterThan((await top.boundingBox())!.y);
+
+  await top.locator('.ops-ask-label').click();
+  const moving = page.getByRole('dialog').getByRole('complementary', { name: 'Also in this repo' }).locator('.ops-open-move[data-kind="walk"]');
+  await expect(moving).toHaveText('Walk · Edge layout · R1You decide');
+  await expect(moving).toHaveCSS('border-left-color', AMBER);
 });

@@ -511,6 +511,30 @@ public sealed class AskTests : IAsyncLifetime
         Assert.Equal("released", await stateOfAsync(late));
     }
 
+    /// <summary>
+    /// Wren stopping releases a held Ask at once: the held request ends within a couple of seconds with no decision,
+    /// rather than waiting out the host's shutdown timeout and being cut off.
+    /// </summary>
+    [Fact]
+    public async Task Wren_stopping_releases_a_held_ask_with_no_decision()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var held = postAskAsync(server, permission("s-1"));
+        await openAskAsync(stream, "s-1");
+
+        // Stopped here, so the test's own clean-up doesn't stop it twice.
+        _servers.Remove(server);
+        var clock = Stopwatch.StartNew();
+        var stopping = server.DisposeAsync();
+        var answer = await held.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Took {clock.Elapsed}.");
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+        Assert.Null(answer.Decision);
+        await stopping.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private async Task<RunningServer> startAsync(Action<WebApplicationBuilder>? configure = null)
     {
         var server = new RunningServer { Configure = configure };

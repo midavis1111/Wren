@@ -33,3 +33,20 @@ test('repos with a live session are active, ranked by need; the rest are quiet',
   ]);
   expect(plan.quiet).toEqual(['r/ended']);
 });
+
+test('a repo with only a walk on the board is neither active nor quiet: its walk line is its only sign (#49)', () => {
+  const board: Board = {
+    repos: [
+      {
+        repo: 'r/walk-only',
+        sessions: [],
+        asks: [],
+        walks: [{ issue: 49, phase: 'Edge layout', round: 1, stage: 'decide', counts: { pass: 0, fix: 0, fail: 0, decide: 1 }, decisions: [], shots: { done: 0, of: 0 }, at: '2026-12-08T20:00:00.000Z' }],
+      },
+    ],
+    failures: [],
+    source: { status: 'ok', since: null },
+  };
+
+  expect(planOps(board)).toEqual({ active: [], quiet: [] });
+});

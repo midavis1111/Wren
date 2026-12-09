@@ -79,6 +79,8 @@ export function planOps(board: Board): OpsPlan {
   const quiet: string[] = [];
 
   for (const row of board.repos) {
+    // A repo on the board for a walk alone (#49) has no session to show: its walk line, on the Edge, is its only sign.
+    if (row.sessions.length === 0) continue;
     const sessions = shownSessions(row, board.failures);
     const live = sessions.filter((item) => item.shown !== 'ended');
     if (live.length === 0) {

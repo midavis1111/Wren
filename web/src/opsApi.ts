@@ -26,6 +26,14 @@
  *                                            404: a path not in the list as it is now. 503: git couldn't answer.
  * A simulated session (test mode) gets the simulated diff.
  *
+ * Walks from Workbench (#49): each repo row on the board stream also carries `walks` (WalkView), the newest event per
+ * issue and phase, by issue then phase. A signed-off walk leaves the board 10 minutes after its `at`. Not for pages:
+ * Workbench posts to POST /api/ops/events, with no Origin and no Sec-Fetch-Site (ADR 0002), as the session hook does:
+ *   {source: 'workbench', kind: 'walk', repo: 'owner/name', issue: 49, phase: 'Edge layout' (or a number), round: 1,
+ *    stage: WalkStage, counts: {pass, fix, fail, decide}, decisions: string[], shots: {done, of}, at: ISO 8601}
+ * counts, decisions and shots may be left out (0s and none); anything else missing or off is 400 and marks the
+ * Sessions source broken. An event older than the walk's last (by `at`) is ignored: 204, and the board doesn't change.
+ *
  * Not for pages (ADR 0003): the session hook posts a PermissionRequest or a Stop to POST /api/ops/asks, with no Origin
  * and no Sec-Fetch-Site, and waits there. For a PermissionRequest Wren answers {decision: 'allow' | 'deny' | null};
  * for a Stop, {reply: string | null}: a question key's fixed sentence or Mike's reply. The hook turns that into Claude
@@ -208,4 +216,24 @@ export async function readDiffFile(sessionId: string, path: string): Promise<Dif
   } catch {
     return null;
   }
+}
+
+/** Where a walk stands: Workbench taking shots, Design reviewing, Mike deciding, Code fixing, or signed off. */
+export type WalkStage = 'walking' | 'review' | 'decide' | 'fixing' | 'signed-off';
+
+/** One walk from Workbench, under its repo on the board stream (#49). */
+export interface WalkView {
+  issue: number;
+  phase: string;
+  /** From 1. */
+  round: number;
+  stage: WalkStage;
+  /** How the round's shots stand after Design's review; all 0 until then. */
+  counts: { pass: number; fix: number; fail: number; decide: number };
+  /** What Mike is asked to decide; empty when nothing. */
+  decisions: string[];
+  /** How far the round's shots have got. */
+  shots: { done: number; of: number };
+  /** When Workbench sent it, ISO 8601. */
+  at: string;
 }

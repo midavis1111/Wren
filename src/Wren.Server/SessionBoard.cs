@@ -91,7 +91,8 @@ public sealed record BoardView(IReadOnlyList<RepoRow> Repos, IReadOnlyList<Failu
 /// <param name="Repo">The repo as owner/name.</param>
 /// <param name="Sessions">Its sessions.</param>
 /// <param name="Asks">Its open Asks, oldest first.</param>
-public sealed record RepoRow(string Repo, IReadOnlyList<SessionView> Sessions, IReadOnlyList<AskView> Asks);
+/// <param name="Walks">Its walks from Workbench (#49), by issue then phase.</param>
+public sealed record RepoRow(string Repo, IReadOnlyList<SessionView> Sessions, IReadOnlyList<AskView> Asks, IReadOnlyList<WalkView> Walks);
 
 /// <summary>One session on the board.</summary>
 /// <param name="Id">The hook payload's session id.</param>
@@ -208,6 +209,13 @@ public sealed partial class SessionBoard
 
     // Each session's latest wrap_up ask this turn, by session id.
     private readonly Dictionary<string, string> _wrapUpAsks = new(StringComparer.Ordinal);
+
+    // Each walk from Workbench (#49), by repo (any case), issue and phase: the newest event for it.
+    private readonly Dictionary<(string Repo, int Issue, string Phase), (string Repo, WalkView Walk)> _walks = new(WalkKeys.Instance);
+
+    // Signed-off walks that have left the board: their at, so a late older event for one is still ignored. Saved with the
+    // board and kept for WalkEvents.SignedOffMemory, so neither a restart nor the passing hours bring a finished walk back.
+    private readonly Dictionary<(string Repo, int Issue, string Phase), DateTimeOffset> _signedOff = new(WalkKeys.Instance);
     private DateTimeOffset? _brokenSince;
     private DateTimeOffset? _degradedSince;
 
@@ -222,12 +230,20 @@ public sealed partial class SessionBoard
         if (report.Status == LivenessStatus.Unreadable)
             _degradedSince = now;
 
-        foreach (var saved in store.Load())
+        var board = store.Load();
+        foreach (var saved in board.Sessions)
         {
             if (expired(saved.Session, now) || processGone(saved.Session, report))
                 continue;
             restore(saved);
         }
+        foreach (var saved in board.Walks.Where(saved => !WalkEvents.Gone(saved.Walk, now) && !WalkEvents.Stale(saved.Walk.At, now)))
+            _walks[keyOf(saved.Repo, saved.Walk)] = (saved.Repo, saved.Walk);
+        foreach (var saved in (board.SignedOff ?? []).Where(saved => now - saved.At < WalkEvents.SignedOffMemory))
+            _signedOff[(saved.Repo, saved.Issue, saved.Phase)] = saved.At;
+        // A walk whose sign-off ran out while Wren was off leaves the board, but is remembered as the sweep would have.
+        foreach (var saved in board.Walks.Where(saved => WalkEvents.Gone(saved.Walk, now) && now - saved.Walk.At < WalkEvents.SignedOffMemory))
+            _signedOff[keyOf(saved.Repo, saved.Walk)] = saved.Walk.At;
     }
 
     private SessionBoard(TimeProvider clock) => _clock = clock;
@@ -238,7 +254,7 @@ public sealed partial class SessionBoard
     /// </summary>
     public static SessionBoard InMemory(TimeProvider clock) => new(clock);
 
-    /// <summary>Empties the board: every session, every pop-up, and a broken or degraded source.</summary>
+    /// <summary>Empties the board: every session, walk and pop-up, and a broken or degraded source.</summary>
     public void Clear()
     {
         lock (_lock)
@@ -252,6 +268,8 @@ public sealed partial class SessionBoard
             _repoOf.Clear();
             _folderOf.Clear();
             _failures.Clear();
+            _walks.Clear();
+            _signedOff.Clear();
             _brokenSince = null;
             _degradedSince = null;
             changedBoard(save: true);
@@ -288,6 +306,42 @@ public sealed partial class SessionBoard
             var (changed, save) = apply(sessionEvent, at);
             if (changed)
                 changedBoard(save);
+        }
+    }
+
+    /// <summary>
+    /// Applies a walk event from Workbench (#49): it replaces the walk's last event for the same repo, issue and phase
+    /// only when its <c>at</c> is newer, so an older event that arrives late is ignored and the line never goes back. A
+    /// signed-off walk whose 10 minutes are already up leaves the board, and an event <see cref="WalkEvents.StaleAfter"/>
+    /// old is ignored. Like any event Wren understands, it ends a broken source.
+    /// </summary>
+    public void ApplyWalk(WalkEvent walkEvent)
+    {
+        lock (_lock)
+        {
+            var wasBroken = _brokenSince is not null;
+            _brokenSince = null;
+            var now = _clock.GetUtcNow();
+            var key = keyOf(walkEvent.Repo, walkEvent.Walk);
+            var walked = false;
+            var remembered = false;
+            var newest = _walks.TryGetValue(key, out var known) ? known.Walk.At : _signedOff.TryGetValue(key, out var left) ? left : (DateTimeOffset?)null;
+            if (!WalkEvents.Stale(walkEvent.Walk.At, now) && (newest is null || walkEvent.Walk.At > newest))
+            {
+                if (WalkEvents.Gone(walkEvent.Walk, now))
+                {
+                    walked = _walks.Remove(key);
+                    _signedOff[key] = walkEvent.Walk.At;
+                    remembered = true;
+                }
+                else
+                {
+                    _walks[key] = (walkEvent.Repo, walkEvent.Walk);
+                    walked = true;
+                }
+            }
+            if (walked || remembered || wasBroken)
+                changedBoard(save: walked || remembered);
         }
     }
 
@@ -464,8 +518,21 @@ public sealed partial class SessionBoard
             foreach (var id in _closedAsks.Where(closed => now - closed.Value.ClosedAt >= ClosedAskMemory).Select(closed => closed.Key).ToList())
                 _closedAsks.Remove(id);
 
-            if (changed || dropped.Count > 0)
-                changedBoard(save: dropped.Count > 0);
+            // A signed-off walk leaves 10 minutes after its at, remembered; one that never signs off, a day after.
+            var leaving = _walks.Where(entry => WalkEvents.Gone(entry.Value.Walk, now) || WalkEvents.Stale(entry.Value.Walk.At, now)).Select(entry => entry.Key).ToList();
+            foreach (var key in leaving)
+            {
+                if (WalkEvents.Gone(_walks[key].Walk, now))
+                    _signedOff[key] = _walks[key].Walk.At;
+                _walks.Remove(key);
+            }
+            var forgotten = _signedOff.Where(entry => now - entry.Value >= WalkEvents.SignedOffMemory).Select(entry => entry.Key).ToList();
+            foreach (var key in forgotten)
+                _signedOff.Remove(key);
+
+            var save = dropped.Count > 0 || leaving.Count > 0 || forgotten.Count > 0;
+            if (changed || save)
+                changedBoard(save);
         }
     }
 
@@ -818,10 +885,17 @@ public sealed partial class SessionBoard
         return trimmed.Length <= TextLimit ? trimmed : string.Concat(trimmed.AsSpan(0, TextLimit), "…");
     }
 
+    private static (string Repo, int Issue, string Phase) keyOf(string repo, WalkView walk) => (repo, walk.Issue, walk.Phase);
+
     private void changedBoard(bool save)
     {
         if (save)
-            _store?.Save(_sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session, _folderOf.GetValueOrDefault(session.Id))).ToList());
+        {
+            _store?.Save(new SavedBoard(
+                _sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session, _folderOf.GetValueOrDefault(session.Id))).ToList(),
+                _walks.Values.Select(entry => new SavedWalk(entry.Repo, entry.Walk)).ToList(),
+                _signedOff.Select(entry => new SavedSignOff(entry.Key.Repo, entry.Key.Issue, entry.Key.Phase, entry.Value)).ToList()));
+        }
         var board = view();
         foreach (var subscriber in _subscribers)
             subscriber.Writer.TryWrite(board);
@@ -829,18 +903,26 @@ public sealed partial class SessionBoard
 
     private BoardView view()
     {
-        var repos = _sessions.Values
-            .GroupBy(session => _repoOf[session.Id], StringComparer.OrdinalIgnoreCase)
-            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
-            .Select(group => new RepoRow(
-                group.Key,
-                group.OrderBy(session => session.Id, StringComparer.Ordinal).ToList(),
+        // A repo has a row when it has a session or a walk; its name as its first session, else its first walk, gave it.
+        var names = _sessions.Values.Select(session => _repoOf[session.Id])
+            .Concat(_walks.Values.Select(entry => entry.Repo))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var repos = names
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .Select(name => new RepoRow(
+                name,
+                _sessions.Values.Where(session => same(_repoOf[session.Id], name)).OrderBy(session => session.Id, StringComparer.Ordinal).ToList(),
                 _openAsks.Values.Select(held => (held.View, held.Repo))
                     .Concat(_timedOutQuestions.Values)
-                    .Where(ask => string.Equals(ask.Repo, group.Key, StringComparison.OrdinalIgnoreCase))
+                    .Where(ask => same(ask.Repo, name))
                     .Select(ask => ask.View)
                     .OrderBy(ask => ask.OpenedAt)
                     .ThenBy(ask => ask.Id, StringComparer.Ordinal)
+                    .ToList(),
+                _walks.Values.Where(entry => same(entry.Repo, name))
+                    .Select(entry => entry.Walk)
+                    .OrderBy(walk => walk.Issue)
+                    .ThenBy(walk => walk.Phase, StringComparer.Ordinal)
                     .ToList()))
             .ToList();
         var failures = _failures.Values.OrderBy(failure => failure.At).ToList();
@@ -848,6 +930,21 @@ public sealed partial class SessionBoard
             : _degradedSince is { } degraded ? new SourceView(SourceStatus.Degraded, degraded)
             : new SourceView(SourceStatus.Ok, null);
         return new BoardView(repos, failures, source);
+    }
+
+    // GitHub names are not case sensitive.
+    private static bool same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    // A walk's key: its repo in any case, its issue, and its phase exactly.
+    private sealed class WalkKeys : IEqualityComparer<(string Repo, int Issue, string Phase)>
+    {
+        public static readonly WalkKeys Instance = new();
+
+        public bool Equals((string Repo, int Issue, string Phase) x, (string Repo, int Issue, string Phase) y) =>
+            same(x.Repo, y.Repo) && x.Issue == y.Issue && string.Equals(x.Phase, y.Phase, StringComparison.Ordinal);
+
+        public int GetHashCode((string Repo, int Issue, string Phase) key) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(key.Repo), key.Issue, StringComparer.Ordinal.GetHashCode(key.Phase));
     }
 
     // An open Ask and the hook waiting on it. The answer completes once, when the Ask closes, under the lock: its

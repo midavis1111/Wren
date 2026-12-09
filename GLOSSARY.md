@@ -79,11 +79,17 @@ is moving in its repo.
 _Avoid_: Detail view, modal
 
 **Run line**:
-One Actions run, pipeline run or (later) walk on the Edge, at the bottom of its repo's column: what it is, its state
-word and how long. Failed, waiting on an approval, running (slow first), queued, then passed or deployed in the last
-10 minutes. Watch-only: a failed or waiting line opens the run's own page, and nothing on the Edge approves or writes.
+One Actions run, pipeline run or walk on the Edge, at the bottom of its repo's column: what it is, its state
+word and how long. Failed, waiting on an approval or a decision, running (slow first), queued, then passed, deployed or
+signed off in the last 10 minutes. Watch-only: a failed or waiting line opens the run's own page, and nothing on the Edge approves or writes.
 A run is slow at twice its usual time or more, its usual time read from at least 3 passing runs.
 _Avoid_: Row, status, job
+
+**Walk**:
+Design checking a phase of an issue from screenshots, round by round, as Workbench reports it: taking shots, Design
+reviewing, Mike deciding, Code fixing, then signed off. One blue run line per repo, issue and phase, newest report
+winning; amber while Mike decides, and gone 10 minutes after sign-off. Only for a repo Wren watches.
+_Avoid_: Review, QA pass
 
 **Doing now**:
 What a Working session's own thread is doing at this moment, from the hook's PreToolUse: "Running dotnet test",

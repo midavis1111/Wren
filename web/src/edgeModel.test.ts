@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { COLUMN_GAP, MORE_WIDTH, type ActionsRun, type FinishedRun, type OpsFeeds, type PipelineRun } from './opsModel';
 import { EDGE_MIN, breakPoints, columnNames, doingWords, edgeColumns, lastFinished, planEdge, runLines, slowRun, watchedCount } from './edgeModel';
+import type { WalkView } from './opsApi';
 import type { Board, SessionView } from './sessionBoard';
 
 const now = new Date('2026-12-08T20:00:00.000Z');
@@ -280,5 +281,64 @@ describe('lastFinished names each repo (item 10)', () => {
       ['ci.yml', 'site'],
       ['site-deploy-production', 'inventory'],
     ]);
+  });
+});
+
+describe('walk lines (#49)', () => {
+  const walk = (overrides: Partial<WalkView> = {}): WalkView => ({
+    issue: 49,
+    phase: 'Edge layout',
+    round: 1,
+    stage: 'walking',
+    counts: { pass: 0, fix: 0, fail: 0, decide: 0 },
+    decisions: [],
+    shots: { done: 4, of: 12 },
+    at: ago(30),
+    ...overrides,
+  });
+  const lineOf = (given: WalkView, feeds = feedsOf({ 'o/r': {} })) => runLines('o/r', feeds, now, [given]);
+
+  test('each stage in words: "Walk · <phase> · R<round>", then where it stands', () => {
+    const counts = { pass: 9, fix: 2, fail: 1, decide: 1 };
+    const shown = (['walking', 'review', 'decide', 'fixing', 'signed-off'] as const).map((stage) => {
+      const [line] = lineOf(walk({ stage, round: 2, counts, shots: { done: stage === 'walking' ? 4 : 13, of: 13 } }));
+      return [line.kind, line.name, line.state, line.word, line.time];
+    });
+    expect(shown).toEqual([
+      ['walk', 'Walk · Edge layout · R2', 'running', 'Taking shots', '4 of 13 shots'],
+      ['walk', 'Walk · Edge layout · R2', 'running', 'Design is reviewing', '9 of 13 pass'],
+      ['walk', 'Walk · Edge layout · R2', 'waiting', 'You decide', ''],
+      ['walk', 'Walk · Edge layout · R2', 'running', 'Code is fixing 3', ''],
+      ['walk', 'Walk · Edge layout · R2', 'passed', 'Signed off', '30 sec ago'],
+    ]);
+  });
+
+  test('a review before the shot count is known counts what Design has seen', () => {
+    expect(lineOf(walk({ stage: 'review', counts: { pass: 5, fix: 1, fail: 0, decide: 0 }, shots: { done: 0, of: 0 } }))[0].time).toBe('5 of 6 pass');
+  });
+
+  test('a signed-off walk shows at 9 min 59 sec and is gone at 10 min', () => {
+    expect(lineOf(walk({ stage: 'signed-off', at: ago(599) }))).toHaveLength(1);
+    expect(lineOf(walk({ stage: 'signed-off', at: ago(600) }))).toEqual([]);
+  });
+
+  test('a walk for a repo that isn’t watched doesn’t show, nor get a column', () => {
+    const feeds = feedsOf({ 'o/watched': {} });
+    expect(runLines('o/other', feeds, now, [walk()])).toEqual([]);
+    const board: Board = { repos: [{ repo: 'o/other', sessions: [], asks: [], walks: [walk()] }], failures: [], source: { status: 'ok', since: null } };
+    expect(edgeColumns(board, feeds, now)).toEqual([]);
+  });
+
+  test('a watched repo with only a walk gets a column, its walk among its runs in line order', () => {
+    const feeds = feedsOf({ 'o/r': { runs: [run({ status: 'failed', ranSeconds: 240 }), run({ workflow: 'ci.yml' })] } });
+    const board: Board = {
+      repos: [{ repo: 'O/R', sessions: [], asks: [], walks: [walk({ stage: 'decide' }), walk({ phase: 'Walk line', stage: 'walking' })] }],
+      failures: [],
+      source: { status: 'ok', since: null },
+    };
+
+    const [column] = edgeColumns(board, feeds, now);
+
+    expect(column.lines.map((line) => `${line.kind}:${line.word}`)).toEqual(['action:Failed', 'walk:You decide', 'action:Running', 'walk:Taking shots']);
   });
 });
