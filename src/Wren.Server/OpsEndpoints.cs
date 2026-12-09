@@ -41,6 +41,13 @@ public static class OpsEndpoints
     /// <summary>Where a page reads one changed file's lines, naming it from the list (<c>?session=&amp;path=</c>).</summary>
     public const string DiffFilePath = "/api/ops/diff/file";
 
+    /// <summary>
+    /// Where a session's last hook events are read, newest first (<c>?session=</c>), to explain a card that shouldn't be
+    /// there (#51). For debugging: no page reads it; fetch it from the console of one of Wren's own pages. A data API under
+    /// the same-origin guard.
+    /// </summary>
+    public const string RecentPath = "/api/ops/recent";
+
     /// <summary>Maps the Ops API.</summary>
     public static void MapOps(this IEndpointRouteBuilder app)
     {
@@ -51,6 +58,16 @@ public static class OpsEndpoints
         app.MapPost(DismissPath, dismissAsync);
         app.MapGet(DiffPath, diffAsync);
         app.MapGet(DiffFilePath, diffFileAsync);
+        app.MapGet(RecentPath, recentEvents);
+    }
+
+    // A session's recent events, from the real board, else test mode's; 404 for a session neither has heard from.
+    private static IResult recentEvents(string? session, HttpContext context, TestMode mode)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (string.IsNullOrEmpty(session))
+            return Results.NotFound();
+        return (mode.BoardFor(false).RecentEvents(session) ?? mode.SimulatedBoard.RecentEvents(session)) is { } events ? Results.Ok(events) : Results.NotFound();
     }
 
     // A session's diff, read in the folder its own hook events report from: the page names the session, never a folder.

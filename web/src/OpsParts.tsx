@@ -86,7 +86,13 @@ export function SessionRow({ item, now, children }: { item: ShownSession; now: D
   const detail = sessionDetail(item, now);
 
   return (
-    <li id={sessionAnchor(session.id)} className="ops-session" data-state={shown} data-last-known={session.lastKnown || undefined} tabIndex={-1}>
+    <li
+      id={sessionAnchor(session.id)}
+      className={session.parent ? 'ops-session ops-session-nested' : 'ops-session'}
+      data-state={shown}
+      data-last-known={session.lastKnown || undefined}
+      tabIndex={-1}
+    >
       <div className="ops-session-line">
         <StateBadge shown={shown} />
         <div className="ops-session-text">
@@ -96,6 +102,7 @@ export function SessionRow({ item, now, children }: { item: ShownSession; now: D
           <span className="ops-session-detail" title={detail}>
             {detail}
           </span>
+          {session.parent && <span className="ops-session-from">from {session.parent.title ?? 'another session'}</span>}
         </div>
         <div className="ops-session-meta">
           <Age since={shownSince(item)} now={now} />

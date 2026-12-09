@@ -10,6 +10,7 @@ import {
   feedFor,
   feedsFrom,
   hasNoPipelines,
+  nestedOrder,
   planOps,
   repoHref,
   type OpsFeeds,
@@ -305,7 +306,7 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
             <SessionsFreshness source={board.source} lostSince={lostSince} />
           </SectionHead>
           <ul className="ops-sessions">
-            {activity.sessions.map((item) => (
+            {nestedOrder(activity.sessions).map((item) => (
               <SessionRow key={item.session.id} item={item} now={now}>
                 <RequestBlock item={item} />
               </SessionRow>

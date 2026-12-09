@@ -30,6 +30,8 @@ public static class WrenApp
             builder.Services.TryAddSingleton<ISessionLiveness, ClaudeSessionFiles>();
         else
             builder.Services.TryAddSingleton<ISessionLiveness, NoLivenessCheck>();
+        // Nested sessions' parents (#51), from the desktop app's records: read only for sessions the process check found.
+        builder.Services.TryAddSingleton<ISessionParents, ClaudeAppSessions>();
         builder.Services.AddSingleton<BoardStore>();
         builder.Services.AddSingleton<SessionBoard>();
         builder.Services.AddHostedService<OpsSweeper>();

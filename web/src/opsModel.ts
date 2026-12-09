@@ -68,6 +68,36 @@ export function shownSessions(row: RepoRow, failures: FailureView[]): ShownSessi
     .sort((a, b) => RANK[a.shown] - RANK[b.shown]);
 }
 
+/**
+ * A repo column's order with nested sessions under their parents: a child right after its parent's card, or after that
+ * parent's last child already placed; a grandchild after its own parent. A child whose parent isn't in the list keeps
+ * its own place. Otherwise the order given holds.
+ */
+export function nestedOrder(items: ShownSession[]): ShownSession[] {
+  const ids = new Set(items.map((item) => item.session.id));
+  const parentOf = (item: ShownSession) => {
+    const id = item.session.parent?.id;
+    return id && id !== item.session.id && ids.has(id) ? id : null;
+  };
+  const children = new Map<string, ShownSession[]>();
+  for (const item of items) {
+    const parent = parentOf(item);
+    if (parent) children.set(parent, [...(children.get(parent) ?? []), item]);
+  }
+  const placed: ShownSession[] = [];
+  const seen = new Set<string>();
+  const place = (item: ShownSession) => {
+    if (seen.has(item.session.id)) return;
+    seen.add(item.session.id);
+    placed.push(item);
+    for (const child of children.get(item.session.id) ?? []) place(child);
+  };
+  for (const item of items) if (!parentOf(item)) place(item);
+  // Sessions that name each other as parents: left where they were rather than dropped.
+  for (const item of items) place(item);
+  return placed;
+}
+
 /** When a session entered what it shows: the failure's time for Turn failed. */
 export function shownSince(item: ShownSession): string {
   return item.failure?.at ?? item.session.stateSince;

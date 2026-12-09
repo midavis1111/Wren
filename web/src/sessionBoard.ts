@@ -52,6 +52,16 @@ export interface SessionView {
   doing?: SessionDoing | null;
   /** The hook has sent a PreToolUse for it, so a null `doing` means it is between tools. */
   doingKnown?: boolean;
+  /** The session that started it (a coordinator, a review or side session); null when none did. The server always sends it. */
+  parent?: SessionParent | null;
+}
+
+/** A nested session's parent, from the desktop app's records. */
+export interface SessionParent {
+  /** The parent's session id, to find its card; null when it can't be worked out. */
+  id: string | null;
+  /** The parent's title in the desktop app; null when its record has none. */
+  title: string | null;
 }
 
 export interface SessionDoing {

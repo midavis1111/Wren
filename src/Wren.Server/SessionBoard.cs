@@ -63,6 +63,7 @@ public enum SourceStatus
 /// <param name="AgentId">Set when the hook fired inside a subagent.</param>
 /// <param name="Cwd">The hook payload's <c>cwd</c>: the folder the session works in.</param>
 /// <param name="StopHookActive">Stop's <c>stop_hook_active</c>: true when Claude is carrying on after a Stop hook blocked.</param>
+/// <param name="AgentType">The subagent's kind, such as Explore, when the hook fired inside one.</param>
 public sealed record SessionEvent(
     string? SessionId,
     string? HookEventName,
@@ -79,7 +80,8 @@ public sealed record SessionEvent(
     string? Message = null,
     string? AgentId = null,
     string? Cwd = null,
-    bool? StopHookActive = null);
+    bool? StopHookActive = null,
+    string? AgentType = null);
 
 /// <summary>The whole board as a page gets it.</summary>
 /// <param name="Repos">One row per repo, sorted by repo name.</param>
@@ -109,6 +111,7 @@ public sealed record RepoRow(string Repo, IReadOnlyList<SessionView> Sessions, I
 /// <param name="Subagents">How many subagents it has running.</param>
 /// <param name="Doing">The tool its own thread is running now, from PreToolUse; null between tools.</param>
 /// <param name="DoingKnown">It has sent a PreToolUse, so a null <paramref name="Doing"/> means it is between tools.</param>
+/// <param name="Parent">The session that started it (#51): a coordinator, a review or a side session; null when none did.</param>
 public sealed record SessionView(
     string Id,
     string Branch,
@@ -123,7 +126,20 @@ public sealed record SessionView(
     IReadOnlyList<TaskStep>? Tasks,
     int Subagents,
     SessionDoing? Doing = null,
-    bool DoingKnown = false);
+    bool DoingKnown = false,
+    SessionParent? Parent = null);
+
+/// <summary>
+/// One hook event a session sent, as its recent events keep it (#51), so a card that shouldn't be there can be explained.
+/// Never the prompt, the tool's input or anything else Mike or Claude wrote.
+/// </summary>
+/// <param name="Event">The hook event's name.</param>
+/// <param name="At">When Wren got it, by the server's clock.</param>
+/// <param name="Source">SessionStart's source.</param>
+/// <param name="AgentId">The subagent it fired inside, if any.</param>
+/// <param name="AgentType">That subagent's kind.</param>
+/// <param name="Tool">The tool it was about, if any.</param>
+public sealed record RecentEvent(string Event, DateTimeOffset At, string? Source, string? AgentId, string? AgentType, string? Tool);
 
 /// <summary>The tool a session is running now, for the Edge's "Running dotnet test".</summary>
 /// <param name="Tool">The tool: Bash, Edit, Read.</param>
@@ -166,6 +182,19 @@ public sealed partial class SessionBoard
     /// <summary>A session at Your turn with no event for this long drops off silently.</summary>
     public static readonly TimeSpan YourTurnLimit = TimeSpan.FromHours(2);
 
+    /// <summary>
+    /// A Working session whose session file has said idle this long, and whose card has been Working this long, is not
+    /// running a turn (#51): it becomes Your turn, or leaves the board if it never had a prompt.
+    /// </summary>
+    public static readonly TimeSpan IdleGrace = TimeSpan.FromSeconds(60);
+
+    /// <summary>How many of a session's hook events its recent events keep, newest first.</summary>
+    public const int RecentEventsLimit = 20;
+
+    // A session's recent events outlast its card this long after its newest one, so a stray card that left can still be
+    // explained.
+    private static readonly TimeSpan RecentEventsMemory = TimeSpan.FromMinutes(30);
+
     /// <summary>An ended session stays this long, then drops off.</summary>
     public static readonly TimeSpan EndedLimit = TimeSpan.FromMinutes(30);
 
@@ -193,6 +222,7 @@ public sealed partial class SessionBoard
 
     private readonly TimeProvider _clock;
     private readonly BoardStore? _store;
+    private readonly ISessionParents? _parents;
     private readonly Lock _lock = new();
     private readonly Dictionary<string, SessionView> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _repoOf = new(StringComparer.Ordinal);
@@ -229,14 +259,21 @@ public sealed partial class SessionBoard
     // Signed-off walks that have left the board: their at, so a late older event for one is still ignored. Saved with the
     // board and kept for WalkEvents.SignedOffMemory, so neither a restart nor the passing hours bring a finished walk back.
     private readonly Dictionary<(string Repo, int Issue, string Phase), DateTimeOffset> _signedOff = new(WalkKeys.Instance);
+
+    // Each session's parent (#51), looked up once: null for one with none. In memory only, and never saved.
+    private readonly Dictionary<string, SessionParent?> _parentOf = new(StringComparer.Ordinal);
+
+    // Each session's last hook events, newest first (#51). In memory only, and never saved.
+    private readonly Dictionary<string, List<RecentEvent>> _recent = new(StringComparer.Ordinal);
     private DateTimeOffset? _brokenSince;
     private DateTimeOffset? _degradedSince;
 
     /// <summary>Loads the saved board, leaving off sessions already past their limit or whose process is gone.</summary>
-    public SessionBoard(TimeProvider clock, ISessionLiveness liveness, BoardStore store)
+    public SessionBoard(TimeProvider clock, ISessionLiveness liveness, BoardStore store, ISessionParents parents)
     {
         _clock = clock;
         _store = store;
+        _parents = parents;
 
         var now = clock.GetUtcNow();
         var report = liveness.Check();
@@ -265,7 +302,7 @@ public sealed partial class SessionBoard
 
     /// <summary>
     /// A board that is never saved and loads nothing: test mode's simulated board. Nothing sweeps it, so its sessions
-    /// stay until they are cleared.
+    /// stay until they are cleared. It looks up no parents.
     /// </summary>
     public static SessionBoard InMemory(TimeProvider clock) => new(clock);
 
@@ -282,6 +319,8 @@ public sealed partial class SessionBoard
             _quiet.Clear();
             _quietAgents.Clear();
             _startedOnly.Clear();
+            _parentOf.Clear();
+            _recent.Clear();
             _sessions.Clear();
             _repoOf.Clear();
             _folderOf.Clear();
@@ -516,10 +555,22 @@ public sealed partial class SessionBoard
 
     /// <summary>
     /// Drops sessions past their time limit, and live ones whose process is gone. When the process check can't
-    /// read its files, sessions age out by time only and the source shows degraded.
+    /// read its files, sessions age out by time only and the source shows degraded. A Working session whose file has
+    /// said idle for <see cref="IdleGrace"/> becomes Your turn, and each new session's parent is looked up (#51).
     /// </summary>
     public void Sweep(LivenessReport report)
     {
+        // The parent lookup reads the desktop app's files, so it runs outside the lock, once per session.
+        List<(string Id, string Host)> lookups;
+        lock (_lock)
+        {
+            lookups = _parents is null ? [] : _sessions.Keys
+                .Where(id => !_parentOf.ContainsKey(id) && report.Sessions.TryGetValue(id, out var live) && live.HostSessionId is not null)
+                .Select(id => (id, report.Sessions[id].HostSessionId!))
+                .ToList();
+        }
+        var found = lookups.Select(lookup => (lookup.Id, Parent: parentOf(lookup.Host, report))).ToList();
+
         lock (_lock)
         {
             var now = _clock.GetUtcNow();
@@ -533,18 +584,26 @@ public sealed partial class SessionBoard
 
             var dropped = _sessions.Values.Where(session => expired(session, now) || processGone(session, report)).Select(session => session.Id).ToList();
             foreach (var id in dropped)
+                changed |= forget(id);
+
+            // A card events put at Working while its session sits idle (#51): Your turn, keeping what it showed, or off the
+            // board when it never had a turn at all. Something waiting on Mike is never touched.
+            var idle = _sessions.Values.Where(session => idleFor(session, report, now)).ToList();
+            foreach (var session in idle)
             {
-                _sessions.Remove(id);
-                _repoOf.Remove(id);
-                _folderOf.Remove(id);
-                _failures.Remove(id);
-                _wrapUpAsks.Remove(id);
-                _quiet.Remove(id);
-                _quietAgents.RemoveWhere(agent => agent.Session == id);
-                _startedOnly.Remove(id);
-                changed |= releaseAsks(id, _ => true);
-                changed |= forgetTimedOut(id);
+                if (session.LastPrompt is null && session.LastMessage is null)
+                    forget(session.Id);
+                else
+                    _sessions[session.Id] = session with { State = SessionState.YourTurn, StateSince = now, Request = null, Doing = null };
             }
+
+            foreach (var (id, parent) in found.Where(lookup => _sessions.ContainsKey(lookup.Id) && !_parentOf.ContainsKey(lookup.Id)))
+            {
+                _parentOf[id] = parent;
+                changed |= parent is not null;
+            }
+            foreach (var id in _recent.Where(entry => !_sessions.ContainsKey(entry.Key) && now - entry.Value[0].At >= RecentEventsMemory).Select(entry => entry.Key).ToList())
+                _recent.Remove(id);
 
             foreach (var held in _openAsks.Values.Where(held => now - held.View.OpenedAt >= LimitOf(held.View.Kind)).ToList())
             {
@@ -567,7 +626,7 @@ public sealed partial class SessionBoard
             foreach (var key in forgotten)
                 _signedOff.Remove(key);
 
-            var save = dropped.Count > 0 || leaving.Count > 0 || forgotten.Count > 0;
+            var save = dropped.Count > 0 || idle.Count > 0 || leaving.Count > 0 || forgotten.Count > 0;
             if (changed || save)
                 changedBoard(save);
         }
@@ -581,6 +640,16 @@ public sealed partial class SessionBoard
     {
         lock (_lock)
             return _sessions.ContainsKey(sessionId) ? (true, _folderOf.GetValueOrDefault(sessionId)) : (false, null);
+    }
+
+    /// <summary>
+    /// A session's last hook events, newest first, at most <see cref="RecentEventsLimit"/> (#51); null when Wren has had
+    /// none from it, or has forgotten them.
+    /// </summary>
+    public IReadOnlyList<RecentEvent>? RecentEvents(string sessionId)
+    {
+        lock (_lock)
+            return _recent.TryGetValue(sessionId, out var ring) ? ring.ToList() : null;
     }
 
     /// <summary>The whole board as a page would get it now: the GitHub reader asks which branches have sessions.</summary>
@@ -627,6 +696,8 @@ public sealed partial class SessionBoard
         var id = sessionEvent.SessionId!;
         var changed = _brokenSince is not null;
         _brokenSince = null;
+        // Every event is kept, whether it touches the board or not: a stray card is explained by its neighbors too.
+        remember(sessionEvent, now);
 
         // A card's headline is what Mike typed, not the system reminders the desktop app put in front of it.
         if (sessionEvent.HookEventName == "UserPromptSubmit")
@@ -640,6 +711,7 @@ public sealed partial class SessionBoard
             _sessions.Remove(id);
             _repoOf.Remove(id);
             _folderOf.Remove(id);
+            _parentOf.Remove(id);
             return (true, true);
         }
 
@@ -672,6 +744,49 @@ public sealed partial class SessionBoard
         // What a known session is doing now isn't restored after a restart, so a PreToolUse needn't rewrite the saved board.
         return (changed, next is not null && !(sessionEvent.HookEventName == "PreToolUse" && known is not null));
     }
+
+    // Keeps one event in its session's recent events, newest first: its name, time and kind, never what it carried.
+    private void remember(SessionEvent sessionEvent, DateTimeOffset at)
+    {
+        var id = sessionEvent.SessionId!;
+        if (!_recent.TryGetValue(id, out var ring))
+            _recent[id] = ring = [];
+        ring.Insert(0, new RecentEvent(clip(sessionEvent.HookEventName)!, at, clip(sessionEvent.Source), clip(sessionEvent.AgentId), clip(sessionEvent.AgentType), clip(sessionEvent.ToolName)));
+        if (ring.Count > RecentEventsLimit)
+            ring.RemoveRange(RecentEventsLimit, ring.Count - RecentEventsLimit);
+    }
+
+    // Takes a session off the board, with everything kept for it but its recent events, which outlast it a while. Answers
+    // whether an Ask's card went with it.
+    private bool forget(string id)
+    {
+        _sessions.Remove(id);
+        _repoOf.Remove(id);
+        _folderOf.Remove(id);
+        _failures.Remove(id);
+        _wrapUpAsks.Remove(id);
+        _quiet.Remove(id);
+        _quietAgents.RemoveWhere(agent => agent.Session == id);
+        _startedOnly.Remove(id);
+        _parentOf.Remove(id);
+        return releaseAsks(id, _ => true) | forgetTimedOut(id);
+    }
+
+    // Whether a Working card's session has sat idle past the grace, by its file, with nothing of it open for Mike. The card
+    // must have been Working that long too, so a prompt that lands before the desktop app says busy isn't undone.
+    private bool idleFor(SessionView session, LivenessReport report, DateTimeOffset now) =>
+        report.Status == LivenessStatus.Checked
+        && session.State == SessionState.Working
+        && now - session.StateSince >= IdleGrace
+        && report.Sessions.TryGetValue(session.Id, out var live)
+        && live is { Status: IdleStatus.Idle, StatusSince: { } since }
+        && now - since >= IdleGrace
+        && !_openAsks.Values.Any(held => held.View.SessionId == session.Id);
+
+    // A session's parent from its desktop app record. Its hook session id is the live one whose file names the parent's
+    // local_ id, else the one the parent's record keeps.
+    private SessionParent? parentOf(string hostSessionId, LivenessReport report) =>
+        _parents?.ParentOf(hostSessionId) is { } parent ? new SessionParent(report.ByHost(parent.HostSessionId)?.SessionId ?? parent.CliSessionId, parent.Title) : null;
 
     // Whether an event is part of a quiet turn (#50), and so leaves the board alone. A prompt opening one (TurnPrompts.IsQuiet)
     // starts it, for a session the board doesn't know too, so a scheduled run stays off. Its own thread's tools, task list
@@ -1021,7 +1136,10 @@ public sealed partial class SessionBoard
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .Select(name => new RepoRow(
                 name,
-                _sessions.Values.Where(session => same(_repoOf[session.Id], name)).OrderBy(session => session.Id, StringComparer.Ordinal).ToList(),
+                _sessions.Values.Where(session => same(_repoOf[session.Id], name))
+                    .OrderBy(session => session.Id, StringComparer.Ordinal)
+                    .Select(session => session with { Parent = _parentOf.GetValueOrDefault(session.Id) })
+                    .ToList(),
                 _openAsks.Values.Select(held => (held.View, held.Repo))
                     .Concat(_timedOutQuestions.Values)
                     .Where(ask => same(ask.Repo, name))

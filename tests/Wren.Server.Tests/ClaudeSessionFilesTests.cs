@@ -61,6 +61,35 @@ public sealed class ClaudeSessionFilesTests : IDisposable
         Assert.Equal(LivenessStatus.Unreadable, new ClaudeSessionFiles(_folder).Check().Status);
     }
 
+    /// <summary>A live session's idle status, since when, and its desktop app session id are read from its file (#51).</summary>
+    [Fact]
+    public void A_live_sessions_status_and_host_session_are_read()
+    {
+        write(_live, $$"""{"pid":{{_live}},"sessionId":"live","status":"idle","statusUpdatedAt":1796844330929,"hostSessionId":"local_fe3bd672-6752-464f-9e57-fb3493c34949"}""");
+
+        var session = new ClaudeSessionFiles(_folder).Check().Sessions["live"];
+
+        Assert.Equal(IdleStatus.Idle, session.Status);
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1796844330929), session.StatusSince);
+        Assert.Equal("local_fe3bd672-6752-464f-9e57-fb3493c34949", session.HostSessionId);
+    }
+
+    /// <summary>A file with no status, or one Wren doesn't know, is unknown status, never idle.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(""","status":"sleeping","statusUpdatedAt":1""")]
+    [InlineData(""","status":7""")]
+    public void A_missing_or_unknown_status_is_unknown(string extra)
+    {
+        write(_live, $$"""{"pid":{{_live}},"sessionId":"live"{{extra}}}""");
+
+        var report = new ClaudeSessionFiles(_folder).Check();
+
+        Assert.Equal(LivenessStatus.Checked, report.Status);
+        Assert.Equal(IdleStatus.Unknown, report.Sessions["live"].Status);
+        Assert.Null(report.Sessions["live"].HostSessionId);
+    }
+
     /// <summary>No sessions folder at all is unreadable too.</summary>
     [Fact]
     public void A_missing_folder_is_unreadable()

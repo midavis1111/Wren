@@ -102,6 +102,16 @@ scheduled run), which Ops leaves off the board unless it asks for a permission. 
 the desktop app's system reminders in front of it are set aside.
 _Avoid_: Background turn, system turn
 
+**Nested session**:
+A session that another session started (a coordinator's child, a review session, a side session), shown under its
+parent's card on Ops with "from" and the parent's title. A subagent is not one: it stays a count on its session's card.
+_Avoid_: Child card, subagent
+
+**Idle status**:
+The desktop app's own `idle` or `busy` for a session, read from its session file. A Working card whose session has been
+idle for a minute becomes Your turn, or leaves the board if it never had a prompt.
+_Avoid_: Liveness, activity
+
 ## Session states
 
 **Working**:

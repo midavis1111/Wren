@@ -10,6 +10,7 @@ import {
   hasNoPipelines,
   NO_PIPELINES,
   localGitFor,
+  nestedOrder,
   planOps,
   repoHref,
   sessionTitle,
@@ -96,7 +97,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
         <div key={group.branch} className="ops-branch-group">
           <WorkLinks repo={repo} work={{ branch: group.branch, issue: group.issue, airtable: null }} />
           <ul className="ops-sessions" data-detail="true">
-            {group.sessions.map((item) => (
+            {nestedOrder(group.sessions).map((item) => (
               <SessionRow key={item.session.id} item={item} now={now}>
                 <SessionExtra item={item} />
               </SessionRow>

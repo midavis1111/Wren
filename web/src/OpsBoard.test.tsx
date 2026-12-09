@@ -700,3 +700,48 @@ test('the repo drill-down shows the same, in both layouts', () => {
     cleanup();
   }
 });
+
+test('a nested session sits right after its parent, from its title, and one whose parent is off the board stays in its place', () => {
+  show(
+    board([
+      {
+        repo: 'midavis1111/Wren',
+        sessions: [
+          session({ id: 'a-coordinator', lastPrompt: 'Run the board', state: 'yourTurn', stateSince: minutesAgo(5) }),
+          session({ id: 'b-mine', lastPrompt: 'My own work', state: 'yourTurn', stateSince: minutesAgo(4) }),
+          session({ id: 'c-review', lastPrompt: 'Review #50', parent: { id: 'a-coordinator', title: 'Wren Coordinator' } }),
+          session({ id: 'd-orphan', lastPrompt: 'Side work', parent: { id: 'gone', title: 'Old coordinator' } }),
+          session({ id: 'e-side', lastPrompt: 'Side session', parent: { id: 'a-coordinator', title: 'Wren Coordinator' } }),
+        ],
+      },
+    ]),
+  );
+
+  const items = sessionItems();
+  expect(items.map((item) => item.id)).toEqual(['session-a-coordinator', 'session-c-review', 'session-e-side', 'session-b-mine', 'session-d-orphan']);
+  const review = items[1];
+  expect(review.classList.contains('ops-session-nested')).toBe(true);
+  expect(review.querySelector('.ops-session-from')?.textContent).toBe('from Wren Coordinator');
+  expect(items[0].classList.contains('ops-session-nested')).toBe(false);
+  expect(items[0].querySelector('.ops-session-from')).toBeNull();
+  const orphan = items[4];
+  expect(orphan.classList.contains('ops-session-nested')).toBe(true);
+  expect(orphan.querySelector('.ops-session-from')?.textContent).toBe('from Old coordinator');
+});
+
+test('a nested session keeps its repo’s need: a child that needs you still sets the column', () => {
+  show(
+    board([
+      {
+        repo: 'midavis1111/Wren',
+        sessions: [
+          session({ id: 'a-coordinator', lastPrompt: 'Run the board' }),
+          session({ id: 'b-child', state: 'needsYou', request: { tool: 'Bash', detail: 'ls' }, parent: { id: 'a-coordinator', title: 'Coordinator' } }),
+        ],
+      },
+    ]),
+  );
+
+  expect(screen.getByRole('region', { name: 'midavis1111/Wren' }).getAttribute('data-need')).toBe('needsYou');
+  expect(sessionItems().map((item) => item.id)).toEqual(['session-a-coordinator', 'session-b-child']);
+});
