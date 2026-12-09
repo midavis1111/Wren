@@ -29,11 +29,16 @@ public sealed class SameOriginGuard(RequestDelegate next)
     }
 
     // The one exception (ADR 0002, extended by ADR 0003): the session hook's two POSTs, its events and its asks, which
-    // no web page can make. Exactly these paths: answering an Ask is a page's request, under the guard.
-    private static bool isSessionEvent(HttpRequest request) =>
-        HttpMethods.IsPost(request.Method)
-        && (request.Path.Equals(OpsEndpoints.EventsPath, StringComparison.OrdinalIgnoreCase)
-            || request.Path.Equals(OpsEndpoints.AsksPath, StringComparison.OrdinalIgnoreCase));
+    // no web page can make. Exactly these paths, in any case and with any trailing slashes, since routing serves those
+    // spellings too: answering an Ask is a page's request, under the guard.
+    private static bool isSessionEvent(HttpRequest request)
+    {
+        if (!HttpMethods.IsPost(request.Method))
+            return false;
+        var path = (request.Path.Value ?? "").TrimEnd('/');
+        return string.Equals(path, OpsEndpoints.EventsPath, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(path, OpsEndpoints.AsksPath, StringComparison.OrdinalIgnoreCase);
+    }
 
     // A browser attaches Origin or Sec-Fetch-Site to every POST a page makes, Wren's own pages included, so a
     // request with neither came from a program on this PC, not from a page.

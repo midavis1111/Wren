@@ -95,7 +95,9 @@ PermissionRequest is one of two events the hook waits on (Stop is the other, bel
 Claude Code shows its own permission prompt at the same time, so Mike can still answer in the session. Answering No
 or pressing Esc there ends the hook at once. Answering Yes there runs the tool at once; the tool's PostToolUse then
 (or PostToolUseFailure, if it failed) tells Ops to drop
-its card and end the hook's wait. Only the same call releases it: the same tool and input, on the same thread.
+its card and end the hook's wait. Only the same call releases it: the same tool and input, on the same thread. A
+subagent's ask outlives the main thread's turn (a background subagent stays blocked on it): only that subagent
+finishing, or the session ending, releases it there.
 
 ## Answering from Ops (Stop)
 
@@ -140,7 +142,8 @@ still answer in the session meanwhile: pressing Esc ends the hook's wait at once
 
 **Timeouts:** PermissionRequest's hook timeout is **660 seconds**: Wren holds an ask for 10 minutes at most, and the
 hook gives up a little after that. Stop's is **180 seconds**: Wren holds a question for 2 minutes at most. Every other
-event keeps its 5-second timeout and never waits.
+event keeps its 5-second timeout and never waits. Before either wait, Wren's status line must come within **1 second**
+(Wren sends it at once, even for an ask it holds): a Wren that takes the connection but hangs gets no decision, as if off.
 
 ## Installing this change (#45)
 

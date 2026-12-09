@@ -6,7 +6,7 @@ namespace Wren.Server.Tests;
 /// <summary>
 /// The hook's own wait lengths, read from hooks/ops_hook.py and hooks/README.md as text: each wait outlasts Wren's hold,
 /// so Wren's timeout (no decision) always comes first, and Claude Code's hook timeout outlasts the hook's wait, so
-/// Claude Code never kills a hook that is still waiting on Mike.
+/// Claude Code never kills a hook that is still waiting on Mike. Wren's status line, before that wait, has only a second.
 /// </summary>
 public sealed class HookTimeoutTests
 {
@@ -42,6 +42,19 @@ public sealed class HookTimeoutTests
         var connect = constant("CONNECT_TIMEOUT");
 
         Assert.True(connect is > 0 and <= 0.5, $"CONNECT_TIMEOUT is {connect}.");
+    }
+
+    /// <summary>
+    /// Wren's status line must come within a second, so a Wren that takes the connection but never answers costs a
+    /// waiting event about a second (reach plus status line inside 2 seconds), not the whole wait for Mike.
+    /// </summary>
+    [Fact]
+    public void Wrens_status_line_is_waited_for_about_a_second()
+    {
+        var status = constant("STATUS_TIMEOUT");
+
+        Assert.True(status is > 0 and <= 1.0, $"STATUS_TIMEOUT is {status}.");
+        Assert.True(constant("CONNECT_TIMEOUT") + status < 2.0, "Reaching Wren and its status line together take 2 seconds or more.");
     }
 
     // A number the script sets at its top level, as NAME = 1.0.

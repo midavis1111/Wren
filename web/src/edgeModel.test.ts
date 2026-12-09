@@ -97,7 +97,7 @@ describe('passed lines last 10 minutes (T7)', () => {
 });
 
 describe('runLines and edgeColumns (T8)', () => {
-  test('lines go failed, waiting, running (slow first), queued, passed, with their words and times', () => {
+  test('lines go failed, waiting, running (slow first), queued, passed, oldest first within each, with their words and times', () => {
     const feeds = feedsOf({
       'o/r': {
         runs: [
@@ -137,13 +137,21 @@ describe('runLines and edgeColumns (T8)', () => {
       ['action', 'lint.yml · lint', 'failed', 'Failed', 'after 4 min'],
       ['pipeline', 'inventory-staging', 'waiting', 'Approval', '38 min'],
       ['action', 'e2e.yml · Playwright', 'slow', 'Running', '18 min · usually 6'],
-      ['action', 'ci.yml · build', 'running', 'Running', '2 min'],
       ['pipeline', 'site-deploy-production · Build', 'running', 'Deploying', '4 min'],
+      ['action', 'ci.yml · build', 'running', 'Running', '2 min'],
       ['action', 'deploy.yml', 'queued', 'Queued', '1 min'],
       ['action', 'docs.yml', 'passed', 'Passed', '2 min ago'],
     ]);
     expect(lines[0].url).toBe('https://github.com/o/r/actions/runs/9');
     expect(lines[1].url).toBe('https://console/inventory-staging');
+  });
+
+  // Item 9 of the spec #42 review-3 walk: within a state, oldest first, whatever order the source gives.
+  test('two queued runs of one workflow list oldest first, as the source gives them newest first', () => {
+    const queued = (secondsAgo: number, id: number) => run({ workflow: 'ci.yml', job: null, step: null, status: 'queued', startedAt: ago(secondsAgo), url: `https://github.com/o/r/actions/runs/${id}` });
+    const lines = runLines('o/r', feedsOf({ 'o/r': { runs: [queued(30, 2), queued(90, 1)] } }), now);
+
+    expect(lines.map((line) => line.url)).toEqual(['https://github.com/o/r/actions/runs/1', 'https://github.com/o/r/actions/runs/2']);
   });
 
   test('a failed pipeline reads "after" the time it ran', () => {

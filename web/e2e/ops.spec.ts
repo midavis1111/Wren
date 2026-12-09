@@ -154,7 +154,7 @@ for (const [layout, size] of LAYOUTS) {
     await expect(card).toHaveAttribute('data-need', 'needsYou');
     const session = card.locator('.ops-session');
     await expect(session).toContainText('Needs you');
-    await expect(session.locator('.ops-session-detail')).toHaveText('Wants to use Bash:');
+    await expect(session.locator('.ops-session-detail')).toHaveText('Wants to run Bash:');
     await expect(session.locator('.ops-request')).toHaveText('git push origin issue-13-detail');
     await expect(session).toContainText('Ship the detail');
     await expect(card.getByRole('link', { name: /GitHub issue/ })).toHaveAttribute('href', `https://github.com/${repo}/issues/13`);

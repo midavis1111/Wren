@@ -116,8 +116,20 @@ public static class WalkEvents
     /// <summary>Whether a walk event is <see cref="StaleAfter"/> old or more at <paramref name="now"/>, at any stage.</summary>
     public static bool Stale(DateTimeOffset at, DateTimeOffset now) => now - at >= StaleAfter;
 
-    /// <summary>A Workbench event as a walk; null when it is malformed in any way.</summary>
-    public static WalkEvent? Read(JsonElement posted)
+    /// <summary>
+    /// How far past the server's clock a walk's <c>at</c> may be, for clocks a little apart. Anything later (local time
+    /// marked Z, say) would become the newest event and freeze the walk, so it is malformed.
+    /// </summary>
+    public static readonly TimeSpan AheadLimit = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Whether an <c>at</c> is more than <see cref="AheadLimit"/> past <paramref name="now"/>. A walk or sign-off kept from
+    /// before that limit, or from before the clock was set back, would otherwise outrank every later event for ever.
+    /// </summary>
+    public static bool Ahead(DateTimeOffset at, DateTimeOffset now) => at - now > AheadLimit;
+
+    /// <summary>A Workbench event as a walk; null when it is malformed in any way, its <c>at</c> too far past <paramref name="now"/> included.</summary>
+    public static WalkEvent? Read(JsonElement posted, DateTimeOffset now)
     {
         if (!IsFromWorkbench(posted) || text(posted, "kind") != "walk")
             return null;
@@ -129,7 +141,8 @@ public static class WalkEvents
             return null;
         if (text(posted, "stage") is not { } stageName || !Stages.TryGetValue(stageName, out var stage))
             return null;
-        if (!posted.TryGetProperty("at", out var atField) || atField.ValueKind != JsonValueKind.String || !atField.TryGetDateTimeOffset(out var at))
+        if (!posted.TryGetProperty("at", out var atField) || atField.ValueKind != JsonValueKind.String || !atField.TryGetDateTimeOffset(out var at)
+            || Ahead(at, now))
             return null;
 
         var counts = new WalkCounts(0, 0, 0, 0);

@@ -217,6 +217,9 @@ function aws(request, response, body) {
 // Every call Wren made, for eval 13 (#48): Wren only reads. GitHub gets its method and path; AWS (always a POST) the
 // operation it names, from the RPC path, the JSON target or the query's Action, or null when it names none.
 const seen = [];
+// Which providers the run's own tests said they reach (POST /api/reaches?to=github|aws): a run that ran one of them
+// must have seen calls to it, so eval 13 fails if it saw none.
+const reaches = new Set();
 
 function operationOf(request, body) {
   const fromPath = /\/operation\/([A-Za-z]+)$/.exec(request.url ?? '')?.[1];
@@ -234,6 +237,11 @@ createServer((request, response) => {
     // The test run's own reads of what was seen, and the health check, aren't Wren's.
     if (url.pathname === '/api/health') return send(response, 200, { status: 'ok' });
     if (url.pathname === '/api/seen') return send(response, 200, seen);
+    if (url.pathname === '/api/reaches') {
+      const to = url.searchParams.get('to');
+      if (request.method === 'POST' && (to === 'github' || to === 'aws')) reaches.add(to);
+      return send(response, 200, [...reaches]);
+    }
     // AWS calls are POSTs (STS at the root, CodePipeline under /service); everything else is GitHub's REST API.
     if (request.method === 'POST') {
       seen.push({ to: 'aws', method: 'POST', operation: operationOf(request, body) });

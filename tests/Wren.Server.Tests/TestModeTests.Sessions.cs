@@ -67,6 +67,44 @@ public sealed partial class TestModeTests
         Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
     }
 
+    /// <summary>A Working session asks to run a one-line command (git status): held as an Ask, so Ops can show a short one.</summary>
+    [Fact]
+    public async Task A_simulated_short_permission_ask_is_held_with_its_one_line_command()
+    {
+        var server = await workingSessionAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.True(await nextModeAsync(stream));
+
+        Assert.Equal(HttpStatusCode.NoContent, await fireAsync(server, "session-asks-short"));
+
+        var held = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 1);
+        var ask = Assert.Single(simulatedAsks(held));
+        Assert.Equal("permission", ask.GetProperty("kind").GetString());
+        Assert.Equal("Bash", ask.GetProperty("tool").GetString());
+        Assert.Equal("git status", ask.GetProperty("text").GetString());
+    }
+
+    /// <summary>
+    /// "Needs you in the terminal" says what it does: the row goes Needs you, and no Ask is held, so nothing pops up on Ops.
+    /// </summary>
+    [Fact]
+    public async Task Needs_you_in_the_terminal_holds_no_ask_and_says_so()
+    {
+        var server = await workingSessionAsync();
+
+        var label = (await stateAsync(server)).GetProperty("areas").EnumerateArray()
+            .SelectMany(area => area.GetProperty("groups").EnumerateArray())
+            .SelectMany(group => group.GetProperty("events").EnumerateArray())
+            .Single(entry => entry.GetProperty("id").GetString() == "session-needs-you")
+            .GetProperty("label").GetString();
+        Assert.Equal("A session Needs you in the terminal (long command, no Ask on Ops)", label);
+
+        Assert.Equal(HttpStatusCode.NoContent, await fireAsync(server, "session-needs-you"));
+        var board = await simulatedBoardAsync(server);
+        Assert.Equal("needsYou", Assert.Single(BoardStream.Sessions(board)).GetProperty("state").GetString());
+        Assert.Empty(simulatedAsks(board));
+    }
+
     /// <summary>
     /// A Working session's turn ends on a question, one for each set of buttons: held as a question Ask on the simulated
     /// board with the buttons its words give, and answered from Ops through the same answer API as a real one.

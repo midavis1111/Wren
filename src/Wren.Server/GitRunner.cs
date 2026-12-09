@@ -149,6 +149,12 @@ public sealed class GitRunner : IGitRunner
     /// <summary>How long one command may take before it is stopped.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
+    // The commands that read the work tree's files, and so would run a filter an attribute names (see withoutFilters).
+    private static readonly HashSet<string> WorkTreeCommands = new(StringComparer.Ordinal) { "status", "diff-index", "ls-files" };
+
+    // The commands that would start a child git in each checked-out submodule to see what's uncommitted there.
+    private static readonly HashSet<string> SubmoduleCommands = new(StringComparer.Ordinal) { "status", "diff-index" };
+
     /// <inheritdoc />
     public async Task<string> RunAsync(string folder, IReadOnlyList<string> args, CancellationToken cancellationToken)
     {
@@ -266,16 +272,22 @@ public sealed class GitRunner : IGitRunner
             StandardOutputEncoding = Encoding.UTF8,
         };
         // No WorkingDirectory: -C sets it for git, and a folder that is gone is then git's error, not a failed start.
-        // No index refresh, no credential prompt, no fsmonitor daemon started on Mike's repos.
+        // No GIT_ variable Wren's own environment holds reaches git: none points it at another repo, index or config,
+        // turns on a trace file it would write, or swaps its programs. Git reads the folder it is given, with the config
+        // the folder and Mike's files set, and only the variables set below.
+        foreach (var name in start.Environment.Keys.Where(name => name.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToList())
+            start.Environment.Remove(name);
+        // No index refresh, no credential prompt, no fsmonitor daemon started on Mike's repos, no fetch of a missing
+        // object from a partial clone's remote.
         start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        start.Environment["GIT_NO_LAZY_FETCH"] = "1";
         // A path Wren passes is a path, never pathspec magic such as :(glob).
         start.Environment["GIT_LITERAL_PATHSPECS"] = "1";
-        // diff-index hashes changed work-tree files, which runs any clean or process filter .gitattributes names (git-lfs
-        // writes under .git/lfs). Attributes from the empty tree name none. A git too old to know the option fails, so
-        // the diff isn't read at all rather than read with filters.
-        var attributes = args[0] == "diff-index" ? new[] { $"--attr-source={EmptyTree}" } : [];
-        foreach (var arg in new[] { "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", folder }.Concat(attributes).Concat(args))
+        var attributes = WorkTreeCommands.Contains(args[0]) ? withoutFilters(folder, start) : [];
+        // No child git in a submodule, which would read its own git dir's filters (see withoutFilters).
+        var command = SubmoduleCommands.Contains(args[0]) ? new[] { args[0], "--ignore-submodules=dirty" } : [args[0]];
+        foreach (var arg in new[] { "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", folder }.Concat(attributes).Concat(command).Concat(args.Skip(1)))
             start.ArgumentList.Add(arg);
 
         try
@@ -286,6 +298,80 @@ public sealed class GitRunner : IGitRunner
         {
             throw new GitNotFoundException(exception);
         }
+    }
+
+    // diff-index hashes changed work-tree files, and status hashes any whose stat no longer matches the index (a touched
+    // file, an edit to the same size), on every Local git poll; either runs any clean or process filter an attribute
+    // names: a program, and git-lfs writes under .git/lfs. ls-files gets the same, to be safe. So no filter runs:
+    // - .gitattributes (work tree, index and tree) is read from the empty tree instead, which names none. A git too old
+    //   to know --attr-source fails, so the diff isn't read at all rather than read with filters.
+    // - core.attributesFile (global, or set in the repo's own .git/config) names no file, and GIT_ATTR_NOSYSTEM drops the
+    //   system attributes file.
+    // - <common git dir>/info/attributes, which git always reads, is read here: every filter it names (on a pattern's
+    //   line or a macro's) is set to run nothing and not be required. Through GIT_CONFIG_KEY_n, not -c, as -c can't
+    //   spell a name with "=" in it. A file that can't be read, or names a filter that can't be passed to git exactly
+    //   (a control character, or bytes that aren't UTF-8), can't be checked, so the command fails as git failing would.
+    // - A submodule's own git dir, wherever it is (absorbed, its own .git folder, a worktree's, gitdir: elsewhere): status
+    //   and diff-index get --ignore-submodules=dirty, so they never start the child git in a submodule that would read
+    //   it. A submodule's moved commit still shows; what's uncommitted inside one doesn't.
+    // Known limit: dropping .gitattributes also drops its -text, eol, working-tree-encoding and LFS rules, so a file
+    // they cover can show a wrong diff (line endings, encoding, an LFS pointer against the real file), and a touched one
+    // can count as changed in status.
+    // Strict: a byte that isn't UTF-8 throws rather than turning into U+FFFD, a name git would never look up.
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    // Adds every filter an attributes file names to filters; a file that isn't there names none.
+    private static void readFilters(string file, ISet<string> filters)
+    {
+        try
+        {
+            if (!File.Exists(file) && !Directory.Exists(file))
+                return;
+            foreach (var line in File.ReadLines(file, StrictUtf8))
+            {
+                foreach (var word in line.Split(new[] { ' ', '\t', '\r' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (!word.StartsWith("filter=", StringComparison.Ordinal) || word.Length == "filter=".Length)
+                        continue;
+                    var filter = word["filter=".Length..];
+                    // A control character (NUL above all) can't reach git intact in an environment value, so the filter
+                    // it names couldn't be turned off: read nothing rather than risk it.
+                    if (filter.Any(char.IsControl))
+                        throw new GitCommandException(-1, $"Wren couldn't turn off a filter {file} names, as its name holds a control character.");
+                    filters.Add(filter);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            throw new GitCommandException(-1, $"Wren couldn't read {file} to check it for filters: {exception.Message}");
+        }
+    }
+
+    private static string[] withoutFilters(string folder, ProcessStartInfo start)
+    {
+        var filters = new SortedSet<string>(StringComparer.Ordinal);
+        if (GitFolders.TopOf(folder) is { } top)
+        {
+            if (GitFolders.Inspect(top) is not { CommonDir: { } common })
+                throw new GitCommandException(-1, $"Wren couldn't read the git folder of {top} to check it for filters.");
+            readFilters(Path.Combine(common, "info", "attributes"), filters);
+        }
+
+        start.Environment["GIT_ATTR_NOSYSTEM"] = "1";
+        var count = 0;
+        foreach (var filter in filters)
+        {
+            foreach (var (key, value) in new[] { ("clean", ""), ("smudge", ""), ("process", ""), ("required", "false") })
+            {
+                start.Environment[$"GIT_CONFIG_KEY_{count}"] = $"filter.{filter}.{key}";
+                start.Environment[$"GIT_CONFIG_VALUE_{count}"] = value;
+                count++;
+            }
+        }
+        if (count > 0)
+            start.Environment["GIT_CONFIG_COUNT"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return [$"--attr-source={EmptyTree}", "-c", "core.attributesFile="];
     }
 
     // Stops git and anything it started; one that has already exited is left be.

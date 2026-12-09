@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { EdgeLine } from './EdgeLine';
 import { AskStack, usePopupRepo } from './OpsAsks';
 import { RequestBlock, SourceNotices, sessionAnchor } from './OpsParts';
-import { EDGE_MIN, breakPoints, columnNames, doingWords, edgeColumns, lastFinished, planEdge, watchedCount, type EdgeColumn, type RunLine } from './edgeModel';
-import { BackIcon, BranchIcon, CheckIcon, ChevronIcon, ClockIcon, CrossIcon, ExternalIcon, HandIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
+import { EDGE_MIN, columnNames, doingWords, edgeColumns, lastFinished, planEdge, watchedCount, type EdgeColumn } from './edgeModel';
+import { BackIcon, BranchIcon, CheckIcon, ChevronIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
 import { SHOWN_LABELS, repoHref, sessionTitle, shownSince, type Feed, type OpsFeeds, type ShownSession } from './opsModel';
 import { taskProgress, type Board } from './sessionBoard';
 import { accountHref, type OpsPointer } from './settingsModel';
@@ -132,7 +133,7 @@ function NothingRunning({ feeds, now }: { feeds: OpsFeeds; now: Date }) {
             <h3 className="edge-label">Last finished</h3>
             <ul className="edge-lines" aria-label="Last finished">
               {finished.map((line) => (
-                <Line key={line.key} line={line} />
+                <EdgeLine key={line.key} line={line} />
               ))}
             </ul>
           </>
@@ -252,7 +253,7 @@ function Column({ column, name, board, now, width }: { column: EdgeColumn; name:
           <h4 className="edge-label">Runs and walks</h4>
           <ul className="edge-lines" aria-label={`${repo} runs and walks`}>
             {lines.map((line) => (
-              <Line key={line.key} line={line} />
+              <EdgeLine key={line.key} line={line} />
             ))}
           </ul>
         </section>
@@ -311,69 +312,6 @@ function SessionBox({ item, now }: { item: ShownSession; now: Date }) {
         <span className="edge-doing-time">{along}</span>
       </span>
       <RequestBlock item={item} />
-    </li>
-  );
-}
-
-function LineIcon({ line }: { line: RunLine }) {
-  switch (line.state) {
-    case 'failed':
-      return <CrossIcon size={20} />;
-    case 'waiting':
-      return <HandIcon size={20} />;
-    case 'queued':
-      return <ClockIcon size={20} />;
-    case 'passed':
-      return <CheckIcon size={20} />;
-    default:
-      return <RunningIcon size={20} />;
-  }
-}
-
-/** A name that wraps after its "-", ".", "/" and "_" before anywhere else, never cut (item 8). */
-function Breakable({ text }: { text: string }) {
-  return (
-    <>
-      {breakPoints(text).map((piece, index) => (
-        <Fragment key={index}>
-          {index > 0 && <wbr />}
-          {piece}
-        </Fragment>
-      ))}
-    </>
-  );
-}
-
-/**
- * One run or walk, one line: icon, name, kind, state word, time; a failed or waiting run opens its page. Never Approve.
- * A walk (#49) has no page to open, and names its issue on hover.
- */
-function Line({ line }: { line: RunLine }) {
-  const open = (line.state === 'failed' || line.state === 'waiting') && line.url;
-  return (
-    <li className="edge-line" data-kind={line.kind} data-state={line.state} title={line.issue ? `Issue #${line.issue}` : undefined}>
-      <span className="edge-line-icon">
-        <LineIcon line={line} />
-      </span>
-      <span className="edge-line-name">
-        <Breakable text={line.name} />
-        {line.repo && (
-          <span className="edge-line-repo">
-            {' · '}
-            <Breakable text={line.repo} />
-          </span>
-        )}
-      </span>
-      {/* A walk's name already says Walk. */}
-      {line.kind !== 'walk' && <span className="edge-line-kind">{line.kind === 'action' ? 'Action' : 'Pipeline'}</span>}
-      <span className="edge-line-word">{line.word}</span>
-      <span className="edge-line-time">{line.time}</span>
-      {open && (
-        <a className="edge-open" href={line.url!} target="_blank" rel="noreferrer" aria-label={`Open ${line.name}`}>
-          Open
-          <ExternalIcon size={16} />
-        </a>
-      )}
     </li>
   );
 }

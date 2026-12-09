@@ -110,7 +110,8 @@ test('E3: tapping the top card opens it over the board with Claude’s whole mes
 
   const card = openCard();
   expect(card.getAttribute('aria-label')).toBe('Your turn in acme/widgets');
-  expect(within(card).getByText('acme/widgets')).toBeTruthy();
+  // Item 8: the repo's name without its owner, as the column heads have it.
+  expect(card.querySelector('.ops-open-repo')!.textContent).toBe('widgets');
   expect(within(card).getByRole('heading', { name: 'Re: Build the report' })).toBeTruthy();
   expect(within(card).getByLabelText('Claude’s message').textContent).toBe(message);
   expect(within(card).queryByRole('button', { name: /Open session/ })).toBeNull();
@@ -199,7 +200,7 @@ test('E4: an answer refused by the server (409) shows its words on the open card
   expect((within(openCard()).getByRole('button', { name: 'Allow' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
-test('E11: Next on the stack opens that Ask in place; Moving lists the repo’s runs and pipelines', () => {
+test('E11: Next on the stack opens that Ask in place; Moving lists the repo’s runs as its column does', () => {
   const feeds: OpsFeeds = {
     ...NOT_CONNECTED,
     github: {
@@ -219,8 +220,12 @@ test('E11: Next on the stack opens that Ask in place; Moving lists the repo’s 
   fireEvent.click(screen.getByRole('article', { name: 'Needs you' }));
 
   const side = within(openCard()).getByRole('complementary', { name: 'Also in this repo' });
-  expect(within(side).getByText('ci.yml')).toBeTruthy();
-  expect(within(side).getByText('issue-46 · Running: Run tests')).toBeTruthy();
+  const line = side.querySelector('.edge-line')!;
+  expect(line.getAttribute('data-state')).toBe('running');
+  expect(line.querySelector('.edge-line-name')!.textContent).toBe('ci.yml');
+  expect(line.querySelector('.edge-line-kind')!.textContent).toBe('Action');
+  expect(line.querySelector('.edge-line-word')!.textContent).toBe('Running');
+  expect(line.querySelector('.edge-line-time')!.textContent).toBe('2 min');
   fireEvent.click(within(side).getByRole('button', { name: /Wants to merge/ }));
 
   expect(within(openCard()).getByRole('heading', { name: 'Re: Build the report' })).toBeTruthy();
@@ -251,9 +256,9 @@ test('E9: a new Ask pops up, its column amber, and is gone after 8 seconds, stil
 
   const shown = popup()!;
   expect(within(shown).getByText('NEW')).toBeTruthy();
-  expect(within(shown).getByText('acme/widgets · just now')).toBeTruthy();
+  expect(within(shown).getByText('widgets · just now')).toBeTruthy();
   expect(within(shown).getByText('Re: Build the report')).toBeTruthy();
-  expect(within(shown).getByText('Goes away in 8 sec; it stays on the acme/widgets stack')).toBeTruthy();
+  expect(within(shown).getByText('Goes away in 8 sec; it stays on the widgets stack')).toBeTruthy();
   expect(screen.getByRole('region', { name: 'acme/widgets' }).getAttribute('data-popup')).toBe('true');
   expect(screen.getByRole('region', { name: 'acme/other' }).getAttribute('data-popup')).toBeNull();
 
@@ -298,7 +303,7 @@ test('E9: a tap on the pop-up’s body opens its open card, and the pop-up goes'
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [question({ message: 'All done.\n\nShall I commit it?' })] }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open (?!to allow)/ }));
 
   expect(popup()).toBeNull();
   expect(within(openCard()).getByLabelText('Claude’s message').textContent).toBe('All done.\n\nShall I commit it?');
@@ -354,7 +359,7 @@ test('a pop-up answer refused as its Ask leaves the board stays up with the refu
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   stream(boardOf({ 'acme/widgets': [] }));
 
   expect(await within(popup()!).findByText(refusedWords('released'))).toBeTruthy();
@@ -366,7 +371,7 @@ test('a pop-up whose answer couldn’t reach Wren stays past its 8 seconds, to b
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -414,7 +419,7 @@ test('E9: a tap on the pop-up outside its body and buttons does nothing', () => 
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
 
-  fireEvent.click(within(popup()!).getByText('Goes away in 8 sec; it stays on the acme/widgets stack'));
+  fireEvent.click(within(popup()!).getByText('Goes away in 8 sec; it stays on the widgets stack'));
 
   expect(popup()).not.toBeNull();
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -426,7 +431,7 @@ test('a newer Ask arriving while a pop-up’s answer is on its way doesn’t rep
   const older = ask({ id: 'a-1' });
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [older] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
   stream(boardOf({ 'acme/widgets': [older, question({ id: 'q-2', openedAt: now.toISOString() })] }));
   expect(within(popup()!).getByText('Needs you')).toBeTruthy();
@@ -442,7 +447,7 @@ test('a pop-up whose answer fails after a newer Ask arrived mid-send still shows
   const older = ask({ id: 'a-1' });
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [older] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
   stream(boardOf({ 'acme/widgets': [older, question({ id: 'q-2', openedAt: now.toISOString() })] }));
   expect(within(popup()!).getByText('Needs you')).toBeTruthy();
@@ -461,9 +466,9 @@ test('a tap on the pop-up’s body while its answer is on its way doesn’t open
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open (?!to allow)/ }));
   expect(screen.queryByRole('dialog')).toBeNull();
   await act(async () => {
     fail(new TypeError('Failed to fetch'));
@@ -472,7 +477,7 @@ test('a tap on the pop-up’s body while its answer is on its way doesn’t open
 
   expect(within(popup()!).getByRole('alert').textContent).toBe('Couldn’t reach Wren. Try again.');
   // Once the failure shows, a tap on the body is Mike choosing to open it.
-  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open (?!to allow)/ }));
   expect(screen.queryByRole('dialog')).not.toBeNull();
 });
 
@@ -482,7 +487,7 @@ test('a tap on a stack card while the pop-up’s answer is on its way doesn’t 
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
   const { stream } = draw(boardOf({ 'acme/widgets': [], 'acme/gadgets': [question({ id: 'q-9', sessionId: 's-9' })] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })], 'acme/gadgets': [question({ id: 'q-9', sessionId: 's-9' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
   const column = screen.getByRole('region', { name: 'acme/gadgets' });
   const tapStackCard = () => fireEvent.click(within(column).getByRole('article', { name: 'Your turn' }).querySelector('.ops-ask-question')!);
@@ -518,7 +523,7 @@ test('a pop-up whose answer couldn’t go closes once its Ask is settled elsewhe
   stubFetch(500);
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -534,7 +539,7 @@ test('a refused pop-up goes once its words have been up 6 seconds', async () => 
   stubFetch(409, { state: 'released' });
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   stream(boardOf({ 'acme/widgets': [] }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
@@ -580,4 +585,189 @@ test('after Next on the stack, focus goes back to the card’s Close button', ()
   fireEvent.click(next);
 
   expect(document.activeElement).toBe(within(openCard()).getByRole('button', { name: 'Close the card' }));
+});
+
+// The pop-up quotes three lines at most, and whether a command fits there can't be known for sure, so no permission
+// ask is allowed from it: Allow's place holds Open to allow (item 5), which opens the open card with the whole command.
+const CUT_OFF = 'git push --force-with-lease origin issue-46 && rm -rf ./artifacts/test-results ./artifacts/coverage ./artifacts/logs && dotnet test Wren.slnx --no-build --verbosity normal END';
+
+test('a long permission ask’s pop-up has no Allow: Open to allow opens the open card with the whole command, and Deny stays', () => {
+  const { stream } = draw(boardOf({ 'acme/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1', text: CUT_OFF })] }));
+
+  const shown = popup()!;
+  expect(within(shown).queryByRole('button', { name: 'Allow' })).toBeNull();
+  expect([...shown.querySelectorAll<HTMLButtonElement>('.ops-ask-buttons > button')].map((button) => button.textContent)).toEqual(['Open to allow', 'Deny']);
+  fireEvent.click(within(shown).getByRole('button', { name: 'Open to allow' }));
+
+  expect(popup()).toBeNull();
+  expect(within(openCard()).getByLabelText('Claude’s message').textContent).toBe(CUT_OFF);
+  expect(within(openCard()).getByRole('button', { name: 'Allow' })).toBeTruthy();
+});
+
+test('no permission ask’s pop-up offers Allow, however short, wrapped or spaced its command: Open to allow and Deny', () => {
+  const texts = [
+    'git status',
+    'cd src\ndotnet build\ndotnet test\nrm -rf bin',
+    'a\t'.repeat(20),
+    `${'漢'.repeat(40)}\n${'漢'.repeat(40)}`,
+    'rm -rf a rm -rf b rm -rf c rm -rf d',
+  ];
+  texts.forEach((text, index) => {
+    const { stream, unmount } = draw(boardOf({ 'acme/widgets': [] }));
+    stream(boardOf({ 'acme/widgets': [ask({ id: `a-${index}`, text })] }));
+
+    expect([...popup()!.querySelectorAll<HTMLButtonElement>('.ops-ask-buttons > button')].map((button) => button.textContent)).toEqual(['Open to allow', 'Deny']);
+    unmount();
+  });
+});
+
+test('a long question’s pop-up keeps its own buttons', () => {
+  const { stream } = draw(boardOf({ 'acme/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [question({ id: 'q-1', text: `${'The report is built and every test passes. '.repeat(5)}Shall I commit it?` })] }));
+
+  expect(within(popup()!).getByRole('button', { name: 'Commit it' })).toBeTruthy();
+  expect(within(popup()!).queryByRole('button', { name: 'Open to allow' })).toBeNull();
+});
+
+test('E11: two queued runs of one workflow on one branch both show under Moving, each its own line', () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const queued = (url: string) => ({ workflow: 'ci.yml', branch: 'issue-46', status: 'queued' as const, step: null, startedAt: minutesAgo(1), usualSeconds: null, ranSeconds: null, failure: null, url });
+  const feeds: OpsFeeds = {
+    ...NOT_CONNECTED,
+    github: {
+      status: 'fresh',
+      since: now.toISOString(),
+      readAt: now.toISOString(),
+      problem: null,
+      data: { 'acme/widgets': { runs: [queued('https://github.com/acme/widgets/actions/runs/1'), queued('https://github.com/acme/widgets/actions/runs/2')], passed: null } },
+    },
+  };
+  draw(boardOf({ 'acme/widgets': [ask()] }), feeds);
+  fireEvent.click(screen.getByRole('article', { name: 'Needs you' }));
+
+  const side = within(openCard()).getByRole('complementary', { name: 'Also in this repo' });
+  expect([...side.querySelectorAll('.edge-line[data-state="queued"] .edge-line-name')].map((name) => name.textContent)).toEqual(['ci.yml', 'ci.yml']);
+  expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+  errors.mockRestore();
+});
+
+// Moving leaves out what has finished: a run that passed a few minutes ago is on the column, not under Moving.
+test('Moving leaves out a run that passed, and says nothing is moving', () => {
+  const feeds: OpsFeeds = {
+    ...NOT_CONNECTED,
+    github: {
+      status: 'fresh',
+      since: now.toISOString(),
+      readAt: now.toISOString(),
+      problem: null,
+      data: { 'acme/widgets': { runs: [], passed: null, finished: [{ workflow: 'ci.yml', branch: 'main', passed: true, at: minutesAgo(3), headSha: 'abc' }] } },
+    },
+  };
+  draw(boardOf({ 'acme/widgets': [ask()] }), feeds);
+  fireEvent.click(screen.getByRole('article', { name: 'Needs you' }));
+
+  const side = within(openCard()).getByRole('complementary', { name: 'Also in this repo' });
+  expect(side.querySelector('.edge-line')).toBeNull();
+  expect(within(side).getByText('Nothing moving.')).toBeTruthy();
+});
+
+// Item 9: Moving is the column's own run lines, in the column's order: failed, waiting, running, queued.
+test('Moving lists the repo’s lines in the column’s order, failed and waiting with Open', () => {
+  const run = (workflow: string, status: 'queued' | 'running' | 'failed', url: string) => ({
+    workflow,
+    branch: 'issue-46',
+    status,
+    step: null,
+    startedAt: minutesAgo(3),
+    usualSeconds: null,
+    ranSeconds: status === 'failed' ? 120 : null,
+    failure: null,
+    url,
+  });
+  const feeds: OpsFeeds = {
+    ...NOT_CONNECTED,
+    github: {
+      status: 'fresh',
+      since: now.toISOString(),
+      readAt: now.toISOString(),
+      problem: null,
+      data: {
+        'acme/widgets': {
+          runs: [run('e2e.yml', 'queued', 'https://github.com/r/1'), run('ci.yml', 'running', 'https://github.com/r/2'), run('lint.yml', 'failed', 'https://github.com/r/3')],
+          passed: null,
+        },
+      },
+    },
+  };
+  draw(boardOf({ 'acme/widgets': [ask()] }), feeds);
+  fireEvent.click(screen.getByRole('article', { name: 'Needs you' }));
+
+  const side = within(openCard()).getByRole('complementary', { name: 'Also in this repo' });
+  const lines = [...side.querySelectorAll('.edge-line')];
+  expect(lines.map((line) => line.getAttribute('data-state'))).toEqual(['failed', 'running', 'queued']);
+  expect(within(lines[0] as HTMLElement).getByRole('link', { name: 'Open lint.yml' }).getAttribute('href')).toBe('https://github.com/r/3');
+  expect(side.querySelector('.ops-open-move')).toBeNull();
+});
+
+// Item 8: the owner only when two watched repos share a name.
+test('the pop-up and the open card keep the owner when two repos share a name', () => {
+  const { stream } = draw(boardOf({ 'acme/widgets': [], 'other/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })], 'other/widgets': [] }));
+
+  expect(within(popup()!).getByText('acme/widgets · just now')).toBeTruthy();
+  expect(within(popup()!).getByText('Goes away in 8 sec; it stays on the acme/widgets stack')).toBeTruthy();
+});
+
+// Item 6: on the stack, Allow shows only beside a command shown whole, measured at the card's width.
+function commandOverflows(overflows: boolean) {
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('ops-ask-text') && overflows ? 200 : 63;
+  });
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => 63);
+  return () => {
+    scroll.mockRestore();
+    client.mockRestore();
+  };
+}
+
+test('a stack card whose command fits in three lines shows it whole with Allow and Deny, and no Show all', () => {
+  const restore = commandOverflows(false);
+  try {
+    draw(boardOf({ 'acme/widgets': [ask({ text: CUT_OFF })] }));
+    const card = screen.getByRole('article', { name: 'Needs you' });
+
+    expect([...card.querySelectorAll('.ops-ask-buttons > button')].map((button) => button.textContent)).toEqual(['Allow', 'Deny']);
+    expect(within(card).queryByRole('button', { name: 'Show all' })).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+test('a stack card whose command doesn’t fit shows three lines, Open to allow (filled) and Deny, no Allow and no Show all; Open to allow opens it whole', () => {
+  const restore = commandOverflows(true);
+  try {
+    draw(boardOf({ 'acme/widgets': [ask({ text: CUT_OFF })] }));
+    const card = screen.getByRole('article', { name: 'Needs you' });
+
+    const buttons = [...card.querySelectorAll<HTMLButtonElement>('.ops-ask-buttons > button')];
+    expect(buttons.map((button) => button.textContent)).toEqual(['Open to allow', 'Deny']);
+    expect(buttons[0].hasAttribute('data-primary')).toBe(true);
+    expect(card.querySelector('.ops-ask-text')!.getAttribute('data-open')).toBe('false');
+    expect(within(card).queryByRole('button', { name: 'Show all' })).toBeNull();
+
+    fireEvent.click(buttons[0]);
+    expect(within(openCard()).getByLabelText('Claude’s message').textContent).toBe(CUT_OFF);
+    expect(within(openCard()).getByRole('button', { name: 'Allow' })).toBeTruthy();
+  } finally {
+    restore();
+  }
+});
+
+// Item 7: one name for a tool ask on every surface.
+test('a stack card names a command tool “Wants to run”, any other tool “Wants to use”', () => {
+  draw(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })], 'acme/other': [ask({ id: 'a-2', sessionId: 's-9', tool: 'Edit', text: 'src/app.ts' })] }));
+
+  expect(within(screen.getByRole('region', { name: 'acme/widgets' })).getByText('Wants to run Bash')).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'acme/other' })).getByText('Wants to use Edit')).toBeTruthy();
 });

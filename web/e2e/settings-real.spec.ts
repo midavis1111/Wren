@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { reaches } from './readOnlyTeardown';
 
 // Settings against the real host: nothing here is faked in the browser. The host is started with GitHub and AWS
 // pointed at e2e/fakeCloud.mjs on loopback, and AWS signs in through a profile file of made-up keys (playwright.config.ts).
@@ -15,6 +16,9 @@ async function paste(page: Page, text: string) {
 }
 
 test('on the real host: add a GitHub account and an AWS account, then remove them; nothing loads from outside', async ({ page }) => {
+  // Eval 13: this run must see Wren read the fake GitHub and AWS.
+  await reaches('github');
+  await reaches('aws');
   const outside: string[] = [];
   page.on('request', (request) => {
     const url = new URL(request.url());

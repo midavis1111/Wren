@@ -237,12 +237,14 @@ public sealed partial class SessionBoard
                 continue;
             restore(saved);
         }
-        foreach (var saved in board.Walks.Where(saved => !WalkEvents.Gone(saved.Walk, now) && !WalkEvents.Stale(saved.Walk.At, now)))
+        // A saved at too far ahead of the clock (kept before Wren refused those, or the clock set back since) isn't
+        // restored: it would outrank every later event for that walk.
+        foreach (var saved in board.Walks.Where(saved => !WalkEvents.Gone(saved.Walk, now) && !WalkEvents.Stale(saved.Walk.At, now) && !WalkEvents.Ahead(saved.Walk.At, now)))
             _walks[keyOf(saved.Repo, saved.Walk)] = (saved.Repo, saved.Walk);
-        foreach (var saved in (board.SignedOff ?? []).Where(saved => now - saved.At < WalkEvents.SignedOffMemory))
+        foreach (var saved in (board.SignedOff ?? []).Where(saved => now - saved.At < WalkEvents.SignedOffMemory && !WalkEvents.Ahead(saved.At, now)))
             _signedOff[(saved.Repo, saved.Issue, saved.Phase)] = saved.At;
         // A walk whose sign-off ran out while Wren was off leaves the board, but is remembered as the sweep would have.
-        foreach (var saved in board.Walks.Where(saved => WalkEvents.Gone(saved.Walk, now) && now - saved.Walk.At < WalkEvents.SignedOffMemory))
+        foreach (var saved in board.Walks.Where(saved => WalkEvents.Gone(saved.Walk, now) && now - saved.Walk.At < WalkEvents.SignedOffMemory && !WalkEvents.Ahead(saved.Walk.At, now)))
             _signedOff[keyOf(saved.Repo, saved.Walk)] = saved.Walk.At;
     }
 
@@ -532,14 +534,15 @@ public sealed partial class SessionBoard
                 _closedAsks.Remove(id);
 
             // A signed-off walk leaves 10 minutes after its at, remembered; one that never signs off, a day after.
-            var leaving = _walks.Where(entry => WalkEvents.Gone(entry.Value.Walk, now) || WalkEvents.Stale(entry.Value.Walk.At, now)).Select(entry => entry.Key).ToList();
+            // One whose at is too far ahead (the clock set back since) leaves too, and isn't remembered as signed off.
+            var leaving = _walks.Where(entry => WalkEvents.Gone(entry.Value.Walk, now) || WalkEvents.Stale(entry.Value.Walk.At, now) || WalkEvents.Ahead(entry.Value.Walk.At, now)).Select(entry => entry.Key).ToList();
             foreach (var key in leaving)
             {
-                if (WalkEvents.Gone(_walks[key].Walk, now))
+                if (WalkEvents.Gone(_walks[key].Walk, now) && !WalkEvents.Ahead(_walks[key].Walk.At, now))
                     _signedOff[key] = _walks[key].Walk.At;
                 _walks.Remove(key);
             }
-            var forgotten = _signedOff.Where(entry => now - entry.Value >= WalkEvents.SignedOffMemory).Select(entry => entry.Key).ToList();
+            var forgotten = _signedOff.Where(entry => now - entry.Value >= WalkEvents.SignedOffMemory || WalkEvents.Ahead(entry.Value, now)).Select(entry => entry.Key).ToList();
             foreach (var key in forgotten)
                 _signedOff.Remove(key);
 
@@ -637,6 +640,10 @@ public sealed partial class SessionBoard
     // A question is held while the session's own thread is stopped, so its next prompt, or a tool of its own running or
     // failing, or asking permission, means Mike answered there; a background subagent's tools and permission requests
     // don't: it carries on while the main thread waits on Mike.
+    //
+    // The other way round, a subagent's permission Ask outlives the main thread's turn: a background subagent stays
+    // blocked on it while the main thread stops, fails or takes the next prompt. Only that subagent finishing, or the
+    // session ending, settles it there. The board still shows it, on its repo's row, until then.
     private static bool settles(HeldAsk held, SessionEvent sessionEvent) => held.View.Kind == AskKind.Question
         ? sessionEvent.HookEventName switch
         {
@@ -649,7 +656,9 @@ public sealed partial class SessionBoard
         "PermissionRequest" => sessionEvent.AgentId == held.AgentId,
         "PostToolUse" or "PostToolUseFailure" => sessionEvent.AgentId == held.AgentId && sessionEvent.ToolName == held.ToolName
             && sameInput(held.ToolInput, sessionEvent.ToolInput),
-        { } name => SettledInSession.Contains(name),
+        "SubagentStop" => held.AgentId is not null && sessionEvent.AgentId == held.AgentId,
+        "SessionEnd" => true,
+        { } name => held.AgentId is null && SettledInSession.Contains(name),
         _ => false,
     };
 

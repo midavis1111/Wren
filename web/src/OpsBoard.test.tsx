@@ -214,7 +214,7 @@ test('a Needs you session names the tool on its line and shows the command once,
 
   const item = sessionItem();
   expect(item.textContent).toContain('Needs you');
-  expect(item.querySelector('.ops-session-detail')?.textContent).toBe('Wants to use Bash:');
+  expect(item.querySelector('.ops-session-detail')?.textContent).toBe('Wants to run Bash:');
   expect(item.querySelector('.ops-request')?.textContent).toBe(command);
   expect(item.textContent!.split(command)).toHaveLength(2);
   // The request is what matters now, not what Claude said before it.

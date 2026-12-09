@@ -183,6 +183,11 @@ public sealed class Simulator
         + "--logger \"trx;LogFileName=low-stock-report.trx\" --results-directory ./artifacts/test-results --collect \"XPlat Code Coverage\" "
         + "-- RunConfiguration.TestSessionTimeout=600000";
 
+    private const string LongCommandDescription = "Run the low-stock report tests";
+
+    // A one-line command, for a permission ask that fits anywhere.
+    private const string ShortCommand = "git status";
+
     private const string TaskListTool = "mcp__ccd_turn__update_plan";
     private const string NoneWorking = "No simulated session is Working";
     private const string NoneRunning = "No simulated run is running";
@@ -341,8 +346,11 @@ public sealed class Simulator
         registerSession("session-working", "A session goes Working", "No simulated session is waiting",
             view => view.State is SessionState.YourTurn or SessionState.NeedsYou, goWorking);
         registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working, goYourTurn);
-        registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working, needYou);
-        registerSession("session-asks", "A session asks to run a command (Allow / Deny on Ops)", NoneWorking, working, ask);
+        registerSession("session-needs-you", "A session Needs you in the terminal (long command, no Ask on Ops)", NoneWorking, working, needYou);
+        registerSession("session-asks", "A session asks to run a command (Allow / Deny on Ops)", NoneWorking, working,
+            session => ask(session, LongCommand, LongCommandDescription));
+        registerSession("session-asks-short", "A session asks to run a short command (git status)", NoneWorking, working,
+            session => ask(session, ShortCommand, "Show the working tree status"));
         registerQuestion("session-question-commit", "A session asks: commit it? (Commit it on Ops)", CommitQuestion);
         registerQuestion("session-question-merge", "A session asks: merge it? (Merge / Not yet)", MergeQuestion);
         registerQuestion("session-question-push", "A session asks: push it? (Push / Not yet)", "Committed on the branch.\n\nWant me to push it?");
@@ -472,7 +480,7 @@ public sealed class Simulator
                 SourceStatus.Degraded => "Sessions is already degraded",
                 _ => "Sessions is broken",
             },
-            () => _mode.SimulatedBoard.Sweep(LivenessReport.Unreadable));
+            () => _mode.SweepSimulated(LivenessReport.Unreadable));
         register("source-sessions-breaks", "Sessions breaks (an event Wren can’t read)", OpsArea, SourcesGroup,
             () => sessionsStatus() == SourceStatus.Broken ? "Sessions is already broken" : null,
             () => _mode.SimulatedBoard.MarkNotUnderstood());
@@ -483,7 +491,7 @@ public sealed class Simulator
                 // An event Wren understands ends broken, even one the board has no use for; a process check that
                 // reads its files again ends degraded.
                 _mode.SimulatedBoard.Apply(new SessionEvent("sim-source", "Notification", Repos[0].Name, "", NotificationType: "idle_prompt"));
-                _mode.SimulatedBoard.Sweep(LivenessReport.Off);
+                _mode.SweepSimulated(LivenessReport.Off);
             });
         registerSource(Polled.LocalGit, "local-git", "Local git");
         registerSource(Polled.GitHub, "github", "GitHub");
@@ -551,7 +559,7 @@ public sealed class Simulator
         var (morningWord, wren) = (Repos[2], Repos[3]);
         var needing = start(morningWord.Name, SessionSamples[2].Branch, SessionSamples[2].Prompt);
         goWorking(needing);
-        ask(needing);
+        ask(needing, LongCommand, LongCommandDescription);
         var committing = start(wren.Name, SessionSamples[3].Branch, SessionSamples[3].Prompt);
         goWorking(committing);
         question(committing, CommitQuestion);
@@ -718,6 +726,8 @@ public sealed class Simulator
         _accountSlots.Clear();
         _brokenAccounts.Clear();
         _mode.SimulatedBoard.Clear();
+        // The cleared board's process check reads its files again, so the timed sweeps don't make it degraded.
+        _mode.SweepSimulated(LivenessReport.Off);
         _mode.SimulatedSources.Clear();
     }
 
@@ -1081,17 +1091,18 @@ public sealed class Simulator
         LastAssistantMessage = "That’s built and the tests pass. Have a look, and say the word when you want it committed.",
     });
 
+    // The hook's PermissionRequest only, as when it is answered in the terminal: the row goes Needs you, and no Ask is held.
     private void needYou(StartedSession session) =>
         apply(session, "PermissionRequest", hookEvent => hookEvent with { ToolName = "Bash", ToolInput = json(new { command = LongCommand }) });
 
-    // The same PermissionRequest, held as an Ask through the entry point the asks endpoint uses. Nobody waits on its
-    // decision: answering it from Ops is what there is to see. With no page open it isn't held, as for a real one.
-    private void ask(StartedSession session)
+    // A PermissionRequest held as an Ask through the entry point the asks endpoint uses. Nobody waits on its decision:
+    // answering it from Ops is what there is to see. With no page open it isn't held, as for a real one.
+    private void ask(StartedSession session, string command, string description)
     {
         var hookEvent = new SessionEvent(session.Id, "PermissionRequest", session.Repo, session.Branch, Cwd: worktreeOf(session))
         {
             ToolName = "Bash",
-            ToolInput = json(new { command = LongCommand, description = "Run the low-stock report tests" }),
+            ToolInput = json(new { command, description }),
         };
         _mode.SimulatedBoard.OpenAsk(hookEvent);
     }

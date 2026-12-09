@@ -93,12 +93,13 @@ public static class OpsEndpoints
     // A hook event, or a walk event from Workbench (its source says so). Either one Wren can't read gets 400 and marks
     // the Sessions source broken: the hook's or Workbench's format may have changed, and Ops says so rather than quietly
     // showing less.
-    private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders)
+    private static async Task<IResult> receiveEventAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders, TimeProvider clock)
     {
         var posted = await readJsonAsync(request);
         if (posted is { } workbench && WalkEvents.IsFromWorkbench(workbench))
         {
-            if (WalkEvents.Read(workbench) is not { } walkEvent)
+            // The board's own clock: the same TimeProvider it ages walks by.
+            if (WalkEvents.Read(workbench, clock.GetUtcNow()) is not { } walkEvent)
             {
                 board.MarkNotUnderstood();
                 return Results.BadRequest();
@@ -159,7 +160,8 @@ public static class OpsEndpoints
     // a question, is then held until Mike answers it from a page, he answers in the session, the hook goes away, or its
     // limit passes. With no page watching the real board (none open, or every one in test mode), nothing is held.
     // Every way it ends without Mike's answer is no answer, so Claude Code carries on as it would without the hook. Wren
-    // stopping releases it too, at once, rather than holding up the shutdown until the hook is cut off.
+    // stopping releases it too, at once, rather than holding up the shutdown until the hook is cut off. One answered at
+    // once gets its whole answer at once; one held gets its status line at once and its body when the hold ends.
     private static async Task<IResult> holdAskAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders, TimeProvider clock, IHostApplicationLifetime lifetime)
     {
         var hookEvent = await readEventAsync(request);
@@ -172,9 +174,40 @@ public static class OpsEndpoints
         folders.Remember(hookEvent);
         var permission = hookEvent.HookEventName == "PermissionRequest";
         var held = permission ? board.OpenAsk(hookEvent) : board.OpenQuestion(hookEvent);
-        var answer = held is null ? null : await waitAsync(held, board, clock, request.HttpContext.RequestAborted, lifetime.ApplicationStopping);
         // The hook reads a permission ask's decision, or a question's reply, and nothing else.
-        return permission ? Results.Ok(new PermissionAnswer(answer)) : Results.Ok(new QuestionAnswer(answer));
+        object answerOf(string? answer) => permission ? new PermissionAnswer(answer) : new QuestionAnswer(answer);
+        if (held is null)
+            return permission ? Results.Ok(new PermissionAnswer(null)) : Results.Ok(new QuestionAnswer(null));
+
+        // Held: the status line and headers go at once, and only the body waits on Mike. The hook gives Wren's status
+        // line about a second, so a Wren that takes the connection but hangs (a debugger, a lock, a slow save) costs a
+        // session's turn end a second, never the whole wait.
+        var context = request.HttpContext;
+        var response = context.Response;
+        response.StatusCode = StatusCodes.Status200OK;
+        response.ContentType = "application/json; charset=utf-8";
+        try
+        {
+            await response.StartAsync(context.RequestAborted);
+            // StartAsync only fixes the headers; the flush puts them on the wire, so the hook sees its status line now.
+            await response.Body.FlushAsync(context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException)
+        {
+            // The hook went before the headers did: the wait below sees it and releases the Ask.
+        }
+        var body = answerOf(await waitAsync(held, board, clock, context.RequestAborted, lifetime.ApplicationStopping));
+        try
+        {
+            await JsonSerializer.SerializeAsync(response.Body, body, body.GetType(), BoardJson, context.RequestAborted);
+            await response.Body.FlushAsync(context.RequestAborted);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException)
+        {
+            // The hook went: nobody is left to read the answer.
+        }
+        // The status and body are already sent.
+        return Results.Empty;
     }
 
     // Waits for a held Ask's answer; null when it times out, the hook goes away or Wren stops first.
