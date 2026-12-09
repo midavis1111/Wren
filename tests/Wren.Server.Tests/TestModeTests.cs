@@ -274,7 +274,7 @@ public sealed partial class TestModeTests : IAsyncLifetime
         string[] expected =
         [
             "session-start", "session-start-same-branch", "session-working", "session-your-turn", "session-needs-you", "session-asks", "session-asks-short",
-            "session-question-commit", "session-question-merge", "session-question-push", "session-question-other", "session-question-released",
+            "session-asks-question", "session-question-commit", "session-question-merge", "session-question-push", "session-question-other", "session-question-released",
             "session-question-times-out", "session-fails",
             "session-tasks", "session-task-advance", "subagent-start", "subagent-stop", "session-tool", "session-ends", "session-last-known",
         ];

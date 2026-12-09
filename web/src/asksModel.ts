@@ -46,8 +46,20 @@ export function toolWords(tool: string | null): string {
   return `Wants to ${COMMAND_TOOLS.has(tool) ? 'run' : 'use'} ${tool}`;
 }
 
-/** The pop-up's and open card's title: what the tool wants, else Re: the session's prompt, else its branch. */
+/** The tool Claude asks Mike a question with: its ask is answered in the session, never from Ops (#52). */
+export const USER_QUESTION_TOOL = 'AskUserQuestion';
+
+/** Whether an Ask is Claude's AskUserQuestion: shown as a question, with no buttons. */
+export function isUserQuestion(ask: AskView): boolean {
+  return ask.kind === 'permission' && ask.tool === USER_QUESTION_TOOL;
+}
+
+/**
+ * The pop-up's and open card's title: what the tool wants, else Re: the session's prompt, else its branch. An
+ * AskUserQuestion is titled as a question is, its own words being below the title.
+ */
 export function askTitle(ask: AskView): string {
+  if (isUserQuestion(ask)) return ask.prompt !== null ? `Re: ${ask.prompt}` : 'Claude has a question';
   if (ask.kind === 'permission') return toolWords(ask.tool);
   if (ask.prompt !== null) return `Re: ${ask.prompt}`;
   return ask.branch || 'detached';

@@ -183,7 +183,7 @@ describe('runLines and edgeColumns (T8)', () => {
   test('a repo whose only Ask has timed out keeps its column but is not put first', () => {
     const timedOut: AskView = {
       id: 'q1', sessionId: 's9', branch: 'main', kind: 'question', tool: null, text: 'Commit it?', buttons: [],
-      openedAt: ago(300), state: 'timedOut', prompt: null, message: null,
+      openedAt: ago(300), state: 'timedOut', prompt: null, message: null, options: null, more: null,
     };
     const board: Board = {
       repos: [

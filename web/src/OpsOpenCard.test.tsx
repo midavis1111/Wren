@@ -32,6 +32,8 @@ function ask(fields: Partial<AskView> = {}): AskView {
     state: 'open',
     prompt: null,
     message: null,
+    options: null,
+    more: null,
     ...fields,
   };
 }

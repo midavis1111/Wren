@@ -351,6 +351,8 @@ public sealed class Simulator
             session => ask(session, LongCommand, LongCommandDescription));
         registerSession("session-asks-short", "A session asks to run a short command (git status)", NoneWorking, working,
             session => ask(session, ShortCommand, "Show the working tree status"));
+        registerSession("session-asks-question", "A session asks Mike a question (AskUserQuestion: answered in the session)", NoneWorking, working,
+            session => askTool(session, AskKeys.UserQuestionTool, json(UserQuestionSample)));
         registerQuestion("session-question-commit", "A session asks: commit it? (Commit it on Ops)", CommitQuestion);
         registerQuestion("session-question-merge", "A session asks: merge it? (Merge / Not yet)", MergeQuestion);
         registerQuestion("session-question-push", "A session asks: push it? (Push / Not yet)", "Committed on the branch.\n\nWant me to push it?");
@@ -1097,15 +1099,44 @@ public sealed class Simulator
 
     // A PermissionRequest held as an Ask through the entry point the asks endpoint uses. Nobody waits on its decision:
     // answering it from Ops is what there is to see. With no page open it isn't held, as for a real one.
-    private void ask(StartedSession session, string command, string description)
+    private void ask(StartedSession session, string command, string description) => askTool(session, "Bash", json(new { command, description }));
+
+    private void askTool(StartedSession session, string tool, JsonElement input)
     {
         var hookEvent = new SessionEvent(session.Id, "PermissionRequest", session.Repo, session.Branch, Cwd: worktreeOf(session))
         {
-            ToolName = "Bash",
-            ToolInput = json(new { command, description }),
+            ToolName = tool,
+            ToolInput = input,
         };
         _mode.SimulatedBoard.OpenAsk(hookEvent);
     }
+
+    // Two questions, as Claude asks them: a long first one, so a card folds it, then one more.
+    private static readonly object UserQuestionSample = new
+    {
+        questions = new object[]
+        {
+            new
+            {
+                question = "The low-stock report can go on the dashboard as its own panel, or as a column on the inventory table that is already there. Which should it be?",
+                header = "Report placement",
+                multiSelect = false,
+                options = new object[]
+                {
+                    new { label = "Own panel", description = "A new panel above the table" },
+                    new { label = "Table column", description = "A column on the existing table" },
+                    new { label = "Both", description = "The panel, and the column too" },
+                },
+            },
+            new
+            {
+                question = "Should it email the buyer when stock runs low?",
+                header = "Email",
+                multiSelect = false,
+                options = new object[] { new { label = "Yes" }, new { label = "No" } },
+            },
+        },
+    };
 
     // A Working session's turn ends on a question: a Stop through the entry point the asks endpoint uses, held as a
     // question Ask with the buttons its words give. Nobody waits on its answer; with no page open it isn't held.

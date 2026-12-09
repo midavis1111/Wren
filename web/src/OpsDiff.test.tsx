@@ -29,6 +29,8 @@ const question: AskView = {
   state: 'open',
   prompt: 'Build the report',
   message: 'Built it.\n\nShall I commit it?',
+  options: null,
+  more: null,
 };
 
 const board: Board = {

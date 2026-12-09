@@ -1,10 +1,13 @@
+using System.Text.RegularExpressions;
+
 namespace Wren.Server;
 
 /// <summary>
 /// Reads a UserPromptSubmit's prompt (#50): what Mike typed, once the desktop app's leading system-reminder blocks are set
-/// aside, and whether the desktop app or another session started the turn instead: a quiet turn.
+/// aside, and whether the desktop app or another session started the turn instead: a quiet turn. For a card, the
+/// wrapper tags the desktop app adds are taken off too (#52).
 /// </summary>
-public static class TurnPrompts
+public static partial class TurnPrompts
 {
     private const string ReminderOpen = "<system-reminder";
     private const string ReminderClose = "</system-reminder>";
@@ -32,6 +35,27 @@ public static class TurnPrompts
         }
         return rest.ToString();
     }
+
+    /// <summary>
+    /// The prompt as a card shows it (#52): every whole system-reminder block taken out wherever it is, and each
+    /// pasted_content pair's tags taken off with the pasted text kept, then trimmed. Only those two tags: any other text
+    /// in angle brackets (<c>List&lt;string&gt;</c>, <c>&lt;T&gt;</c>), and a tag with no closing one, stays as typed. Null stays null.
+    /// </summary>
+    public static string? WithoutTags(string? prompt)
+    {
+        if (prompt is null)
+            return null;
+        var shown = ReminderBlock().Replace(prompt, "");
+        shown = PastedBlock().Replace(shown, match => match.Groups["text"].Value);
+        return shown.Trim();
+    }
+
+    // The opening tag alone or with attributes, never a longer tag name ("<system-reminders>"), to its closing tag.
+    [GeneratedRegex(@"<system-reminder(?:\s[^<>]*)?>.*?</system-reminder>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex ReminderBlock();
+
+    [GeneratedRegex(@"<pasted_content(?:\s[^<>]*)?>(?<text>.*?)</pasted_content>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    private static partial Regex PastedBlock();
 
     /// <summary>
     /// Whether a prompt, already without its reminders, opens a quiet turn. Only its start counts, so Mike quoting a

@@ -20,7 +20,7 @@ import {
   type ShownState,
   type WorkItem,
 } from './opsModel';
-import { toolWords } from './asksModel';
+import { USER_QUESTION_TOOL, toolWords } from './asksModel';
 import { taskProgress, type Board, type SourceView } from './sessionBoard';
 import { accountHref, repoSettingsHref, type OpsCantRead, type OpsPointer, type Provider } from './settingsModel';
 import { TIME_ZONE, formatAge, formatClock } from './time';
@@ -71,6 +71,7 @@ function sessionDetail(item: ShownSession, now: Date): string {
     const ask = session.request;
     // The command itself is in the amber box under the row, so it is shown once.
     if (!ask?.tool) return 'Asks permission';
+    if (ask.tool === USER_QUESTION_TOOL) return 'Has a question';
     return `${toolWords(ask.tool)}${ask.detail ? ':' : ''}`;
   }
   if (shown === 'failed') return failure?.message ?? failure?.error ?? 'The turn stopped on an error.';
@@ -123,11 +124,20 @@ export function SessionRow({ item, now, children }: { item: ShownSession; now: D
   );
 }
 
-/** The command a Needs you session asks to run, whole, in an amber box. */
+/**
+ * The command a Needs you session asks to run, whole, in an amber box. A question Claude asks (#52) is its header and
+ * question, folded to two lines.
+ */
 export function RequestBlock({ item }: { item: ShownSession }) {
-  const detail = item.shown === 'needsYou' ? item.session.request?.detail : null;
-  if (!detail) return null;
-  return <div className="ops-request">{detail}</div>;
+  const request = item.shown === 'needsYou' ? item.session.request : null;
+  if (!request?.detail) return null;
+  if (request.tool !== USER_QUESTION_TOOL) return <div className="ops-request">{request.detail}</div>;
+  // Folded inside the box's padding, so no sliver of a third line shows below the two.
+  return (
+    <div className="ops-request" data-kind="question">
+      <span className="ops-request-words">{request.detail}</span>
+    </div>
+  );
 }
 
 /** A piece of work: its branch, its GitHub issue, and its Airtable ticket when the issue names one. */

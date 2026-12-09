@@ -14,7 +14,7 @@ import {
   type AskView,
   type WalkView,
 } from './opsApi';
-import { askLabel, askTitle, nextOnStack, stackOf, toolWords } from './asksModel';
+import { askLabel, askTitle, isUserQuestion, nextOnStack, stackOf, toolWords } from './asksModel';
 import { EdgeLine } from './EdgeLine';
 import { columnNames, runLines } from './edgeModel';
 import type { Board } from './sessionBoard';
@@ -39,6 +39,44 @@ const FOLD_LINES = 3;
 /** Whether a question's text starts folded, behind Show all. */
 function foldsText(text: string): boolean {
   return text.length > FOLD_CHARACTERS || text.split('\n').length > FOLD_LINES;
+}
+
+// An AskUserQuestion's header and question fold to two lines (#52): the header, then the question's first line.
+const ASKED_FOLD_CHARACTERS = 100;
+const ASKED_FOLD_LINES = 2;
+
+/** Whether an AskUserQuestion's words may not fit their two lines, so a card away from Ops offers Show all. */
+function foldsAsked(text: string): boolean {
+  return text.length > ASKED_FOLD_CHARACTERS || text.split('\n').length > ASKED_FOLD_LINES;
+}
+
+/**
+ * Claude's AskUserQuestion (#52): its first question's header and question, folded to two lines unless `open`, its
+ * options' labels as plain text (it is answered in the session, never here), and how many more questions it asks.
+ */
+function AskedQuestion({ ask, open, id }: { ask: AskView; open: boolean; id?: string }) {
+  const options = ask.options ?? [];
+  return (
+    <div className="ops-asked">
+      <p id={id} className="ops-asked-text" data-open={open ? 'true' : 'false'}>
+        {ask.text}
+      </p>
+      {options.length > 0 && (
+        <ul className="ops-asked-options" aria-label="Options">
+          {options.map((label, index) => (
+            // Two options can share a label: each keys on its place.
+            <li key={index}>{label}</li>
+          ))}
+        </ul>
+      )}
+      {ask.more && <p className="ops-asked-more">{ask.more}</p>}
+    </div>
+  );
+}
+
+/** Where an AskUserQuestion's buttons would be: it is answered in the session. */
+function AnswerInSession() {
+  return <p className="ops-ask-refused">Answer in the session</p>;
 }
 
 /** Why an Ask can no longer be answered here: the board's refusal words, or 'gone' when it left the board unseen. */
@@ -143,6 +181,7 @@ function AskCard({
   const answering = useAnswering(ask, armAfterMs, card, (state) => onRefused(ask, state), undefined, `${ask.id}@${uncovered}`);
   const label = askLabel(ask);
   const timedOut = ask.state === 'timedOut';
+  const userQuestion = isUserQuestion(ask);
   // Item 6: Allow only beside a command shown whole. Its buttons change when it stops or starts fitting: they arm again.
   const fits = useFitsThreeLines(command, ask.text, answering.rearm);
   const whole = ask.kind !== 'permission' || fits || opened;
@@ -204,6 +243,16 @@ function AskCard({
           {ask.prompt !== null && <p className="ops-ask-prompt">Re: {ask.prompt}</p>}
           <Folded as="p" className="ops-ask-question" text={ask.text} onToggle={answering.rearm} />
         </>
+      ) : userQuestion ? (
+        <>
+          <AskedQuestion ask={ask} open={opened} id={commandId} />
+          {/* On Ops a tap opens the whole question; elsewhere it opens in place. */}
+          {!onOpen && foldsAsked(ask.text) && (
+            <button type="button" className="ops-ask-more" aria-expanded={opened} aria-controls={commandId} onClick={() => setOpened(!opened)}>
+              {opened ? 'Show less' : 'Show all'}
+            </button>
+          )}
+        </>
       ) : (
         <>
           <p className="ops-ask-tool">{toolWords(ask.tool)}</p>
@@ -227,8 +276,8 @@ function AskCard({
           )}
         </>
       )}
-      {timedOut ? (
-        <p className="ops-ask-refused">Answer in the session</p>
+      {timedOut || userQuestion ? (
+        <AnswerInSession />
       ) : refused !== null ? (
         <p className="ops-ask-refused" role="status">
           {refusedWords(refused)}
@@ -330,6 +379,7 @@ function AskPopup({
   // can't be counted for sure, so no permission ask is allowed from the pop-up: Allow waits for the open card, where
   // the whole command shows.
   const permission = ask.kind === 'permission';
+  const userQuestion = isUserQuestion(ask);
 
   // Its own 8 seconds, waiting while held; refused, it stays long enough for the words to be read.
   useEffect(() => {
@@ -368,14 +418,20 @@ function AskPopup({
       >
         <span className="ops-popup-label">{label.words}</span>
         <span className="ops-popup-title">{askTitle(ask)}</span>
-        <span className="ops-popup-quote" data-kind={ask.kind}>
-          {ask.text}
-        </span>
+        {userQuestion ? (
+          <AskedQuestion ask={ask} open={false} />
+        ) : (
+          <span className="ops-popup-quote" data-kind={ask.kind}>
+            {ask.text}
+          </span>
+        )}
       </div>
       {refused !== null ? (
         <p className="ops-ask-refused" role="status">
           {refusedWords(refused)}
         </p>
+      ) : userQuestion ? (
+        <AnswerInSession />
       ) : (
         <div className="ops-ask-buttons">
           {permission ? (
@@ -475,6 +531,7 @@ function OpenCard({
   // Item 9: what moves is the repo's column's own run lines, in its order; what has finished isn't moving.
   const moving = runLines(repo, feeds, now, walks).filter((line) => line.state !== 'passed');
   const message = ask.kind === 'question' ? (ask.message ?? ask.text) : ask.text;
+  const userQuestion = isUserQuestion(ask);
 
   return (
     <div className="ops-open-cover">
@@ -508,8 +565,8 @@ function OpenCard({
           {diff ? (
             <DiffPane key={ask.sessionId} sessionId={ask.sessionId} />
           ) : (
-            <div className="ops-open-message" data-kind={ask.kind} tabIndex={0} aria-label="Claude’s message">
-              {message}
+            <div className="ops-open-message" data-kind={userQuestion ? 'question' : ask.kind} tabIndex={0} aria-label="Claude’s message">
+              {userQuestion ? <AskedQuestion ask={ask} open /> : message}
             </div>
           )}
           {stopped !== null && (
@@ -517,9 +574,13 @@ function OpenCard({
               {refusedWords(stopped)}
             </p>
           )}
-          <div className="ops-ask-buttons">
-            <AskButtons ask={ask} disabled={stopped !== null || answering.sending || !answering.armed} onAnswer={answering.answer} />
-          </div>
+          {userQuestion ? (
+            stopped === null && <AnswerInSession />
+          ) : (
+            <div className="ops-ask-buttons">
+              <AskButtons ask={ask} disabled={stopped !== null || answering.sending || !answering.armed} onAnswer={answering.answer} />
+            </div>
+          )}
           {ask.kind === 'question' && <ReplyBox reply={reply} setReply={setReply} answering={answering} stopped={stopped !== null} />}
           <FailedLine failed={answering.failed} />
         </div>

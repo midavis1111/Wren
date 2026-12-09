@@ -89,6 +89,14 @@ export interface AskView {
    * permission ask (its `text` is already whole), and on a question caught from the next-step box with no "?" message.
    */
   message: string | null;
+  /**
+   * An AskUserQuestion's first question's option labels, in order (#52): shown as text, never buttons. Its `text` is
+   * that question's header and question (a line break between), and its `buttons` are empty: it is answered in the
+   * session. Null on any other ask.
+   */
+  options: string[] | null;
+  /** An AskUserQuestion's other questions, in words ("+1 more question"); null with one, and on any other ask. */
+  more: string | null;
 }
 
 /** What became of an answer. */
