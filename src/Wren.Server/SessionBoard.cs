@@ -635,7 +635,11 @@ public sealed partial class SessionBoard
         switch (sessionEvent.HookEventName)
         {
             case "SessionStart":
-                // A new session waits for its first prompt; an auto-compact happens mid-turn; a resumed one is back.
+                // A new session waits for its first prompt; an auto-compact happens mid-turn. A resume is the desktop app
+                // relaunching a session Mike only clicked on, so it adds nothing and revives nothing: the session's next
+                // real event brings it back.
+                if (sessionEvent.Source == "resume")
+                    return null;
                 var started = known is null
                     ? sessionEvent.Source == "compact" ? SessionState.Working : SessionState.YourTurn
                     : known.State == SessionState.Ended ? SessionState.YourTurn : known.State;
