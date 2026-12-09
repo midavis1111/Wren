@@ -10,6 +10,10 @@ exceptions: they can wait for Mike's answer from Ops (see "Answering from Ops" b
 origin sends nothing. Every error is swallowed and it always exits 0, so Wren being off never slows or fails a
 session. `WREN_PORT` changes the port.
 
+It reports only to the release Wren on 5170, Mike's real board. Dev Wren (5171) gets no real session events; it
+uses Test mode (see `docs/setup/release.md`). The global entries below run the script from the main checkout, which
+stays on `main`, so a branch in a worktree never changes the hook every session runs.
+
 ## Installing it
 
 This is a change to `C:\Users\midav\.claude\settings.json`, made only once Mike approves. Merge these entries

@@ -8,8 +8,14 @@ namespace Wren.Server;
 /// </summary>
 public static class WrenApp
 {
-    /// <summary>The port Wren listens on when config doesn't set <c>Wren:Port</c>.</summary>
-    public const int DefaultPort = 5170;
+    /// <summary>
+    /// The port Wren listens on when config doesn't set <c>Wren:Port</c>: dev's, so a Wren with no settings never takes
+    /// the release's 5170 (set in appsettings.Release.json).
+    /// </summary>
+    public const int DefaultPort = 5171;
+
+    /// <summary>The port Wren listens on: <c>Wren:Port</c>, or <see cref="DefaultPort"/> when config doesn't set it.</summary>
+    public static int PortFrom(IConfiguration configuration) => configuration.GetValue("Wren:Port", DefaultPort);
 
     /// <summary>
     /// Builds the configured Wren app from command-line arguments: loopback only, on the
@@ -19,7 +25,7 @@ public static class WrenApp
     public static WebApplication Create(string[] args, Action<WebApplicationBuilder>? configure = null)
     {
         var builder = WebApplication.CreateBuilder(args);
-        var port = builder.Configuration.GetValue("Wren:Port", DefaultPort);
+        var port = PortFrom(builder.Configuration);
         configure?.Invoke(builder);
 
         // TryAdd, so a test's clock or process check set in configure wins.

@@ -3,7 +3,10 @@ namespace Wren.Server;
 /// <summary>
 /// Ops's settings, from config section <c>Wren:Ops</c>. Tests change them through the builder hook.
 /// </summary>
-/// <param name="DataFolder">The folder for the saved board; <c>%LOCALAPPDATA%\Wren</c> by default.</param>
+/// <param name="DataFolder">
+/// The folder for the saved board, accounts and watched repos, with environment variables expanded. Dev's
+/// <c>%LOCALAPPDATA%\Wren-dev</c> by default; the release sets <c>%LOCALAPPDATA%\Wren</c> in appsettings.Release.json.
+/// </param>
 /// <param name="SweepInterval">How often sessions are aged and their processes checked; 30 seconds by default.</param>
 /// <param name="CheckProcesses">False turns the process check off (the browser tests' server posts made-up sessions).</param>
 /// <param name="LocalGitInterval">How often the watched repos' folders are read; 10 seconds by default.</param>
@@ -26,8 +29,8 @@ public sealed record OpsOptions(
         var folder = section.GetValue<string?>("DataFolder");
         return new OpsOptions(
             string.IsNullOrWhiteSpace(folder)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wren")
-                : folder,
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wren-dev")
+                : Environment.ExpandEnvironmentVariables(folder),
             section.GetValue("SweepInterval", TimeSpan.FromSeconds(30)),
             section.GetValue("CheckProcesses", true),
             section.GetValue("LocalGitInterval", TimeSpan.FromSeconds(10)),
