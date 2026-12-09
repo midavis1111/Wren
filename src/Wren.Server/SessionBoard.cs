@@ -432,9 +432,22 @@ public sealed partial class SessionBoard
 
             closeAsk(askId, AskState.Answered, answer);
             var sessionId = held.View.SessionId;
+            var now = _clock.GetUtcNow();
             var waiting = held.View.Kind == AskKind.Question ? SessionState.YourTurn : SessionState.NeedsYou;
-            if (_sessions.TryGetValue(sessionId, out var session) && session.State == waiting)
-                _sessions[sessionId] = session with { State = SessionState.Working, StateSince = _clock.GetUtcNow(), Request = null };
+            // A session still holding another permission ask (a parallel subagent's) stays Needs you.
+            var stillAsking = _openAsks.Values.Any(other => other.View.SessionId == sessionId && other.View.Kind == AskKind.Permission);
+            if (_sessions.TryGetValue(sessionId, out var session))
+            {
+                // A denied tool never runs, so the session isn't doing it; an allowed one starts now. Only the main
+                // thread's own tool is shown, so only its ask touches it.
+                var doing = held.View.Kind != AskKind.Permission || held.AgentId is not null || session.Doing is null ? session.Doing
+                    : key == AskKeys.Deny ? null
+                    : session.Doing with { Since = now };
+                if (session.State == waiting && !stillAsking)
+                    _sessions[sessionId] = session with { State = SessionState.Working, StateSince = now, Request = null, Doing = doing };
+                else
+                    _sessions[sessionId] = session with { Doing = doing };
+            }
             changedBoard(save: true);
             return (AnswerOutcome.Answered, AskState.Answered);
         }
@@ -622,13 +635,12 @@ public sealed partial class SessionBoard
     // the Ask for that same call (same thread, tool and input), never a parallel call that needed no asking.
     //
     // A question is held while the session's own thread is stopped, so its next prompt, or a tool of its own running or
-    // failing, means Mike answered there; a background subagent's tools don't. Any permission request means the session
-    // has moved on to something else to ask.
+    // failing, or asking permission, means Mike answered there; a background subagent's tools and permission requests
+    // don't: it carries on while the main thread waits on Mike.
     private static bool settles(HeldAsk held, SessionEvent sessionEvent) => held.View.Kind == AskKind.Question
         ? sessionEvent.HookEventName switch
         {
-            "UserPromptSubmit" or "PostToolUse" or "PostToolUseFailure" => sessionEvent.AgentId is null,
-            "PermissionRequest" => true,
+            "UserPromptSubmit" or "PostToolUse" or "PostToolUseFailure" or "PermissionRequest" => sessionEvent.AgentId is null,
             { } name => SettledInSession.Contains(name),
             _ => false,
         }

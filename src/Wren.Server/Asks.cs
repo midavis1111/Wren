@@ -140,8 +140,8 @@ public static partial class AskKeys
     public static string AnswerOf(AskKind kind, string key) => kind == AskKind.Question ? Sentences[key] : key;
 
     /// <summary>
-    /// A question's buttons, read from its final sentence alone (the text after the last ".", "!" or "?" before the
-    /// closing "?"), so a line saying what was done ("Committed as abc123.") never picks them. Only the plain verbs
+    /// A question's buttons, read from its final sentence alone (the text after the last ".", "!" or "?" followed by
+    /// white space, before the closing "?"), so a line saying what was done ("Committed as abc123.") never picks them. Only the plain verbs
     /// count, each a whole word in any case: commit gives Commit it alone, merge Merge / Not yet, push Push / Not yet.
     /// A sentence naming none of them, or more than one ("Commit and push?"), gets Yes / Not yet. Other forms
     /// ("committed", "commits", "pushing") and words that only contain one ("recommit", "pushover") don't count.
@@ -156,12 +156,16 @@ public static partial class AskKeys
             : [Push, NotYet];
     }
 
-    // The text after the last sentence end before the question's own closing mark.
+    // The text after the last sentence end before the question's own closing mark. A sentence ends at a ".", "!" or "?"
+    // with white space after it, so the dot in a file name ("OpsEdge.tsx") or a version ("v1.2") doesn't end one.
     private static string finalSentence(string question)
     {
         var body = question.TrimEnd().TrimEnd('?', '.', '!');
-        return body[(body.LastIndexOfAny(['.', '!', '?']) + 1)..];
+        return SentenceEnd().Matches(body).LastOrDefault() is { } end ? body[(end.Index + end.Length)..] : body;
     }
+
+    [GeneratedRegex(@"[.!?]\s")]
+    private static partial System.Text.RegularExpressions.Regex SentenceEnd();
 
     /// <summary>
     /// Mike's reply as it goes to Claude: trimmed, one line of 1 to <see cref="ReplyLimit"/> characters. Null when it

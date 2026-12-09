@@ -103,6 +103,60 @@ public sealed class AskTests : IAsyncLifetime
         Assert.Equal("working", BoardStream.Session(board, "s-1")!.Value.GetProperty("state").GetString());
     }
 
+    /// <summary>Answering one of a session's two held asks leaves it Needs you: the other still waits on Mike.</summary>
+    [Fact]
+    public async Task Answering_one_of_two_asks_leaves_the_session_needing_you()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var main = postAskAsync(server, permission("s-1", command: "dotnet test"));
+        var agent = postAskAsync(server, withAgent(permission("s-1", command: "git push"), "agent-1"));
+        var board = await stream.BoardWhereAsync(view => asks(view).Count == 2);
+        var mainId = idOf(asks(board).Single(ask => ask.GetProperty("text").GetString() == "dotnet test"));
+
+        await answerAsync(server, mainId, "allow");
+
+        Assert.Equal("allow", (await main.WaitAsync(TimeSpan.FromSeconds(5))).Decision);
+        board = await stream.BoardWhereAsync(view => asks(view).Count == 1);
+        Assert.Equal("needsYou", BoardStream.Session(board, "s-1")!.Value.GetProperty("state").GetString());
+        await answerAsync(server, idOf(asks(board)[0]), "deny");
+        await agent.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>
+    /// A denied tool never runs, so the session stops showing it; an allowed one starts when Mike allows it, so its time
+    /// counts from then.
+    /// </summary>
+    [Theory]
+    [InlineData("deny")]
+    [InlineData("allow")]
+    public async Task Answering_sets_what_the_session_is_doing(string key)
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var server = await startAsync(builder => builder.Services.AddSingleton<TimeProvider>(clock));
+        await using var stream = await BoardStream.OpenAsync(server);
+        await postEventAsync(server, SessionEvents.Event("UserPromptSubmit", "s-1"));
+        await postEventAsync(server, SessionEvents.Event("PreToolUse", "s-1", fields: new { tool_name = "Bash", tool_input = new { command = "dotnet test" } }));
+        var held = postAskAsync(server, permission("s-1"));
+        var id = idOf(await openAskAsync(stream, "s-1"));
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await answerAsync(server, id, key);
+
+        await held.WaitAsync(TimeSpan.FromSeconds(5));
+        var board = await stream.BoardWhereAsync(view => asks(view).Count == 0);
+        var doing = BoardStream.Session(board, "s-1")!.Value.GetProperty("doing");
+        if (key == "deny")
+        {
+            Assert.Equal(JsonValueKind.Null, doing.ValueKind);
+        }
+        else
+        {
+            Assert.Equal("dotnet test", doing.GetProperty("target").GetString());
+            Assert.Equal(clock.GetUtcNow(), doing.GetProperty("since").GetDateTimeOffset());
+        }
+    }
+
     /// <summary>Eval 1: an unknown or closed Ask id gets 409 with its state, and every other held hook is unchanged.</summary>
     [Fact]
     public async Task An_unknown_or_closed_ask_gets_409_and_other_held_asks_are_unchanged()

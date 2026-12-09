@@ -327,6 +327,9 @@ public sealed class QuestionAskTests : IAsyncLifetime
     [InlineData("Should I recommit the fixture?", "yes,notYet")]
     [InlineData("Is the emerged plan right?", "yes,notYet")]
     [InlineData("Is that commitment ok?", "yes,notYet")]
+    [InlineData("Shall I commit the change to OpsEdge.tsx?", "commit")]
+    [InlineData("Want me to push v1.2?", "push,notYet")]
+    [InlineData("Updated README.md. Merge it?", "merge,notYet")]
     public void The_buttons_are_read_from_the_question(string question, string expected) =>
         Assert.Equal(expected.Split(','), AskKeys.ButtonsFor(question));
 
@@ -493,7 +496,7 @@ public sealed class QuestionAskTests : IAsyncLifetime
         var id = idOf(await openAskAsync(stream, "s-1"));
 
         var clock = Stopwatch.StartNew();
-        await postEventAsync(server, SessionEvents.Event(hookEventName, "s-1", fields: new { tool_name = "Bash", tool_input = new { command = "git status" }, prompt = "Yes", agent_id = hookEventName == "PermissionRequest" ? "agent-1" : null }));
+        await postEventAsync(server, SessionEvents.Event(hookEventName, "s-1", fields: new { tool_name = "Bash", tool_input = new { command = "git status" }, prompt = "Yes" }));
         var answer = await held.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1), $"Took {clock.Elapsed}.");
@@ -520,7 +523,10 @@ public sealed class QuestionAskTests : IAsyncLifetime
         Assert.Equal("Yes, push it.", (await second.WaitAsync(TimeSpan.FromSeconds(5))).Reply);
     }
 
-    /// <summary>E7: a subagent's tool running, another session's events and a subagent stopping leave the question held.</summary>
+    /// <summary>
+    /// E7: a subagent's tool running or asking permission, another session's events and a subagent stopping leave the
+    /// question held: a background subagent carries on while the main thread waits on Mike.
+    /// </summary>
     [Fact]
     public async Task A_subagents_tool_and_other_sessions_leave_the_question_held()
     {
@@ -531,6 +537,7 @@ public sealed class QuestionAskTests : IAsyncLifetime
 
         await postEventAsync(server, SessionEvents.Event("PostToolUse", "s-1", fields: new { tool_name = "Read", tool_input = new { file_path = "a.cs" }, agent_id = "agent-1" }));
         await postEventAsync(server, SessionEvents.Event("PostToolUseFailure", "s-1", fields: new { tool_name = "Bash", tool_input = new { command = "x" }, agent_id = "agent-1" }));
+        await postEventAsync(server, SessionEvents.Event("PermissionRequest", "s-1", fields: new { tool_name = "Bash", tool_input = new { command = "dotnet test" }, agent_id = "agent-1" }));
         await postEventAsync(server, SessionEvents.Event("SubagentStop", "s-1", fields: new { agent_id = "agent-1" }));
         await postEventAsync(server, SessionEvents.Event("UserPromptSubmit", "s-2"));
         await postEventAsync(server, SessionEvents.Event("Stop", "s-2", fields: new { last_assistant_message = "Done." }));
