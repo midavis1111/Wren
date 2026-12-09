@@ -9,7 +9,8 @@ import { useDialogFocus } from './dialogFocus';
 import { OpsBoard, sessionAnchor } from './OpsBoard';
 import { SettingsPage } from './Settings';
 import { TestPage } from './TestPage';
-import { dismissFailure, useBoard, waitingCount, type FailureView } from './sessionBoard';
+import { dismissFailure, useBoard, type FailureView } from './sessionBoard';
+import { openAskCount } from './asksModel';
 
 /** The page for each built tool, keyed `<area id>/<tool id>`. A built tool without one has an empty content area. */
 const toolPages: Record<string, () => ReactNode> = {};
@@ -27,7 +28,7 @@ interface ShellProps {
 export function Shell({ registry, page }: ShellProps) {
   const layout = useLayout();
   const status = useServerStatus();
-  // One board stream per window, in every area: the Waiting count and failure pop-ups show everywhere.
+  // One board stream per window, in every area: the Ops badge and failure pop-ups show everywhere.
   const { board, sources, streamDown, testMode } = useBoard();
   const nav = useMemo(() => buildNavigation(registry), [registry]);
   const area = nav.find((candidate) => candidate.id === page.areaId);
@@ -50,7 +51,7 @@ export function Shell({ registry, page }: ShellProps) {
 
   // The Settings button goes to Settings' page, and isn't shown while it has no built tool.
   const settingsHref = nav.find((candidate) => candidate.id === 'settings')?.href;
-  const shared = { nav, activeAreaId: area?.id, status, settingsHref, waiting: waitingCount(board) };
+  const shared = { nav, activeAreaId: area?.id, status, settingsHref, waiting: openAskCount(board) };
 
   return (
     <>
@@ -70,7 +71,7 @@ interface LayoutProps {
   status: ServerStatus;
   /** Where the Settings button goes; no button while Settings has no built tool. */
   settingsHref?: string;
-  /** How many sessions are Waiting, shown on the Ops tab. */
+  /** How many Asks are open across every repo, shown on the Ops tab (#46). */
   waiting: number;
   area?: NavArea;
   tool?: NavTool;
@@ -191,7 +192,7 @@ function mainAreas(nav: NavArea[]) {
 
 /**
  * One area in the top bar or rail: a link once it is built (a built tool, or Ops' session board), in its color;
- * dimmed and not clickable until then. Ops carries the Waiting count.
+ * dimmed and not clickable until then. Ops carries the badge: the open Asks, a bare number.
  */
 function AreaItem({ area, active, iconSize, waiting }: { area: NavArea; active: boolean; iconSize: number; waiting: number }) {
   const count = area.id === 'ops' && waiting > 0 ? waiting : 0;
@@ -199,7 +200,11 @@ function AreaItem({ area, active, iconSize, waiting }: { area: NavArea; active: 
     <>
       <AreaIcon area={area.id} size={iconSize} />
       {area.name}
-      {count > 0 && <span className="waiting-count">{count} waiting</span>}
+      {count > 0 && (
+        <span className="waiting-count" title={`${count} ${count === 1 ? 'ask' : 'asks'} waiting on you`}>
+          {count}
+        </span>
+      )}
     </>
   );
 

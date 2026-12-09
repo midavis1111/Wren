@@ -45,17 +45,22 @@ if (process.env.TEST_WORKER_INDEX === undefined) {
 
 // Pop-ups, the Waiting count and the source's health are shared by every window, so those tests run on their
 // own, one at a time, after the rest. So do the tests that add accounts to the real host, and test mode's, which
-// swaps every window to simulated data.
-const sharedBoard = /(shared-board|settings-real|ops-sources|test-mode)\.spec\.ts/;
+// swaps every window to simulated data. So do the Edge's Ask cards: a card disarms whenever it moves, so another
+// test's column coming or going beside it can swallow the tap (and their columns narrow everyone else's).
+const sharedBoard = /(shared-board|settings-real|ops-sources|test-mode|ops-asks|ops-edge)\.spec\.ts/;
 
 export default defineConfig({
   testDir: './e2e',
+  // Eval 13 (#48): once the whole run is over, check Wren only ever read GitHub and AWS.
+  globalTeardown: './e2e/readOnlyTeardown.ts',
   fullyParallel: true,
   reporter: 'list',
   use: {
     baseURL,
     // Mike's own browser, so no Playwright browser download is needed.
     channel: 'msedge',
+    // A normal window: under 760px tall is the Edge's strip (#48), which a test asks for by setting 2560×720 itself.
+    viewport: { width: 1600, height: 1000 },
   },
   projects: [
     { name: 'pages', testIgnore: sharedBoard },

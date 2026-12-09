@@ -214,15 +214,33 @@ function aws(request, response, body) {
   return send(response, 400, { __type: 'UnknownOperationException' }, 'application/x-amz-json-1.1');
 }
 
+// Every call Wren made, for eval 13 (#48): Wren only reads. GitHub gets its method and path; AWS (always a POST) the
+// operation it names, from the RPC path, the JSON target or the query's Action, or null when it names none.
+const seen = [];
+
+function operationOf(request, body) {
+  const fromPath = /\/operation\/([A-Za-z]+)$/.exec(request.url ?? '')?.[1];
+  const fromTarget = request.headers['x-amz-target']?.split('.').pop();
+  const fromQuery = /(?:^|&)Action=([A-Za-z]+)/.exec(body)?.[1];
+  return fromPath ?? fromTarget ?? fromQuery ?? null;
+}
+
 createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
   const chunks = [];
   request.on('data', (chunk) => chunks.push(chunk));
   request.on('end', () => {
     const body = Buffer.concat(chunks).toString('utf8');
+    // The test run's own reads of what was seen, and the health check, aren't Wren's.
+    if (url.pathname === '/api/health') return send(response, 200, { status: 'ok' });
+    if (url.pathname === '/api/seen') return send(response, 200, seen);
     // AWS calls are POSTs (STS at the root, CodePipeline under /service); everything else is GitHub's REST API.
-    if (request.method === 'POST') aws(request, response, body);
-    else if (url.pathname === '/api/health') send(response, 200, { status: 'ok' });
-    else github(request, response, url);
+    if (request.method === 'POST') {
+      seen.push({ to: 'aws', method: 'POST', operation: operationOf(request, body) });
+      aws(request, response, body);
+    } else {
+      seen.push({ to: 'github', method: request.method, path: url.pathname });
+      github(request, response, url);
+    }
   });
 }).listen(port, '127.0.0.1');

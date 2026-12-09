@@ -183,6 +183,7 @@ public sealed class Simulator
     private const string TaskListTool = "mcp__ccd_turn__update_plan";
     private const string NoneWorking = "No simulated session is Working";
     private const string NoneRunning = "No simulated run is running";
+    private const string NoQuestion = "No simulated session is asking a question";
 
     // How long ago a restored session last reported: the "last known, N min ago" on its row.
     private static readonly TimeSpan RestoredAgo = TimeSpan.FromMinutes(12);
@@ -280,6 +281,10 @@ public sealed class Simulator
     private static readonly (string Branch, string Prompt) SiteSecond = ("issue-325", "Show the engraving preview on the product page");
     private static readonly (string Branch, string Prompt) MorningWordSecond = ("issue-61", "Add the weekly summary email");
 
+    // What a simulated session says when its turn ends on a commit or a merge question.
+    private const string CommitQuestion = "That’s built and the tests pass.\n\nShall I commit it?";
+    private const string MergeQuestion = "The branch is reviewed and CI is green.\n\nMerge it into main?";
+
     private static readonly IReadOnlyList<(string Id, string Name)> Areas = [(OpsArea, "Ops"), (WorkArea, "Work")];
 
     private readonly TestMode _mode;
@@ -334,6 +339,17 @@ public sealed class Simulator
             view => view.State is SessionState.YourTurn or SessionState.NeedsYou, goWorking);
         registerSession("session-your-turn", "A session goes Your turn", NoneWorking, working, goYourTurn);
         registerSession("session-needs-you", "A session Needs you (long command)", NoneWorking, working, needYou);
+        registerSession("session-asks", "A session asks to run a command (Allow / Deny on Ops)", NoneWorking, working, ask);
+        registerQuestion("session-question-commit", "A session asks: commit it? (Commit it on Ops)", CommitQuestion);
+        registerQuestion("session-question-merge", "A session asks: merge it? (Merge / Not yet)", MergeQuestion);
+        registerQuestion("session-question-push", "A session asks: push it? (Push / Not yet)", "Committed on the branch.\n\nWant me to push it?");
+        registerQuestion("session-question-other", "A session asks something else (Yes / Not yet)", "The low-stock report is on the dashboard.\n\nShould I add a CSV export too?");
+        register("session-question-released", "A session’s question is answered in the session", OpsArea, SessionsGroup,
+            () => openQuestion() is null ? NoQuestion : null,
+            () => apply(openQuestion()!.Value.Session, "UserPromptSubmit", hookEvent => hookEvent with { Prompt = "Yes, go ahead." }));
+        register("session-question-times-out", "A session’s question times out (Answer in the session)", OpsArea, SessionsGroup,
+            () => openQuestion() is null ? NoQuestion : null,
+            () => _mode.SimulatedBoard.CloseAsk(openQuestion()!.Value.AskId, AskState.TimedOut));
         registerSession("session-fails", "A session’s turn fails (rate limit)", NoneWorking, working,
             session => apply(session, "StopFailure", hookEvent => hookEvent with
             {
@@ -351,6 +367,12 @@ public sealed class Simulator
         registerSession("subagent-stop", "A subagent stops", "No simulated session has a subagent running",
             view => view.Subagents > 0,
             session => apply(session, "SubagentStop", hookEvent => hookEvent with { AgentId = "sim-agent" }));
+        registerSession("session-tool", "A session runs a tool (what it is doing now, on the Edge)", NoneWorking, working, session =>
+        {
+            var (tool, input) = ToolSamples[_toolsUsed % ToolSamples.Count];
+            _toolsUsed++;
+            startTool(session, tool, input(session), TimeSpan.Zero);
+        });
         registerSession("session-ends", "A session ends", "No simulated session is still going",
             view => view.State != SessionState.Ended,
             session => apply(session, "SessionEnd"));
@@ -473,7 +495,8 @@ public sealed class Simulator
 
         registerScenario("busy-afternoon", "Busy afternoon", "Four repos, one of them quiet, with seven sessions, runs and pipelines, loaded at once.",
             new ScenarioStep(TimeSpan.Zero, busyAfternoon));
-        registerScenario("quiet-morning", "Quiet morning", "Nothing running and no sessions.");
+        registerScenario("quiet-morning", "Quiet morning", "Nothing running and no sessions; the last runs finished a while ago.",
+            new ScenarioStep(TimeSpan.Zero, quietMorning));
         registerScenario("deploy-to-live", "Deploy from branch to live", "One branch travels its repo’s whole path, over a minute and a half.",
             [
                 step(0, "session-start", "session-working", "git-unpushed"),
@@ -486,6 +509,36 @@ public sealed class Simulator
             step(10, "run-advances", "run-fails"),
             step(20, "pipeline-advances", "build-fails"),
             step(30, "account-github-breaks"));
+        registerScenario("edge-working", "Edge: working",
+            "Four repos with sessions running tools, Morning Word’s three workflows, a slow end-to-end run and a deploy, loaded at once.",
+            new ScenarioStep(TimeSpan.Zero, edgeWorking));
+        registerScenario("edge-failed-and-waiting", "Edge: failed and waiting",
+            "The site’s end-to-end run failed and the inventory’s production deploy waits on its approval, loaded at once.",
+            new ScenarioStep(TimeSpan.Zero, edgeFailedAndWaiting));
+        registerScenario("new-ask-while-two-wait", "A new ask while two wait",
+            "Morning Word Needs you and Wren asks to commit; three seconds later a merge question pops up on Morning Word.",
+            new ScenarioStep(TimeSpan.Zero, twoWait),
+            new ScenarioStep(TimeSpan.FromSeconds(3), newAskArrives));
+    }
+
+    // A new ask while two wait, its first step: Morning Word asks to run Bash, and Wren asks to commit.
+    private void twoWait()
+    {
+        var (morningWord, wren) = (Repos[2], Repos[3]);
+        var needing = start(morningWord.Name, SessionSamples[2].Branch, SessionSamples[2].Prompt);
+        goWorking(needing);
+        ask(needing);
+        var committing = start(wren.Name, SessionSamples[3].Branch, SessionSamples[3].Prompt);
+        goWorking(committing);
+        question(committing, CommitQuestion);
+    }
+
+    // Its second step: a merge question on Morning Word, stacked behind the Needs you.
+    private void newAskArrives()
+    {
+        var merging = start(Repos[2].Name, MorningWordSecond.Branch, MorningWordSecond.Prompt);
+        goWorking(merging);
+        question(merging, MergeQuestion);
     }
 
     /// <summary>The mode, and the catalog with what can apply right now.</summary>
@@ -635,6 +688,7 @@ public sealed class Simulator
         _fetchedAt.Clear();
         _mergedBranches.Clear();
         _worktreesAdded = 0;
+        _toolsUsed = 0;
         _reading.Clear();
         _accountSlots.Clear();
         _brokenAccounts.Clear();
@@ -734,6 +788,114 @@ public sealed class Simulator
         runPipeline(morningWord.Pipelines[0]);
         _pipelines[^1] = onStage(_pipelines[^1], 2) with { StartedAt = now - TimeSpan.FromMinutes(3), StageSince = now - TimeSpan.FromSeconds(50) };
     }
+
+    // Quiet morning: nothing running anywhere, and runs that finished a while ago, for the Edge's "Last finished"
+    // (#48, board 1). None finished in the last 10 minutes, so none gets a line of its own.
+    private void quietMorning()
+    {
+        var now = _clock.GetUtcNow();
+        (SimulatedWorkflow Workflow, RunStatus Status, SimulatedRepo Repo, string Branch, int MinutesAgo)[] finished =
+        [
+            (Ci, RunStatus.Passed, Repos[2], Repos[2].DeployBranches[0], 34),
+            (Workflows[1], RunStatus.Passed, Repos[0], Repos[0].DeployBranches[0], 52),
+            (Ci, RunStatus.Passed, Repos[1], Repos[1].DeployBranches[0], 75),
+            (Ci, RunStatus.Passed, Repos[3], Repos[3].DeployBranches[0], 140),
+        ];
+        foreach (var (workflow, status, repo, branch, minutesAgo) in finished)
+        {
+            addRun(workflow, status, repo.Name, branch);
+            _runs[^1] = _runs[^1] with { StartedAt = now - TimeSpan.FromMinutes(minutesAgo + 5), FinishedAt = now - TimeSpan.FromMinutes(minutesAgo) };
+        }
+    }
+
+    // Edge: working (#48, board 2): four repos with sessions doing things, and runs one line each. Morning Word runs
+    // three workflows at once (one queued, one passed two minutes ago); the site's end-to-end run is slow, at 18 min
+    // against its usual 6.
+    private void edgeWorking()
+    {
+        var (site, inventory, morningWord, wren) = (Repos[0], Repos[1], Repos[2], Repos[3]);
+        var now = _clock.GetUtcNow();
+
+        var testing = start(inventory.Name, SessionSamples[0].Branch, SessionSamples[0].Prompt);
+        goWorking(testing);
+        startTool(testing, "Bash", new { command = "dotnet test LaurensHope.Inventory.slnx", description = "Run the tests" }, TimeSpan.FromMinutes(3));
+        var planning = start(inventory.Name, "issue-150", "Add the reorder button to the low-stock report");
+        goWorking(planning);
+        newTaskList(planning);
+        taskList(planning, new { advance = true });
+        apply(planning, "SubagentStart", hookEvent => hookEvent with { AgentId = "sim-agent" });
+        // A tool ran and finished: between tools it reads Thinking.
+        startTool(planning, "Grep", new { pattern = "LowStock" }, TimeSpan.Zero);
+        apply(planning, "PostToolUse", hookEvent => hookEvent with { ToolName = "Grep", ToolInput = json(new { pattern = "LowStock" }) });
+
+        var editing = start(site.Name, SessionSamples[1].Branch, SessionSamples[1].Prompt);
+        goWorking(editing);
+        startTool(editing, "Edit", new { file_path = $@"{worktreeOf(editing)}\Checkout\GiftCard.cs", old_string = "a", new_string = "b" }, TimeSpan.FromMinutes(1));
+
+        var reading = start(morningWord.Name, SessionSamples[2].Branch, SessionSamples[2].Prompt);
+        goWorking(reading);
+        startTool(reading, "Read", new { file_path = $@"{worktreeOf(reading)}\src\ReadingPlan.ts" }, TimeSpan.FromSeconds(20));
+
+        var building = start(wren.Name, SessionSamples[3].Branch, SessionSamples[3].Prompt);
+        goWorking(building);
+        startTool(building, "Bash", new { command = "npm run build --prefix web" }, TimeSpan.FromMinutes(2));
+
+        addRun(Ci, RunStatus.Running, inventory.Name, testing.Branch);
+        _runs[^1] = _runs[^1] with { Job = 1, StartedAt = now - TimeSpan.FromMinutes(2) };
+        addRun(Workflows[1], RunStatus.Running, site.Name, editing.Branch);
+        _runs[^1] = _runs[^1] with { Step = 2, StartedAt = now - TimeSpan.FromMinutes(18) };
+        addRun(Ci, RunStatus.Running, morningWord.Name, reading.Branch);
+        _runs[^1] = _runs[^1] with { StartedAt = now - TimeSpan.FromMinutes(1) };
+        addRun(Workflows[1], RunStatus.Queued, morningWord.Name, reading.Branch);
+        _runs[^1] = _runs[^1] with { StartedAt = now - TimeSpan.FromMinutes(1) };
+        addRun(Workflows[2], RunStatus.Passed, morningWord.Name, reading.Branch);
+        _runs[^1] = _runs[^1] with { StartedAt = now - TimeSpan.FromMinutes(9), FinishedAt = now - TimeSpan.FromMinutes(2) };
+
+        runPipeline(site.Pipelines[0]);
+        _pipelines[^1] = onStage(_pipelines[^1], 1) with { StartedAt = now - TimeSpan.FromMinutes(4), StageSince = now - TimeSpan.FromMinutes(2) };
+    }
+
+    // Edge: failed and waiting (#48, board 7): the site's end-to-end run failed after 4 minutes, and the inventory's
+    // production deploy has waited 38 minutes on its approval. Each line opens its page; nothing approves.
+    private void edgeFailedAndWaiting()
+    {
+        var (site, inventory) = (Repos[0], Repos[1]);
+        var now = _clock.GetUtcNow();
+
+        var fixing = start(site.Name, SessionSamples[1].Branch, SessionSamples[1].Prompt);
+        goWorking(fixing);
+        startTool(fixing, "Read", new { file_path = $@"{worktreeOf(fixing)}\Checkout\GiftCard.cs" }, TimeSpan.FromMinutes(1));
+        var reporting = start(inventory.Name, SessionSamples[0].Branch, SessionSamples[0].Prompt);
+        goWorking(reporting);
+        startTool(reporting, "Edit", new { file_path = $@"{worktreeOf(reporting)}\Reports\LowStockReport.cs", old_string = "a", new_string = "b" }, TimeSpan.FromMinutes(2));
+
+        addRun(Workflows[1], RunStatus.Failed, site.Name, fixing.Branch);
+        _runs[^1] = _runs[^1] with { Step = 2, StartedAt = now - TimeSpan.FromMinutes(9), FinishedAt = now - TimeSpan.FromMinutes(5) };
+        addRun(Ci, RunStatus.Running, inventory.Name, reporting.Branch);
+        _runs[^1] = _runs[^1] with { StartedAt = now - TimeSpan.FromMinutes(2) };
+
+        runPipeline(inventory.Pipelines[1]);
+        _pipelines[^1] = onStage(_pipelines[^1], approvalOf(_pipelines[^1])) with { StartedAt = now - TimeSpan.FromMinutes(46), StageSince = now - TimeSpan.FromMinutes(38) };
+    }
+
+    // A tool starting on a session's own thread, `ago` before now: the hook's PreToolUse, which the Edge reads as what
+    // the session is doing now.
+    private void startTool(StartedSession session, string tool, object input, TimeSpan ago)
+    {
+        _mode.SimulatedBoard.Apply(
+            new SessionEvent(session.Id, "PreToolUse", session.Repo, session.Branch, ToolName: tool, ToolInput: json(input), Cwd: worktreeOf(session)),
+            _clock.GetUtcNow() - ago);
+    }
+
+    // The tools "A session runs a tool" goes round, as Edge boards show them.
+    private static readonly IReadOnlyList<(string Tool, Func<StartedSession, object> Input)> ToolSamples =
+    [
+        ("Bash", _ => new { command = "dotnet test", description = "Run the tests" }),
+        ("Edit", session => new { file_path = $@"{worktreeOf(session)}\Reports\LowStockReport.cs", old_string = "a", new_string = "b" }),
+        ("Read", session => new { file_path = $@"{worktreeOf(session)}\Checkout\GiftCard.cs" }),
+        ("Grep", _ => new { pattern = "LowStock" }),
+    ];
+    private int _toolsUsed;
 
     // Bad day's first step: a session Working on each of three repos, with CI running and a deploy under way on
     // Morning Word, whose accounts stay live through what follows.
@@ -856,6 +1018,36 @@ public sealed class Simulator
 
     private void needYou(StartedSession session) =>
         apply(session, "PermissionRequest", hookEvent => hookEvent with { ToolName = "Bash", ToolInput = json(new { command = LongCommand }) });
+
+    // The same PermissionRequest, held as an Ask through the entry point the asks endpoint uses. Nobody waits on its
+    // decision: answering it from Ops is what there is to see. With no page open it isn't held, as for a real one.
+    private void ask(StartedSession session)
+    {
+        var hookEvent = new SessionEvent(session.Id, "PermissionRequest", session.Repo, session.Branch, Cwd: worktreeOf(session))
+        {
+            ToolName = "Bash",
+            ToolInput = json(new { command = LongCommand, description = "Run the low-stock report tests" }),
+        };
+        _mode.SimulatedBoard.OpenAsk(hookEvent);
+    }
+
+    // A Working session's turn ends on a question: a Stop through the entry point the asks endpoint uses, held as a
+    // question Ask with the buttons its words give. Nobody waits on its answer; with no page open it isn't held.
+    private void registerQuestion(string id, string label, string message) =>
+        registerSession(id, label, NoneWorking, working, session => question(session, message));
+
+    private void question(StartedSession session, string message) => _mode.SimulatedBoard.OpenQuestion(
+        new SessionEvent(session.Id, "Stop", session.Repo, session.Branch, LastAssistantMessage: message, Cwd: worktreeOf(session), StopHookActive: false));
+
+    // The newest open question on the simulated board, and the simulated session asking it; null when none is.
+    private (StartedSession Session, string AskId)? openQuestion()
+    {
+        var question = _mode.SimulatedBoard.Current().Repos.SelectMany(row => row.Asks)
+            .Where(ask => ask is { Kind: AskKind.Question, State: AskState.Open })
+            .OrderBy(ask => ask.OpenedAt)
+            .LastOrDefault(ask => _sessions.Any(session => session.Id == ask.SessionId));
+        return question is null ? null : (_sessions.First(session => session.Id == question.SessionId), question.Id);
+    }
 
     private void newTaskList(StartedSession session) =>
         taskList(session, new { items = TaskSample.Select((content, index) => new { content, status = index == 0 ? TaskLists.InProgress : TaskLists.Pending }) });
@@ -1052,17 +1244,26 @@ public sealed class Simulator
             [.. finished.Select(run => new FinishedRun(run.Workflow.File, run.Branch, run.Status == RunStatus.Passed, run.FinishedAt!.Value, headSha(run)))]);
     }
 
+    // How many passing runs a simulated workflow's usual time comes from: a full history, as the real reader reads.
+    private const int UsualRuns = 10;
+
+    // The region the simulated AWS account reads in, for the pipelines' console pages.
+    private const string Region = "us-west-2";
+
     // One run as the real reader reports it: no job or step while queued, a usual time only while running, and how
     // long it ran once failed. GitHub gives no failure message, so neither does this.
     private static ActionsRun shown(StartedRun run)
     {
         if (run.Status == RunStatus.Queued)
-            return new ActionsRun(run.Id, run.Workflow.File, run.Branch, "queued", null, null, run.StartedAt, null, null, null);
+            return new ActionsRun(run.Id, run.Workflow.File, run.Branch, "queued", null, null, run.StartedAt, null, null, null, ActionsRun.PageOf(run.Repo, run.Id), 0);
         var job = run.Workflow.Jobs[run.Job];
         var step = new ActionsStep(job.Steps[run.Step], run.Step + 1, job.Steps.Count);
         return run.Status == RunStatus.Running
-            ? new ActionsRun(run.Id, run.Workflow.File, run.Branch, "running", job.Name, step, run.StartedAt, run.Workflow.UsualSeconds, null, null)
-            : new ActionsRun(run.Id, run.Workflow.File, run.Branch, "failed", job.Name, step, run.StartedAt, null, (int)Math.Max(0, (run.FinishedAt!.Value - run.StartedAt).TotalSeconds), null);
+            ? new ActionsRun(
+                run.Id, run.Workflow.File, run.Branch, "running", job.Name, step, run.StartedAt, run.Workflow.UsualSeconds, null, null, ActionsRun.PageOf(run.Repo, run.Id), UsualRuns)
+            : new ActionsRun(
+                run.Id, run.Workflow.File, run.Branch, "failed", job.Name, step, run.StartedAt, null, (int)Math.Max(0, (run.FinishedAt!.Value - run.StartedAt).TotalSeconds), null,
+                ActionsRun.PageOf(run.Repo, run.Id), 0);
     }
 
     // A made-up commit for a run, the same each time it is read.
@@ -1140,7 +1341,8 @@ public sealed class Simulator
             run.Pipeline.Name, run.Pipeline.Branch, succeeded ? "succeeded" : here,
             PipelineTitles[run.Number % PipelineTitles.Count],
             Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(BitConverter.GetBytes(run.Number)))[..7],
-            run.StartedAt, run.FinishedAt, succeeded ? null : run.Stage + 1, stages, failed ? stages[run.Stage].Name : null, run.Error, run.LogLines);
+            run.StartedAt, run.FinishedAt, succeeded ? null : run.Stage + 1, stages, failed ? stages[run.Stage].Name : null, run.Error, run.LogLines,
+            PipelineRunView.PageOf(run.Pipeline.Name, Region));
     }
 
     // Every simulated source's read, reported through the entry points the real readers use. Called under the lock.

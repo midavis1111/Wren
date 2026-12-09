@@ -47,7 +47,7 @@ public sealed record FakeJob(string Name, string Status, string? Conclusion, Fak
 /// <param name="Jobs">Its jobs.</param>
 /// <param name="HeadSha">The commit it ran on.</param>
 /// <param name="Attempt">Which attempt this is: a re-run keeps the id and counts up.</param>
-public sealed record FakeRun(long Id, long WorkflowId, string Path, string Branch, string Status, string? Conclusion, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, FakeJob[] Jobs, string HeadSha = "abc1234", int Attempt = 1);
+public sealed record FakeRun(long Id, long WorkflowId, string Path, string Branch, string Status, string? Conclusion, DateTimeOffset StartedAt, DateTimeOffset UpdatedAt, FakeJob[] Jobs, string HeadSha = "abc1234", int Attempt = 1, string? HtmlUrl = null);
 
 /// <summary>
 /// A small GitHub REST API on a loopback port, for the calls Wren's token check makes. A token it doesn't know is
@@ -197,6 +197,7 @@ public sealed class FakeGitHub : IAsyncLifetime
             updated_at = run.UpdatedAt,
             run_started_at = run.StartedAt,
             run_attempt = run.Attempt,
+            html_url = run.HtmlUrl,
         }),
     };
 

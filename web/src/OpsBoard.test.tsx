@@ -59,7 +59,26 @@ test('before the first board arrives, it says it is connecting, never that nothi
   expect(screen.queryByText('No Claude sessions are running')).toBeNull();
 });
 
-for (const layout of ['normal', 'strip'] as const) {
+test('strip: an empty board says nothing is running, how many repos Wren watches, and what finished last', () => {
+  show(board([]), {
+    layout: 'strip',
+    feeds: {
+      localGit: { status: 'fresh', since: minutesAgo(5), readAt: minutesAgo(0), problem: null, data: { 'a/one': { repo: 'a/one', status: 'ok', since: null, problem: null, against: 'main', lastFetchAt: null, mergedBranches: null, folders: [] } } },
+      github: { status: 'fresh', since: minutesAgo(5), readAt: minutesAgo(0), problem: null, data: { 'a/one': { runs: [], passed: null, finished: [{ workflow: 'ci.yml', branch: 'main', passed: true, at: minutesAgo(40), headSha: 'abc' }] } } },
+      aws: { status: 'notConnected' },
+    },
+  });
+
+  const card = screen.getByRole('region', { name: 'Nothing running' });
+  expect(card.textContent).toContain('No Claude sessions, runs or walks right now. Wren is watching 1 repo; they show up here the moment something starts.');
+  const finished = within(screen.getByRole('list', { name: 'Last finished' })).getAllByRole('listitem');
+  expect(finished.map((line) => line.textContent)).toEqual(['ci.yml · oneActionPassed40 min ago']);
+  // No summary panel on the Edge: no headline count, clock or pills.
+  expect(screen.queryByText('waiting on you')).toBeNull();
+  expect(screen.queryByRole('list', { name: 'Sources' })).toBeNull();
+});
+
+for (const layout of ['normal'] as const) {
   test(`${layout}: an empty board says no sessions are running, with a zero count and no empty quiet line`, () => {
     show(board([]), { layout });
 
@@ -102,7 +121,7 @@ for (const layout of ['normal', 'strip'] as const) {
 }
 
 test('with only ended sessions, it says none are running and still lists the quiet repos', () => {
-  show(board([{ repo: 'a/done', sessions: [session({ id: 'e', state: 'ended' })] }]), { layout: 'strip' });
+  show(board([{ repo: 'a/done', sessions: [session({ id: 'e', state: 'ended' })] }]));
 
   expect(screen.getByText('No Claude sessions are running')).toBeTruthy();
   expect(screen.getByText('1 quiet repo').parentElement?.textContent).toContain('a/done · no live sessions');
@@ -126,7 +145,7 @@ for (const layout of ['normal', 'strip'] as const) {
     expect(repoNames()).toEqual(['d/needs', 'c/failed', 'b/turn', 'a/working']);
   });
 
-  test(`${layout}: repos with nothing live collapse to one quiet line`, () => {
+  test(`${layout}: a repo with nothing live gets no column${layout === 'normal' ? ' and collapses to one quiet line' : ''}`, () => {
     show(
       board([
         { repo: 'a/live', sessions: [session({ id: 'l' })] },
@@ -136,7 +155,7 @@ for (const layout of ['normal', 'strip'] as const) {
     );
 
     expect(repoNames()).toEqual(['a/live']);
-    expect(screen.getByText('1 quiet repo').parentElement?.textContent).toContain('b/done · no live sessions');
+    if (layout === 'normal') expect(screen.getByText('1 quiet repo').parentElement?.textContent).toContain('b/done · no live sessions');
   });
 }
 
@@ -166,7 +185,6 @@ test('two failed turns read as two of the waiting', () => {
       ],
       { failures: [failure('f1', 'a/one'), failure('f2', 'b/two')] },
     ),
-    { layout: 'strip' },
   );
 
   expect(screen.getByText('2 of them failed turns')).toBeTruthy();
@@ -351,97 +369,172 @@ test('a pipeline shows five stages, each with its state and time, and an approva
   expect(pipeline.textContent).toContain('Bin transfer cleanup · a41c9e2 · started 52 min ago');
 });
 
-test('on the strip, up to three repos get full columns', () => {
-  show(board(['a/1', 'b/2', 'c/3'].map((repo) => ({ repo, sessions: [session({ id: repo })] }))), { layout: 'strip' });
-
-  expect(screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim'))).toHaveLength(0);
-});
-
-test('on the strip, with four or five repos, the ones only Working go slim and open their drill-down', () => {
-  show(
-    board([
-      { repo: 'a/needs', sessions: [session({ id: 'n', state: 'needsYou' })] },
-      { repo: 'b/turn', sessions: [session({ id: 't', state: 'yourTurn' })] },
-      { repo: 'c/work', sessions: [session({ id: 'w1' })] },
-      { repo: 'd/work', sessions: [session({ id: 'w2' })] },
-    ]),
-    { layout: 'strip' },
-  );
-
-  const slim = screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim'));
-  expect(slim.map((region) => region.getAttribute('aria-label'))).toEqual(['c/work', 'd/work']);
-  expect(within(slim[0]).getByRole('link').getAttribute('href')).toBe('/ops?repo=c%2Fwork');
-});
-
-test('item 21: on a strip too narrow for every full column, the least urgent goes slim and keeps its state badge', () => {
-  // jsdom has no layout, so give the strip a width: four full columns at 520px don't fit beside a slim one.
+/** jsdom has no layout: gives the strip's column area a width. */
+function stripWidth(width: number) {
   class FixedWidth {
     constructor(private readonly report: ResizeObserverCallback) {}
     observe() {
-      this.report([{ contentRect: { width: 2200 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      this.report([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver);
     }
     disconnect() {}
   }
   vi.stubGlobal('ResizeObserver', FixedWidth);
+}
+
+test('on the strip, every repo gets a column headed by its name and session count, its columns sharing the width', () => {
+  stripWidth(2200);
   try {
     show(
       board([
-        { repo: 'a/needs', sessions: [session({ id: 'n', state: 'needsYou', request: { tool: 'Bash', detail: 'ls' } })] },
-        { repo: 'b/failed', sessions: [session({ id: 'f', state: 'yourTurn' })] },
-        { repo: 'c/turn', sessions: [session({ id: 't1', state: 'yourTurn' })] },
-        { repo: 'd/turn', sessions: [session({ id: 't2', state: 'yourTurn' })] },
-        { repo: 'e/work', sessions: [session({ id: 'w' })] },
-      ], { failures: [failure('f', 'b/failed')] }),
+        { repo: 'a/1', sessions: [session({ id: 'a1' }), session({ id: 'a2' })] },
+        { repo: 'b/2', sessions: [session({ id: 'b1' })] },
+        { repo: 'c/3', sessions: [session({ id: 'c1' })] },
+        { repo: 'd/4', sessions: [session({ id: 'd1' })] },
+      ]),
       { layout: 'strip' },
     );
 
-    const regions = screen.getAllByRole('region').filter((region) => region.classList.contains('ops-repo'));
-    const full = regions.filter((region) => !region.getAttribute('data-slim')).map((region) => region.getAttribute('aria-label'));
-    const slim = regions.filter((region) => region.getAttribute('data-slim'));
-    expect(full).toEqual(['a/needs', 'b/failed', 'c/turn']);
-    expect(slim.map((region) => region.getAttribute('aria-label'))).toEqual(['d/turn', 'e/work']);
-    // The slim column of a repo that needs Mike keeps its badge: the light outline for Your turn.
-    expect(slim[0].getAttribute('data-need')).toBe('yourTurn');
-    expect(slim[0].querySelector('.ops-badge')?.getAttribute('data-state')).toBe('yourTurn');
-    // The full columns sit outside the scroller; only the slim area scrolls.
-    expect(document.querySelector('.ops-strip')?.getAttribute('data-mode')).toBe('split');
-    expect(document.querySelector('.ops-columns')?.querySelectorAll('.ops-repo:not([data-slim])')).toHaveLength(0);
+    const columns = screen.getAllByRole('region').filter((region) => region.classList.contains('edge-column'));
+    expect(columns.map((column) => column.querySelector('.edge-head')?.textContent)).toEqual(['12 sessions', '21 session', '31 session', '41 session']);
+    expect(columns.map((column) => column.style.width)).toEqual(Array(4).fill(`${Math.floor((2200 - 3 * 14) / 4)}px`));
+    expect(screen.queryByRole('button', { name: /more/ })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
   }
 });
 
-test('item 21: a failure pop-up for a repo that went slim opens its drill-down at the session', async () => {
-  class FixedWidth {
-    constructor(private readonly report: ResizeObserverCallback) {}
-    observe() {
-      this.report([{ contentRect: { width: 2200 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
-    }
-    disconnect() {}
+test('on the strip, columns stop narrowing at 420px and the rest sit behind "+N more"', () => {
+  stripWidth(1400);
+  try {
+    show(board(['a/1', 'b/2', 'c/3', 'd/4', 'e/5'].map((repo) => ({ repo, sessions: [session({ id: repo })] }))), { layout: 'strip' });
+
+    const columns = screen.getAllByRole('region').filter((region) => region.classList.contains('edge-column'));
+    expect(columns).toHaveLength(5);
+    expect(Number.parseInt(columns[0].style.width, 10)).toBeGreaterThanOrEqual(420);
+    expect(screen.getByRole('button', { name: 'Show 2 more repos' })).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
   }
-  vi.stubGlobal('ResizeObserver', FixedWidth);
+});
+
+test('on the strip, a session box shows its task, branch, what it is doing now and how far along it is', () => {
+  show(
+    board([
+      {
+        repo: 'a/1',
+        sessions: [
+          session({ id: 'd', lastPrompt: 'Fix the report', branch: 'issue-7-report', doing: { tool: 'Bash', target: 'dotnet test', since: minutesAgo(3) }, doingKnown: true }),
+          session({
+            id: 't',
+            branch: 'issue-9',
+            doingKnown: true,
+            subagents: 1,
+            tasks: [
+              { content: 'Read the code', status: 'completed' },
+              { content: 'Write the test', status: 'in_progress' },
+              { content: 'Make it pass', status: 'pending' },
+            ],
+          }),
+          session({ id: 'n', branch: 'old', lastPrompt: 'Old hook' }),
+        ],
+      },
+    ]),
+    { layout: 'strip' },
+  );
+
+  const box = (id: string) => document.getElementById(`session-${id}`)!;
+  expect(box('d').querySelector('.edge-task')?.textContent).toBe('Fix the report');
+  expect(box('d').querySelector('.edge-branch')?.textContent).toBe('issue-7-report');
+  expect(box('d').querySelector('.edge-doing')?.textContent).toBe('Running dotnet test3 min');
+  expect(box('t').querySelector('.edge-task')?.textContent).toBe('Write the test');
+  expect(box('t').querySelector('.edge-doing')?.textContent).toBe('Thinkingstep 2 of 3 · 1 subagent');
+  // A session whose hook doesn't send PreToolUse can't tell, so it doesn't guess.
+  expect(box('n').querySelector('.edge-doing')?.textContent).toBe('Working1 min');
+});
+
+test('on the strip, a repo with only a failed run gets a column, and its line opens the run on GitHub; nothing offers to approve', () => {
+  show(board([]), {
+    layout: 'strip',
+    feeds: {
+      localGit: { status: 'notConnected' },
+      github: {
+        status: 'fresh',
+        since: minutesAgo(5),
+        readAt: minutesAgo(0),
+        problem: null,
+        data: {
+          'a/ci': {
+            runs: [
+              {
+                workflow: 'ci.yml',
+                branch: 'main',
+                status: 'failed',
+                job: 'test',
+                step: null,
+                startedAt: minutesAgo(10),
+                usualSeconds: null,
+                ranSeconds: 240,
+                failure: null,
+                url: 'https://github.com/a/ci/actions/runs/7',
+                usualRuns: 0,
+              },
+            ],
+            passed: null,
+          },
+        },
+      },
+      aws: {
+        status: 'fresh',
+        since: minutesAgo(5),
+        readAt: minutesAgo(0),
+        problem: null,
+        data: {
+          'a/ci': {
+            pipelines: [
+              {
+                name: 'ci-production',
+                status: 'waiting',
+                title: null,
+                commit: null,
+                startedAt: minutesAgo(40),
+                stages: [{ name: 'Approval', state: 'waiting', seconds: 38 * 60 }],
+                url: 'https://us-west-2.console.aws.amazon.com/codesuite/codepipeline/pipelines/ci-production/view?region=us-west-2',
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const column = screen.getByRole('region', { name: 'a/ci' });
+  expect(within(column).getByText('No Claude sessions')).toBeTruthy();
+  const lines = within(screen.getByRole('list', { name: 'a/ci runs and walks' })).getAllByRole('listitem');
+  expect(lines.map((line) => line.getAttribute('data-state'))).toEqual(['failed', 'waiting']);
+  expect(lines[0].textContent).toContain('ci.yml · testActionFailedafter 4 min');
+  expect(within(lines[0]).getByRole('link', { name: 'Open ci.yml · test' }).getAttribute('href')).toBe('https://github.com/a/ci/actions/runs/7');
+  expect(lines[1].textContent).toContain('ci-productionPipelineApproval38 min');
+  expect(within(lines[1]).getByRole('link', { name: 'Open ci-production' }).getAttribute('target')).toBe('_blank');
+  expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull();
+});
+
+test('a failure pop-up link brings its session into view on the strip, without leaving the dashboard', async () => {
   const start = window.location.href;
   window.history.replaceState(null, '', '/ops#session-f');
   try {
-    const needs = (repo: string) => ({ repo, sessions: [session({ id: repo, state: 'needsYou' as const, request: { tool: 'Bash', detail: 'ls' } })] });
-    const failed = { repo: 'd/failed', sessions: [session({ id: 'f', state: 'yourTurn' })] };
-    const working = { repo: 'e/work', sessions: [session({ id: 'w' })] };
-    show(board([needs('a/1'), needs('b/2'), needs('c/3'), failed, working], { failures: [failure('f', 'd/failed')] }), { layout: 'strip' });
+    show(board([{ repo: 'd/failed', sessions: [session({ id: 'f', state: 'yourTurn' })] }], { failures: [failure('f', 'd/failed')] }), { layout: 'strip' });
 
-    // Four full columns leave no room for e/work's slim one, so three Needs you stay full and d/failed goes
-    // slim: Ops opens its drill-down, at the session.
     const row = await waitFor(() => {
       const found = document.getElementById('session-f');
       expect(found).toBeTruthy();
       return found!;
     });
-    expect(window.location.search).toBe('?repo=d%2Ffailed');
-    expect(window.location.hash).toBe('#session-f');
+    expect(window.location.search).toBe('');
     expect(row.getAttribute('data-state')).toBe('failed');
+    expect(row.querySelector('.edge-doing')?.textContent).toContain('Turn failed');
     await waitFor(() => expect(document.activeElement).toBe(row));
   } finally {
     window.history.replaceState(null, '', start);
-    vi.unstubAllGlobals();
   }
 });
 
@@ -539,11 +632,17 @@ test('a broken account replaces its provider pill with a red pill linking to the
   expect(screen.getByRole('link', { name: 'AWS · personal signed out' }).getAttribute('href')).toBe('/settings?account=aws-personal');
 });
 
-test('the strip gets the pills and no line', () => {
+test('the Edge has no pills: each broken account is one line above the columns, linking to it in Settings', () => {
   localStorage.removeItem(POINTER_HIDDEN_KEY);
   show(pointerBoard(), { layout: 'strip', pointer: brokenPointer() });
 
-  expect(screen.getByRole('link', { name: 'GitHub · work expired' })).toBeTruthy();
+  const notices = [...document.querySelectorAll<HTMLElement>('.edge-notice')];
+  expect(notices.map((notice) => notice.textContent)).toEqual([
+    'GitHub · work expired. Wren can’t read its repos. Check the account in Settings',
+    'AWS · personal signed out. Wren can’t read its repos. Check the account in Settings',
+  ]);
+  expect(within(notices[0]).getByRole('link').getAttribute('href')).toBe('/settings?account=gh-work');
+  expect(screen.queryByRole('list', { name: 'Sources' })).toBeNull();
   expect(document.querySelector('.ops-pointer')).toBeNull();
 });
 

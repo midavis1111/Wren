@@ -12,12 +12,13 @@ namespace Wren.Server.Tests;
 public sealed partial class TestModeTests
 {
     private const string Inventory = "laurens-hope/laurens-hope-inventory";
+    private const string Site = "laurens-hope/laurens-hope-site";
     private const string MorningWord = "midavis1111/MorningWord";
     private const string NeverDeploys = "midavis1111/Wren";
     private const string StagingPipeline = "laurens-hope-inventory-admin-deploy-staging";
     private const string MorningWordPipeline = "morningword-deploy-main";
 
-    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day"];
+    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day", "edge-working", "edge-failed-and-waiting", "new-ask-while-two-wait"];
 
     /// <summary>The path event is in the catalog under Path of work, in Ops; with no branch on this PC it can't apply.</summary>
     [Fact]
@@ -258,6 +259,65 @@ public sealed partial class TestModeTests
         Assert.Empty(pipelinesIn(sources.GetProperty("aws")));
         Assert.Equal(4, sources.GetProperty("localGit").GetProperty("data").EnumerateObject().Count());
         Assert.All(foldersIn(sources.GetProperty("localGit")), entry => Assert.Equal(0, entry.Folder.GetProperty("uncommitted").GetInt32()));
+
+        // The Edge's "Last finished" (#48, board 1): runs that passed a while ago, none in the last 10 minutes.
+        var finished = sources.GetProperty("github").GetProperty("data").GetProperty("repos").EnumerateObject()
+            .SelectMany(repo => repo.Value.GetProperty("finished").EnumerateArray()).ToList();
+        Assert.Equal(4, finished.Count);
+        Assert.All(finished, run => Assert.True(DateTimeOffset.UtcNow - run.GetProperty("at").GetDateTimeOffset() > TimeSpan.FromMinutes(10)));
+    }
+
+    /// <summary>
+    /// Edge: working (#48, board 2): four repos, each with a session running a tool (one between tools, with its task
+    /// list and a subagent); Morning Word's three workflows (running, queued, passed); and the site's slow end-to-end run.
+    /// </summary>
+    [Fact]
+    public async Task Edge_working_shows_sessions_doing_things_and_runs_one_line_each()
+    {
+        var server = await startAsync();
+        await setModeAsync(server, true);
+
+        Assert.Equal(HttpStatusCode.NoContent, await playAsync(server, "edge-working"));
+
+        var sessions = BoardStream.Sessions(await simulatedBoardAsync(server));
+        Assert.Equal(5, sessions.Count);
+        Assert.All(sessions, session => Assert.True(session.GetProperty("doingKnown").GetBoolean()));
+        var doing = sessions.Where(session => session.GetProperty("doing").ValueKind == JsonValueKind.Object)
+            .Select(session => $"{session.GetProperty("doing").GetProperty("tool").GetString()}:{session.GetProperty("doing").GetProperty("target").GetString()}")
+            .Order().ToList();
+        Assert.Equal(["Bash:dotnet test LaurensHope.Inventory.slnx", "Bash:npm run build --prefix web", "Edit:Checkout/GiftCard.cs", "Read:src/ReadingPlan.ts"], doing);
+        var between = Assert.Single(sessions, session => session.GetProperty("doing").ValueKind == JsonValueKind.Null);
+        Assert.Equal(1, between.GetProperty("subagents").GetInt32());
+
+        var sources = await simulatedSourcesAsync(server);
+        var github = sources.GetProperty("github").GetProperty("data").GetProperty("repos");
+        var morningWord = github.GetProperty(MorningWord);
+        Assert.Equal(["running", "queued"], morningWord.GetProperty("runs").EnumerateArray().Select(run => run.GetProperty("status").GetString()).Order().Reverse());
+        Assert.Contains(morningWord.GetProperty("finished").EnumerateArray(), run => run.GetProperty("passed").GetBoolean());
+        var slow = Assert.Single(github.GetProperty(Site).GetProperty("runs").EnumerateArray());
+        Assert.Equal(360, slow.GetProperty("usualSeconds").GetInt32());
+        Assert.True(slow.GetProperty("usualRuns").GetInt32() >= 3);
+        Assert.True(DateTimeOffset.UtcNow - slow.GetProperty("startedAt").GetDateTimeOffset() >= TimeSpan.FromMinutes(18));
+    }
+
+    /// <summary>Edge: failed and waiting (#48, board 7): a failed run with its page, and a deploy waiting on its approval with its.</summary>
+    [Fact]
+    public async Task Edge_failed_and_waiting_has_a_failed_run_and_a_deploy_waiting_on_approval()
+    {
+        var server = await startAsync();
+        await setModeAsync(server, true);
+
+        Assert.Equal(HttpStatusCode.NoContent, await playAsync(server, "edge-failed-and-waiting"));
+
+        var sources = await simulatedSourcesAsync(server);
+        var failed = Assert.Single(runsIn(sources.GetProperty("github")), entry => entry.Run.GetProperty("status").GetString() == "failed");
+        Assert.Equal(Site, failed.Repo);
+        Assert.Equal(240, failed.Run.GetProperty("ranSeconds").GetInt32());
+        Assert.StartsWith($"https://github.com/{Site}/actions/runs/", failed.Run.GetProperty("url").GetString());
+        var waiting = Assert.Single(pipelinesIn(sources.GetProperty("aws")));
+        Assert.Equal("waiting", waiting.Pipeline.GetProperty("status").GetString());
+        Assert.InRange(waiting.Pipeline.GetProperty("stages").EnumerateArray().Single(stage => stage.GetProperty("state").GetString() == "waiting").GetProperty("seconds").GetInt32(), 38 * 60, 38 * 60 + 5);
+        Assert.Contains("console.aws.amazon.com/codesuite/codepipeline/pipelines/", waiting.Pipeline.GetProperty("url").GetString());
     }
 
     /// <summary>
@@ -339,6 +399,57 @@ public sealed partial class TestModeTests
         Assert.Single(accounts, account => account.Value.GetProperty("status").GetString() == "broken");
         Assert.NotEmpty(BoardStream.Sessions(await simulatedBoardAsync(server)));
     }
+
+    /// <summary>
+    /// E12 (#46): A new ask while two wait plays its two steps on the server's clock. At once, Morning Word Needs you
+    /// (Bash) and Wren asks to commit; at 3 seconds a merge question arrives on Morning Word, behind its older Ask. An
+    /// answer moves its session on, as any simulated Ask's does.
+    /// </summary>
+    [Fact]
+    public async Task A_new_ask_while_two_wait_plays_its_two_steps_on_the_clock()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var server = await startWithClockAsync(clock);
+        await setModeAsync(server, true);
+        // A page is watching: with none, nothing would be held.
+        await using var stream = await BoardStream.OpenAsync(server);
+        await modeAsync(stream, true);
+
+        Assert.Equal(HttpStatusCode.NoContent, await playAsync(server, "new-ask-while-two-wait"));
+
+        var first = await stream.BoardWhereAsync(board => openAsksIn(board).Count == 2);
+        var needing = Assert.Single(asksIn(first, MorningWord));
+        Assert.Equal("permission", needing.GetProperty("kind").GetString());
+        Assert.Equal("Bash", needing.GetProperty("tool").GetString());
+        var commit = Assert.Single(asksIn(first, NeverDeploys));
+        Assert.Equal(["commit"], commit.GetProperty("buttons").EnumerateArray().Select(button => button.GetString()));
+
+        // Nothing more until the clock reaches 3 seconds.
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(1, (await stateAsync(server)).GetProperty("playing").GetProperty("step").GetInt32());
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        var second = await stream.BoardWhereAsync(board => openAsksIn(board).Count == 3);
+        var stack = asksIn(second, MorningWord);
+        Assert.Equal(2, stack.Count);
+        Assert.Equal(needing.GetProperty("id").GetString(), stack[0].GetProperty("id").GetString());
+        var merge = stack[1];
+        Assert.Equal("question", merge.GetProperty("kind").GetString());
+        Assert.Equal(["merge", "notYet"], merge.GetProperty("buttons").EnumerateArray().Select(button => button.GetString()));
+        Assert.Contains("?", merge.GetProperty("message").GetString());
+
+        using var answered = await sendAsync(server, HttpMethod.Post, "/api/ops/asks/answer", new { id = merge.GetProperty("id").GetString(), key = "merge" });
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+        var after = await stream.BoardWhereAsync(board => openAsksIn(board).Count == 2);
+        var asker = BoardStream.Sessions(after).Single(session => session.GetProperty("id").GetString() == merge.GetProperty("sessionId").GetString());
+        Assert.Equal("working", asker.GetProperty("state").GetString());
+    }
+
+    private static IReadOnlyList<JsonElement> asksIn(JsonElement board, string repo) =>
+        board.GetProperty("repos").EnumerateArray().Where(row => row.GetProperty("repo").GetString() == repo).SelectMany(row => row.GetProperty("asks").EnumerateArray()).ToList();
+
+    private static IReadOnlyList<JsonElement> openAsksIn(JsonElement board) =>
+        [.. simulatedAsks(board).Where(ask => ask.GetProperty("state").GetString() == "open")];
 
     /// <summary>Starting a scenario while another plays stops the first: the board is cleared and only the new one plays.</summary>
     [Fact]

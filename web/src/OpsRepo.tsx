@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { AskStack, usePopupRepo } from './OpsAsks';
 import { AreaIcon, BackIcon, CheckIcon, CrossIcon, RunningIcon } from './icons';
 import { taskProgress, type Board, type TaskStep } from './sessionBoard';
 import type { Layout } from './layout';
@@ -80,6 +81,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
   const row = board.repos.find((candidate) => candidate.repo === repo);
   const sessions = row ? shownSessions(row, board.failures) : [];
   const groups = byBranch(sessions);
+  const popup = usePopupRepo() === repo;
 
   const sessionsSection = (
     <section className="ops-section" aria-label="Claude sessions">
@@ -125,13 +127,14 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
             <RepoSwitch key={name} board={board} repo={name} />
           ))}
         </nav>
-        <div className="ops-repo-panel" data-need={activity?.need ?? 'none'}>
+        <div className="ops-repo-panel" data-need={activity?.need ?? 'none'} data-popup={popup || undefined}>
           <div className="ops-repo-col">
             <div className="ops-repo-title">
               <h1>{repo}</h1>
               {activity && <NeedLine activity={activity} now={now} />}
             </div>
             <SourceNotices source={board.source} streamDown={streamDown} />
+            <AskStack asks={row?.asks ?? []} repo={repo} now={now} />
             {sessionsSection}
           </div>
           <div className="ops-repo-col">
@@ -165,6 +168,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
       <div className="ops-repo-grid">
         <div className="ops-repo-col">
           <SourceNotices source={board.source} streamDown={streamDown} />
+          <AskStack asks={row?.asks ?? []} repo={repo} now={now} />
           {sessionsSection}
           {actions}
         </div>

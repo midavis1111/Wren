@@ -4,6 +4,9 @@ import { LAYOUTS, postEvent, uniqueRepo } from './opsEvents';
 /** A repo's drill-down: every session it has, whatever the dashboard does with the column. */
 const openRepo = (page: Page, repo: string) => page.goto(`/ops?repo=${encodeURIComponent(repo)}`);
 const sessions = (page: Page) => page.getByRole('main').locator('.ops-session');
+/** The dashboard has drawn: the summary panel on a normal window, the Edge (#48, no summary) on the strip. */
+const dashboardReady = (page: Page, layout: string) =>
+  layout === 'strip' ? expect(page.getByRole('main').locator('.edge')).toBeVisible() : expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
 
 // Ops has no lock (ADR 0001): it opens in every window, in the shell, with no key.
 for (const [layout, size] of LAYOUTS) {
@@ -16,14 +19,16 @@ for (const [layout, size] of LAYOUTS) {
     await expect(page.locator('link[rel~="icon"]').first()).toHaveCount(1);
     const areas = page.getByRole('navigation', { name: 'Areas' });
     await expect(areas.getByRole('link', { name: 'Ops' })).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
-    await expect(page.getByRole('main').getByRole('list', { name: 'Sources' })).toContainText('GitHub · not connected yet');
+    await dashboardReady(page, layout);
+    // The Edge has no source pills (#48); a source not connected yet isn't a problem, so it says nothing.
+    if (layout === 'normal') await expect(page.getByRole('main').getByRole('list', { name: 'Sources' })).toContainText('GitHub · not connected yet');
+    else await expect(page.getByRole('main').getByRole('list', { name: 'Sources' })).toHaveCount(0);
   });
 
   test(`${layout} layout: a posted session shows on an open /ops under its repo, then moves to Your turn`, async ({ page, request }) => {
     await page.setViewportSize(size);
     await page.goto('/ops');
-    await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+    await dashboardReady(page, layout);
     const repo = uniqueRepo(layout);
     const sessionId = `${repo}-session`;
 
@@ -32,13 +37,12 @@ for (const [layout, size] of LAYOUTS) {
     // No reload: the open page gets the change from the board stream.
     const card = page.getByRole('region', { name: repo });
     await expect(card).toContainText('Working');
-    await expect(card.locator('time').first()).toHaveAttribute('title', /^Since \d{1,2}:\d{2} [AP]M CT$/);
+    // The Edge's session box says how long in words, with no clock time (#48).
+    if (layout === 'normal') await expect(card.locator('time').first()).toHaveAttribute('title', /^Since \d{1,2}:\d{2} [AP]M CT$/);
 
     await postEvent(request, 'Stop', sessionId, repo, 'ops-sessions');
 
     await expect(card).toContainText('Your turn');
-    // Other tests' repos share the board, so on the strip this one may go slim (item 21); either kind of
-    // column names the session by its branch.
     await expect(card).toContainText('ops-sessions');
   });
 
@@ -52,7 +56,8 @@ for (const [layout, size] of LAYOUTS) {
 
     await expect(page).toHaveURL(`/ops?repo=${encodeURIComponent(repo)}`);
     await expect(page.getByRole('heading', { level: 1, name: repo })).toBeVisible();
-    await page.getByRole('link', { name: layout === 'strip' ? 'All repos' : 'Ops', exact: true }).click();
+    // The page's own way back, not the Ops tab (which reads just "Ops" with no open Asks).
+    await page.getByRole('main').getByRole('link', { name: layout === 'strip' ? 'All repos' : 'Ops', exact: true }).click();
     await expect(page).toHaveURL(/\/ops$/);
   });
 }
@@ -115,7 +120,7 @@ test('on /ops and a drill-down, nothing loads from any host but Wren itself', as
 
   await page.goto('/ops');
   // Not networkidle: the board stream stays open for as long as the page does.
-  await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+  await expect(page.getByRole('region', { name: repo })).toContainText('Working');
   await page.evaluate(() => document.fonts.ready);
   await openRepo(page, repo);
   await expect(sessions(page)).toHaveCount(1);
@@ -137,6 +142,15 @@ for (const [layout, size] of LAYOUTS) {
     await page.goto('/ops');
 
     const card = page.getByRole('region', { name: repo });
+    if (layout === 'strip') {
+      // The Edge's session box (#48): Needs you, the command it asks to run, and the task; the issue link is in the drill-down.
+      const box = card.locator('.edge-session');
+      await expect(box).toHaveAttribute('data-state', 'needsYou');
+      await expect(box.locator('.edge-doing-words')).toHaveText('Needs you');
+      await expect(box.locator('.ops-request')).toHaveText('git push origin issue-13-detail');
+      await expect(box.locator('.edge-task')).toHaveText('Ship the detail');
+      return;
+    }
     await expect(card).toHaveAttribute('data-need', 'needsYou');
     const session = card.locator('.ops-session');
     await expect(session).toContainText('Needs you');
@@ -154,7 +168,9 @@ for (const [layout, size] of LAYOUTS) {
     await postEvent(request, 'SessionEnd', `${repo}-s`, repo, 'main', { reason: 'prompt_input_exit' });
 
     await page.goto('/ops');
-    await expect(page.locator('.ops-quiet')).toContainText(`${repo} · no live sessions`);
+    await dashboardReady(page, layout);
+    // The Edge has no quiet line (#48): a repo with nothing live simply has no column.
+    if (layout === 'normal') await expect(page.locator('.ops-quiet')).toContainText(`${repo} · no live sessions`);
     await expect(page.getByRole('region', { name: repo })).toHaveCount(0);
 
     await openRepo(page, repo);

@@ -21,8 +21,15 @@ public sealed record ActionsStep(string Name, int Number, int Total);
 /// <param name="UsualSeconds">How long its workflow usually takes: the median of its last 10 passing runs; null with none.</param>
 /// <param name="RanSeconds">How long a failed run ran.</param>
 /// <param name="Failure">The failure's message, when GitHub gives one; null otherwise.</param>
+/// <param name="Url">The run's own page on GitHub.</param>
+/// <param name="UsualRuns">How many passing runs <paramref name="UsualSeconds"/> came from; 0 with none.</param>
 public sealed record ActionsRun(
-    long Id, string Workflow, string Branch, string Status, string? Job, ActionsStep? Step, DateTimeOffset StartedAt, int? UsualSeconds, int? RanSeconds, string? Failure);
+    long Id, string Workflow, string Branch, string Status, string? Job, ActionsStep? Step, DateTimeOffset StartedAt, int? UsualSeconds, int? RanSeconds, string? Failure,
+    string Url, int UsualRuns)
+{
+    /// <summary>A run's own page on GitHub.</summary>
+    public static string PageOf(string repo, long id) => $"https://github.com/{repo}/actions/runs/{id}";
+}
 
 /// <summary>The latest finished run of a workflow on a branch that matters.</summary>
 /// <param name="Workflow">Its workflow file.</param>
@@ -111,7 +118,7 @@ public sealed class GitHubReader(
         public Dictionary<(long Id, int Attempt), (string? Job, ActionsStep? Step)> FailedSteps { get; } = [];
 
         /// <summary>Each workflow's usual time, and when it was read.</summary>
-        public Dictionary<long, (int? Seconds, DateTimeOffset At)> Usual { get; } = [];
+        public Dictionary<long, (int? Seconds, int Runs, DateTimeOffset At)> Usual { get; } = [];
 
         /// <summary>How many answers are kept.</summary>
         public int Count
@@ -371,8 +378,10 @@ public sealed class GitHubReader(
         {
             var queued = run.Status != "in_progress";
             (string? Job, ActionsStep? Step) at = queued ? (null, null) : currentStep(await getAsync<JobsAnswer>(client, cache, accountId, $"repos/{repo.FullName}/actions/runs/{run.Id}/jobs", cancellationToken));
-            var usual = queued ? null : await usualAsync(client, cache, accountId, repo.FullName, run.WorkflowId, cancellationToken);
-            shown.Add(new ActionsRun(run.Id, workflowOf(run), run.HeadBranch!, queued ? "queued" : "running", at.Job, at.Step, run.RunStartedAt ?? run.CreatedAt, usual, null, null));
+            var usual = queued ? (Seconds: null, Runs: 0) : await usualAsync(client, cache, accountId, repo.FullName, run.WorkflowId, cancellationToken);
+            shown.Add(new ActionsRun(
+                run.Id, workflowOf(run), run.HeadBranch!, queued ? "queued" : "running", at.Job, at.Step, run.RunStartedAt ?? run.CreatedAt, usual.Seconds, null, null,
+                run.HtmlUrl ?? ActionsRun.PageOf(repo.FullName, run.Id), usual.Runs));
         }
 
         // The latest finished run of each workflow on each branch that matters.
@@ -392,7 +401,9 @@ public sealed class GitHubReader(
                 cache.FailedSteps[(run.Id, run.RunAttempt)] = failedAt;
             }
             var started = run.RunStartedAt ?? run.CreatedAt;
-            shown.Add(new ActionsRun(run.Id, workflowOf(run), run.HeadBranch!, "failed", failedAt.Job, failedAt.Step, started, null, (int)Math.Max(0, (run.UpdatedAt - started).TotalSeconds), null));
+            shown.Add(new ActionsRun(
+                run.Id, workflowOf(run), run.HeadBranch!, "failed", failedAt.Job, failedAt.Step, started, null, (int)Math.Max(0, (run.UpdatedAt - started).TotalSeconds), null,
+                run.HtmlUrl ?? ActionsRun.PageOf(repo.FullName, run.Id), 0));
         }
 
         cache.Trim(failedNow);
@@ -403,8 +414,8 @@ public sealed class GitHubReader(
             [.. finished.Select(run => new FinishedRun(workflowOf(run), run.HeadBranch!, run.Conclusion == "success", run.UpdatedAt, run.HeadSha ?? ""))]);
     }
 
-    // The median of a workflow's last 10 passing runs, kept for an hour.
-    private async Task<int?> usualAsync(GitHubClient client, RepoCache cache, string accountId, string fullName, long workflowId, CancellationToken cancellationToken)
+    // The median of a workflow's last 10 passing runs, and how many there were, kept for an hour.
+    private async Task<(int? Seconds, int Runs)> usualAsync(GitHubClient client, RepoCache cache, string accountId, string fullName, long workflowId, CancellationToken cancellationToken)
     {
         var path = $"repos/{fullName}/actions/workflows/{workflowId}/runs?status=success&per_page=10";
         var now = clock.GetUtcNow();
@@ -412,12 +423,13 @@ public sealed class GitHubReader(
         {
             // Not asked this time, but its answer is wanted when the hour is up.
             cache.Last(answerKey(accountId, path));
-            return kept.Seconds;
+            return (kept.Seconds, kept.Runs);
         }
         var answer = await getAsync<RunsAnswer>(client, cache, accountId, path, cancellationToken);
-        var seconds = Median((answer?.WorkflowRuns ?? []).Select(run => (run.UpdatedAt - (run.RunStartedAt ?? run.CreatedAt)).TotalSeconds).Where(value => value > 0));
-        cache.Usual[workflowId] = (seconds, now);
-        return seconds;
+        var durations = (answer?.WorkflowRuns ?? []).Select(run => (run.UpdatedAt - (run.RunStartedAt ?? run.CreatedAt)).TotalSeconds).Where(value => value > 0).ToList();
+        var seconds = Median(durations);
+        cache.Usual[workflowId] = (seconds, durations.Count, now);
+        return (seconds, durations.Count);
     }
 
     /// <summary>The median, rounded to a second; null for none.</summary>
@@ -476,7 +488,7 @@ public sealed class GitHubReader(
 
     private sealed record RunAnswer(
         long Id, string? Name, string? Path, long WorkflowId, string? HeadBranch, string? HeadSha, string? Status, string? Conclusion,
-        DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? RunStartedAt, int RunAttempt = 1);
+        DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? RunStartedAt, int RunAttempt = 1, string? HtmlUrl = null);
 
     private sealed record JobsAnswer(List<JobAnswer>? Jobs);
 

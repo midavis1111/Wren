@@ -5,7 +5,7 @@ import type { Layout } from './layout';
 import { NOT_CONNECTED, type OpsFeeds, type PipelineData, type PipelineRun } from './opsModel';
 import type { Board, SessionView } from './sessionBoard';
 
-// AWS pipelines lit up (#32): the Pipeline section, the slim card's pipeline line and the AWS source pill.
+// AWS pipelines lit up (#32): the Pipeline section, the Edge's pipeline lines and the AWS source pill.
 
 afterEach(cleanup);
 
@@ -212,23 +212,15 @@ test('a broken AWS source shows a red pill with its problem', () => {
   expect(pill.getAttribute('title')).toBe('Its AWS account can’t be read');
 });
 
-test('on the strip, a slim card’s pipeline line says what is deploying, waiting or failed', () => {
-  // Five repos with sessions on the strip: the quieter ones go slim.
-  const names = [repo, 'a/one', 'a/two', 'a/three', 'a/four'];
-  const lines = (feeds: OpsFeeds) => {
-    show(feeds, { layout: 'strip', opened: null, repos: names });
-    const slim = screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim') && region.getAttribute('aria-label') !== null);
-    const text = slim.map((region) => region.textContent ?? '').join(' | ');
+test('on the strip, a pipeline is one line in its repo’s column: deploying with its stage, waiting on approval, or failed', () => {
+  const line = (run: PipelineRun) => {
+    show(aws({ pipelines: [run] }), { layout: 'strip', opened: null, repos: [repo] });
+    const text = within(screen.getByRole('list', { name: `${repo} runs and walks` })).getAllByRole('listitem').map((item) => item.textContent).join(' | ');
     cleanup();
     return text;
   };
-  const everywhere = (data: PipelineData) => Object.fromEntries(names.map((name) => [name, data]));
 
-  expect(lines(aws({ pipelines: [staging] }, 'fresh', everywhere({ pipelines: [staging] })))).toContain('Deploying: Build, 2 of 3');
-  expect(lines(aws({ pipelines: [production] }, 'fresh', everywhere({ pipelines: [production] })))).toContain('inventory-production: waiting on approval');
-  expect(lines(aws({ pipelines: [failed] }, 'fresh', everywhere({ pipelines: [failed] })))).toContain('Pipeline failed at Build');
-  expect(lines(aws({ pipelines: [] }, 'fresh', everywhere({ pipelines: [] })))).toContain('Nothing deploying');
-  // Only the repo AWS has read gets a pipeline line; the four with no AWS account get none.
-  expect(lines(aws({ pipelines: [] })).match(/Nothing deploying|Pipeline/g)).toEqual(['Nothing deploying']);
-  expect(lines(aws({ pipelines: [staging] }, 'broken', everywhere({ pipelines: [staging] })))).toContain('Pipeline · can’t read');
+  expect(line(staging)).toBe('inventory-staging · BuildPipelineDeploying3 min');
+  expect(line(production)).toBe('inventory-productionPipelineApproval30 min');
+  expect(line({ ...failed, startedAt: minutesAgo(17) })).toBe('inventory-stagingPipelineFailedafter 7 min');
 });

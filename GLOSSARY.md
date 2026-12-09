@@ -54,6 +54,42 @@ sessions, repos, accounts and sources are the same things with made-up contents,
 page. It is off whenever Wren starts.
 _Avoid_: Demo mode, sandbox, fake data
 
+**Ask**:
+One thing a session is waiting on Mike for, held open by the session's hook so Mike can answer it from Ops: a
+permission ask, when Claude wants to run a tool (a Needs you card), or a question, when Claude's turn ended on one (a
+Your turn card, with buttons read from the question's final sentence and a Reply…). It is open until Mike answers it, it is
+released (Mike answered in the session), it times out (after 10 minutes for a permission ask, 2 for a question,
+whose card stays until the session's next event), or it is let go (no Wren page was open to show it). Only the first
+answer counts. The Ops badge counts the open Asks.
+_Avoid_: Prompt, request, approval
+
+**Stack**:
+A repo's Asks at the top of its column, oldest open Ask on top so nothing waits forever behind newer ones, with
+"1 of 2" when there is more than one. Only the top card shows in full.
+_Avoid_: Queue, list
+
+**Pop-up**:
+A new Ask shown large over the board for 8 seconds, answerable there, while it also sits on its stack. Never for an
+Ask already there when the page loaded, nor while an open card is up.
+_Avoid_: Toast, notification, alert
+
+**Open card**:
+One Ask opened over the board: Claude's whole message, its buttons, a reply box, the next card on its stack and what
+is moving in its repo.
+_Avoid_: Detail view, modal
+
+**Run line**:
+One Actions run, pipeline run or (later) walk on the Edge, at the bottom of its repo's column: what it is, its state
+word and how long. Failed, waiting on an approval, running (slow first), queued, then passed or deployed in the last
+10 minutes. Watch-only: a failed or waiting line opens the run's own page, and nothing on the Edge approves or writes.
+A run is slow at twice its usual time or more, its usual time read from at least 3 passing runs.
+_Avoid_: Row, status, job
+
+**Doing now**:
+What a Working session's own thread is doing at this moment, from the hook's PreToolUse: "Running dotnet test",
+"Editing Reports/LowStockReport.cs", or Thinking between tools. Working when the hook doesn't send PreToolUse.
+_Avoid_: Activity, current tool
+
 ## Session states
 
 **Working**:

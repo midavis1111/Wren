@@ -1,0 +1,738 @@
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Age } from './OpsParts';
+import { CrossIcon } from './icons';
+import { DiffPane } from './OpsDiff';
+import {
+  ASK_BUTTON_LABELS,
+  REPLY_LIMIT,
+  answerAsk,
+  refusedWords,
+  replyToAsk,
+  type AnswerResult,
+  type AskKey,
+  type AskState,
+  type AskView,
+} from './opsApi';
+import { askLabel, askTitle, movingFor, nextOnStack, stackOf } from './asksModel';
+import type { Board } from './sessionBoard';
+import { NOT_CONNECTED, type OpsFeeds } from './opsModel';
+
+// How long a refused card stays after its Ask has left the board, so the words on it are read.
+const REFUSED_STAYS_MS = 6_000;
+
+// How long a card must hold still before its buttons work: on a touch screen read from the chair, a tap already on its
+// way must never land on a card that has just moved under it (a new ask, the one above it leaving, a column sliding
+// over, a notice appearing above it).
+export const ARM_MS = 1_000;
+
+/** How long a new Ask pops up before it settles onto its stack. */
+export const POPUP_MS = 8_000;
+
+// A command or question longer than this, or on more than three lines, starts folded to three lines with Show all.
+const FOLD_CHARACTERS = 160;
+const FOLD_LINES = 3;
+
+/** Why an Ask can no longer be answered here: the board's refusal words, or 'gone' when it left the board unseen. */
+type Refusal = AskState | 'unknown' | 'gone';
+
+/** What a stack card reaches: opening an Ask over the board, and which repo's Ask has popped up. */
+interface AskOverlay {
+  open: (ask: AskView, repo: string) => void;
+  popupRepo: string | null;
+  /** How long its cards hold still before they arm. */
+  armAfterMs: number;
+  /**
+   * Moves on each time the pop-up or the open card goes away. The cards that were under it haven't moved, but they
+   * were just uncovered, so they arm again from scratch: a tap on its way to the overlay never lands on them.
+   */
+  uncovered: number;
+}
+
+const AskOverlayContext = createContext<AskOverlay | null>(null);
+
+/** The repo whose Ask has popped up, so its column shows amber; null with none, or outside Ops. */
+export function usePopupRepo(): string | null {
+  return useContext(AskOverlayContext)?.popupRepo ?? null;
+}
+
+/**
+ * What waits on Mike in one repo, at the top of its column (board 5): its Asks as a stack, oldest open on top. Only
+ * the top card shows in full; a second shows as a slab behind it, and the header reads "1 of 2". A permission ask is
+ * a Needs you card, a question a Your turn card (or Wants to merge / Wants to push). A card whose answer was refused
+ * stays a few seconds after its Ask leaves the board, saying why. Tapping the top card opens it over the board.
+ */
+export function AskStack({ asks, repo, now, armAfterMs: armProp }: { asks: AskView[]; repo: string; now: Date; armAfterMs?: number }) {
+  const overlay = useContext(AskOverlayContext);
+  const armAfterMs = armProp ?? overlay?.armAfterMs ?? ARM_MS;
+  const [refused, setRefused] = useState<Map<string, { ask: AskView; state: Refusal }>>(new Map());
+
+  const onRefused = (ask: AskView, state: Refusal) => {
+    setRefused((current) => new Map(current).set(ask.id, { ask, state }));
+    window.setTimeout(
+      () =>
+        setRefused((current) => {
+          const next = new Map(current);
+          next.delete(ask.id);
+          return next;
+        }),
+      REFUSED_STAYS_MS,
+    );
+  };
+
+  const onBoard = new Set(asks.map((ask) => ask.id));
+  // A refused card was the one on top, tapped: it stays there until its words have been read.
+  const gone = [...refused.values()].filter(({ ask }) => !onBoard.has(ask.id)).map(({ ask }) => ask);
+  const stack = [...gone, ...stackOf(asks)];
+  if (stack.length === 0) return null;
+  const top = stack[0];
+  return (
+    <div className="ops-asks" data-stacked={stack.length > 1 || undefined}>
+      <AskCard
+        key={top.id}
+        ask={top}
+        uncovered={overlay?.uncovered ?? 0}
+        now={now}
+        count={stack.length}
+        armAfterMs={armAfterMs}
+        refused={refused.get(top.id)?.state ?? null}
+        onRefused={onRefused}
+        onOpen={overlay ? () => overlay.open(top, repo) : undefined}
+      />
+      {stack.length > 1 && <div className="ops-ask-slab" aria-hidden="true" />}
+    </div>
+  );
+}
+
+function AskCard({
+  ask,
+  uncovered,
+  now,
+  count,
+  armAfterMs,
+  refused,
+  onRefused,
+  onOpen,
+}: {
+  ask: AskView;
+  uncovered: number;
+  now: Date;
+  /** How many cards are on its stack. */
+  count: number;
+  armAfterMs: number;
+  refused: Refusal | null;
+  onRefused: (ask: AskView, state: Refusal) => void;
+  /** Opens it over the board; none outside Ops. */
+  onOpen?: () => void;
+}) {
+  const [replying, setReplying] = useState(false);
+  const [reply, setReply] = useState('');
+  const card = useRef<HTMLElement>(null);
+  const answering = useAnswering(ask, armAfterMs, card, (state) => onRefused(ask, state), undefined, `${ask.id}@${uncovered}`);
+  const label = askLabel(ask);
+  const timedOut = ask.state === 'timedOut';
+
+  // A card for a new Ask starts fresh.
+  useEffect(() => {
+    setReplying(false);
+    setReply('');
+  }, [ask.id]);
+
+  // A tap on the card, not on one of its controls, opens it.
+  const openOnTap = (event: React.MouseEvent) => {
+    if (!onOpen || (event.target as HTMLElement).closest('button, input, textarea, a, form')) return;
+    onOpen();
+  };
+  const openOnKey = (event: React.KeyboardEvent) => {
+    if (onOpen && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      onOpen();
+    }
+  };
+
+  return (
+    <article
+      ref={card}
+      className="ops-ask"
+      aria-label={label.words}
+      data-kind={ask.kind}
+      data-tone={label.tone}
+      data-refused={refused !== null || timedOut || undefined}
+      data-opens={onOpen ? true : undefined}
+      tabIndex={onOpen ? 0 : undefined}
+      onClick={openOnTap}
+      onKeyDown={openOnKey}
+    >
+      <header className="ops-ask-head">
+        <span className="ops-ask-label">{label.words}</span>
+        <span className="ops-ask-branch">{ask.branch || 'detached'}</span>
+        <span className="spacer" />
+        <span className="ops-ask-age">
+          {count > 1 && `1 of ${count} · `}
+          <Age since={ask.openedAt} now={now} className="ops-ask-age-time" />
+        </span>
+      </header>
+      {ask.kind === 'question' ? (
+        <>
+          {ask.prompt !== null && <p className="ops-ask-prompt">Re: {ask.prompt}</p>}
+          <Folded as="p" className="ops-ask-question" text={ask.text} />
+        </>
+      ) : (
+        <>
+          <p className="ops-ask-tool">Wants to use {ask.tool ?? 'a tool'}</p>
+          <Folded as="pre" className="ops-ask-text" text={ask.text} />
+        </>
+      )}
+      {timedOut ? (
+        <p className="ops-ask-refused">Answer in the session</p>
+      ) : refused !== null ? (
+        <p className="ops-ask-refused" role="status">
+          {refusedWords(refused)}
+        </p>
+      ) : (
+        <>
+          <div className="ops-ask-buttons">
+            <AskButtons ask={ask} disabled={answering.sending || !answering.armed} onAnswer={answering.answer} />
+            {ask.kind === 'question' && !replying && (
+              <button type="button" className="ops-ask-button" data-key="reply" disabled={answering.sending} onClick={() => setReplying(true)}>
+                Reply…
+              </button>
+            )}
+          </div>
+          {ask.kind === 'question' && replying && (
+            <ReplyBox
+              reply={reply}
+              setReply={setReply}
+              answering={answering}
+              autoFocus
+              onEscape={() => {
+                setReplying(false);
+                setReply('');
+              }}
+            />
+          )}
+        </>
+      )}
+      <FailedLine failed={answering.failed} />
+    </article>
+  );
+}
+
+/**
+ * A new Ask, popped up large over the board for 8 seconds (board 5): its repo, title and quote, and its buttons, armed
+ * after it has held still a moment. It stays on its stack the whole time. X closes it early; a tap on its body opens
+ * the open card; a tap anywhere else does nothing.
+ */
+function AskPopup({
+  ask,
+  stillOpen,
+  repo,
+  armAfterMs,
+  onClose,
+  onOpen,
+}: {
+  /** The Ask as last seen on the board. */
+  ask: AskView;
+  /** Whether the board still has it open. */
+  stillOpen: boolean;
+  repo: string;
+  armAfterMs: number;
+  onClose: () => void;
+  onOpen: () => void;
+}) {
+  const card = useRef<HTMLElement>(null);
+  const [refused, setRefused] = useState<Refusal | null>(null);
+  const answering = useAnswering(ask, armAfterMs, card, setRefused, onClose);
+  const label = askLabel(ask);
+  const closing = useRef(onClose);
+  closing.current = onClose;
+  // Held while its answer is on its way or couldn't go, so what happened to it is seen.
+  const held = answering.sending || answering.failed;
+
+  // Its own 8 seconds, waiting while held; refused, it stays long enough for the words to be read.
+  useEffect(() => {
+    if (held) return;
+    const timer = window.setTimeout(() => closing.current(), refused !== null ? REFUSED_STAYS_MS : POPUP_MS);
+    return () => window.clearTimeout(timer);
+  }, [held, refused]);
+  // Settled in the session or elsewhere, with no refusal of its own to show (a failed send is moot now): it goes.
+  useEffect(() => {
+    if (!stillOpen && !answering.sending && refused === null) closing.current();
+  }, [stillOpen, answering.sending, refused]);
+
+  return (
+    <aside ref={card} className="ops-popup" aria-label="New ask" data-tone={label.tone} data-kind={ask.kind}>
+      <header className="ops-popup-head">
+        <span className="ops-popup-new">NEW</span>
+        <span className="ops-popup-where">{repo} · just now</span>
+        <span className="spacer" />
+        <button type="button" className="ops-close" aria-label="Close the pop-up" onClick={onClose}>
+          <CrossIcon size={22} />
+        </button>
+      </header>
+      <div
+        className="ops-popup-body"
+        role="button"
+        tabIndex={0}
+        aria-label={`Open ${askTitle(ask)}`}
+        onClick={onOpen}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onOpen();
+          }
+        }}
+      >
+        <span className="ops-popup-label">{label.words}</span>
+        <span className="ops-popup-title">{askTitle(ask)}</span>
+        <span className="ops-popup-quote" data-kind={ask.kind}>
+          {ask.text}
+        </span>
+      </div>
+      {refused !== null ? (
+        <p className="ops-ask-refused" role="status">
+          {refusedWords(refused)}
+        </p>
+      ) : (
+        <div className="ops-ask-buttons">
+          <AskButtons ask={ask} disabled={answering.sending || !answering.armed} onAnswer={answering.answer} />
+        </div>
+      )}
+      <FailedLine failed={answering.failed} />
+      <p className="ops-popup-foot">Goes away in 8 sec; it stays on the {repo} stack</p>
+    </aside>
+  );
+}
+
+/**
+ * One Ask opened over the board (board 6). Left: its repo, branch, state and how long it has waited, its title, Claude's
+ * whole message (or a permission ask's whole command), or with Show the diff the session's changed files in its place (#47),
+ * its buttons and, on a question, a reply box with Send. Right,
+ * "Also in this repo": the next card on its stack, which opens in place, and what is moving. Closes on X, Esc, or once
+ * an answer goes through. Answered elsewhere while open, it stays with the board's refusal words, and stops.
+ */
+function OpenCard({
+  ask,
+  live,
+  repo,
+  stack,
+  feeds,
+  now,
+  armAfterMs,
+  onClose,
+  onOpen,
+}: {
+  /** The Ask as last seen on the board. */
+  ask: AskView;
+  /** The Ask as the board has it now; null once it has left. */
+  live: AskView | null;
+  repo: string;
+  /** Its repo's Asks now. */
+  stack: AskView[];
+  feeds: OpsFeeds;
+  now: Date;
+  armAfterMs: number;
+  onClose: () => void;
+  onOpen: (ask: AskView) => void;
+}) {
+  const card = useRef<HTMLElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const [refused, setRefused] = useState<Refusal | null>(null);
+  const [reply, setReply] = useState('');
+  // Show the diff (#47): the middle shows the session's changed files instead of the message. Kept by Ask id, so Next on
+  // the stack shows the next Ask's message at once, and no diff is read for its session.
+  const [diffFor, setDiffFor] = useState<string | null>(null);
+  const diff = diffFor === ask.id;
+  const answering = useAnswering(ask, armAfterMs, card, setRefused, onClose);
+  const label = askLabel(ask);
+
+  useEffect(() => {
+    setRefused(null);
+    setReply('');
+  }, [ask.id]);
+  // Focus starts on Close, and goes back there whenever the card shows another Ask (Next on the stack).
+  useEffect(() => close.current?.focus(), [ask.id]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Only Esc meant for this card: on it, or with nothing focused (the board behind is inert). Not one pressed in
+      // something else open over it, such as the Jump dialog.
+      const target = event.target;
+      const forThis = !(target instanceof Node) || target === document.body || card.current?.contains(target) === true;
+      if (event.key === 'Escape' && forThis) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  // Settled elsewhere: gone from the board while no answer of this card's is on its way, or no longer open.
+  const elsewhere: Refusal | null = live === null ? (answering.sending ? null : 'gone') : live.state === 'open' ? null : live.state;
+  const stopped = refused ?? elsewhere;
+  const next = nextOnStack(stack, ask.id);
+  const moving = movingFor(feeds, repo);
+  const message = ask.kind === 'question' ? (ask.message ?? ask.text) : ask.text;
+
+  return (
+    <div className="ops-open-cover">
+      <section ref={card} className="ops-open-card" role="dialog" aria-modal="true" aria-label={`${label.words} in ${repo}`} data-tone={label.tone}>
+        <div className="ops-open-main">
+          <header className="ops-open-head">
+            <span className="ops-open-repo">{repo}</span>
+            <span className="ops-open-branch">{ask.branch || 'detached'}</span>
+            <span className="ops-open-label">{label.words}</span>
+            <Age since={ask.openedAt} now={now} suffix=" waiting" className="ops-open-age" />
+            <span className="spacer" />
+            <button ref={close} type="button" className="ops-close" aria-label="Close the card" onClick={onClose}>
+              <CrossIcon size={24} />
+            </button>
+          </header>
+          <div className="ops-open-title-row">
+            <h2 className="ops-open-title">{askTitle(ask)}</h2>
+            <button type="button" className="ops-open-diff-toggle" aria-pressed={diff} onClick={() => setDiffFor(diff ? null : ask.id)}>
+              {diff ? 'Hide the diff' : 'Show the diff'}
+            </button>
+          </div>
+          {diff ? (
+            <DiffPane key={ask.sessionId} sessionId={ask.sessionId} />
+          ) : (
+            <div className="ops-open-message" data-kind={ask.kind} tabIndex={0} aria-label="Claude’s message">
+              {message}
+            </div>
+          )}
+          {stopped !== null && (
+            <p className="ops-open-banner" role="status">
+              {refusedWords(stopped)}
+            </p>
+          )}
+          <div className="ops-ask-buttons">
+            <AskButtons ask={ask} disabled={stopped !== null || answering.sending || !answering.armed} onAnswer={answering.answer} />
+          </div>
+          {ask.kind === 'question' && <ReplyBox reply={reply} setReply={setReply} answering={answering} stopped={stopped !== null} />}
+          <FailedLine failed={answering.failed} />
+        </div>
+        <aside className="ops-open-side" aria-label="Also in this repo">
+          <h3 className="ops-open-side-title">Also in this repo</h3>
+          <h4 className="ops-open-side-head">Next on the stack</h4>
+          {next ? (
+            <button type="button" className="ops-open-next" disabled={answering.sending} onClick={() => onOpen(next)}>
+              <span className="ops-open-next-label" data-tone={askLabel(next).tone}>
+                {askLabel(next).words}
+              </span>
+              <span className="ops-open-next-title">{askTitle(next)}</span>
+              <Age since={next.openedAt} now={now} className="ops-open-next-age" />
+            </button>
+          ) : (
+            <p className="ops-open-none">Nothing else waiting.</p>
+          )}
+          <h4 className="ops-open-side-head">Moving</h4>
+          {moving.length === 0 ? (
+            <p className="ops-open-none">Nothing moving.</p>
+          ) : (
+            <ul className="ops-open-moving">
+              {moving.map((line) => (
+                <li key={`${line.kind}:${line.name}:${line.words}`} className="ops-open-move" data-kind={line.kind} data-state={line.state}>
+                  <span className="ops-open-move-name">{line.name}</span>
+                  <span className="ops-open-move-words">{line.words}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * Where an Ask can be answered on the Ops page, besides its stack: the pop-up and the open card. Holds which Ask is
+ * popped up and which is open, from the board as it comes. A new Ask pops up only when it arrives after the page's
+ * first board, and never while a card is open; a newer one replaces the older. The pop-up goes after 8 seconds, on X,
+ * on an answer, or when its Ask stops being open, but stays while its answer is on its way or couldn't go, and a few
+ * seconds with the words when it was refused. Whenever either goes away, the stack cards it uncovered arm again.
+ */
+export function AskOverlays({
+  board,
+  feeds = NOT_CONNECTED,
+  now,
+  armAfterMs = ARM_MS,
+  children,
+}: {
+  board: Board | null;
+  feeds?: OpsFeeds;
+  now: Date;
+  armAfterMs?: number;
+  children: ReactNode;
+}) {
+  const seen = useRef<Set<string> | null>(null);
+  const [popup, setPopup] = useState<{ ask: AskView; repo: string } | null>(null);
+  const [opened, setOpened] = useState<{ ask: AskView; repo: string } | null>(null);
+  const [uncovered, setUncovered] = useState(0);
+  const covered = useRef(false);
+
+  const entries = board?.repos.flatMap((row) => (row.asks ?? []).map((ask) => ({ ask, repo: row.repo }))) ?? [];
+  const find = (id: string) => entries.find((entry) => entry.ask.id === id) ?? null;
+
+  useEffect(() => {
+    if (!board) return;
+    const all = board.repos.flatMap((row) => (row.asks ?? []).map((ask) => ({ ask, repo: row.repo })));
+    if (seen.current === null) {
+      // The page's first board: what is already waiting is on its stacks, and pops up nothing.
+      seen.current = new Set(all.map(({ ask }) => ask.id));
+      return;
+    }
+    const known = seen.current;
+    const arrived = all.filter(({ ask }) => !known.has(ask.id));
+    for (const { ask } of arrived) known.add(ask.id);
+    const fresh = arrived.filter(({ ask }) => ask.state === 'open').sort((a, b) => Date.parse(a.ask.openedAt) - Date.parse(b.ask.openedAt));
+    // The newest arrival pops up, replacing any other; the one up keeps following its Ask (it closes itself).
+    setPopup((current) =>
+      fresh.length > 0 && opened === null
+        ? fresh[fresh.length - 1]
+        : current && { ...current, ask: all.find(({ ask }) => ask.id === current.ask.id)?.ask ?? current.ask },
+    );
+  }, [board, opened]);
+
+  // Before the frame an overlay goes in: the cards it uncovers arm again from scratch.
+  const covering = opened !== null || popup !== null;
+  useLayoutEffect(() => {
+    if (covered.current && !covering) setUncovered((count) => count + 1);
+    covered.current = covering;
+  }, [covering]);
+
+  const open = (ask: AskView, repo: string) => {
+    setPopup(null);
+    setOpened({ ask, repo });
+  };
+  // Closed by id: an answer that lands late closes its own card or pop-up, never one opened since.
+  const close = (id: string) => setOpened((current) => (current?.ask.id === id ? null : current));
+  const closePopup = (id: string) => setPopup((current) => (current?.ask.id === id ? null : current));
+
+  // The open card follows its Ask on the board while it is there.
+  const openLive = opened ? find(opened.ask.id) : null;
+  const openAsk = openLive?.ask ?? opened?.ask ?? null;
+  const poppedLive = popup ? find(popup.ask.id)?.ask ?? null : null;
+  const poppedOpen = poppedLive?.state === 'open';
+
+  return (
+    <AskOverlayContext.Provider value={{ open, popupRepo: popup && poppedOpen && !opened ? popup.repo : null, armAfterMs, uncovered }}>
+      {/* Behind the open card nothing can be reached, by Tab either. */}
+      <div className="ops-overlaid" inert={opened !== null}>
+        {children}
+      </div>
+      {opened && openAsk && (
+        <OpenCard
+          ask={openAsk}
+          live={openLive?.ask ?? null}
+          repo={opened.repo}
+          stack={board?.repos.find((row) => row.repo === opened.repo)?.asks ?? []}
+          feeds={feeds}
+          now={now}
+          armAfterMs={armAfterMs}
+          onClose={() => close(openAsk.id)}
+          onOpen={(next) => open(next, opened.repo)}
+        />
+      )}
+      {popup && !opened && (
+        <AskPopup
+          key={popup.ask.id}
+          ask={popup.ask}
+          stillOpen={poppedOpen}
+          repo={popup.repo}
+          armAfterMs={armAfterMs}
+          onClose={() => closePopup(popup.ask.id)}
+          onOpen={() => open(popup.ask, popup.repo)}
+        />
+      )}
+    </AskOverlayContext.Provider>
+  );
+}
+
+/** An Ask's own buttons, in order, the first filled in the card's color. */
+function AskButtons({ ask, disabled, onAnswer }: { ask: AskView; disabled: boolean; onAnswer: (key: AskKey) => void }) {
+  return (
+    <>
+      {ask.buttons.map((key, index) => (
+        <button key={key} type="button" className="ops-ask-button" data-key={key} data-primary={index === 0 || undefined} disabled={disabled} onClick={() => onAnswer(key)}>
+          {ASK_BUTTON_LABELS[key]}
+        </button>
+      ))}
+    </>
+  );
+}
+
+/** A question's reply: one line, up to 500 characters, sent with Send or Enter once the card is armed. */
+function ReplyBox({
+  reply,
+  setReply,
+  answering,
+  autoFocus = false,
+  stopped = false,
+  onEscape,
+}: {
+  reply: string;
+  setReply: (reply: string) => void;
+  answering: Answering;
+  autoFocus?: boolean;
+  stopped?: boolean;
+  onEscape?: () => void;
+}) {
+  const blocked = stopped || answering.sending;
+  return (
+    <form
+      className="ops-ask-reply"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!stopped) answering.reply(reply);
+      }}
+    >
+      <input
+        type="text"
+        aria-label="Reply"
+        className="ops-ask-reply-box"
+        autoFocus={autoFocus}
+        maxLength={REPLY_LIMIT}
+        value={reply}
+        disabled={blocked}
+        onChange={(event) => setReply(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && onEscape) {
+            // Closes the box, not the card it is on.
+            event.stopPropagation();
+            onEscape();
+          }
+        }}
+      />
+      <button type="submit" className="ops-ask-button" data-key="send" data-primary disabled={blocked || !answering.armed || reply.trim() === ''}>
+        Send
+      </button>
+    </form>
+  );
+}
+
+function FailedLine({ failed }: { failed: boolean }) {
+  if (!failed) return null;
+  return (
+    <p className="ops-ask-failed" role="alert">
+      Couldn’t reach Wren. Try again.
+    </p>
+  );
+}
+
+interface Answering {
+  sending: boolean;
+  failed: boolean;
+  armed: boolean;
+  answer: (key: AskKey) => void;
+  reply: (text: string) => void;
+}
+
+/**
+ * The one way the stack card, the pop-up and the open card answer an Ask: armed only once the card has held still,
+ * checked again at the tap; held while the answer goes; on a 409 the refusal goes to `onRefused`, and on a failure the
+ * card says so and can be tried again. `onAnswered` runs once the answer has gone through.
+ */
+function useAnswering(
+  ask: AskView,
+  armAfterMs: number,
+  card: RefObject<HTMLElement | null>,
+  onRefused: (state: Refusal) => void,
+  onAnswered?: () => void,
+  /** Where it arms: the Ask, by default; a new place starts the hold again. */
+  place: string = ask.id,
+): Answering {
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { armed, stillInPlace } = useArmed(armAfterMs, place, card);
+
+  // A new Ask starts fresh.
+  useEffect(() => {
+    setSending(false);
+    setFailed(false);
+  }, [ask.id]);
+
+  const send = async (sending: () => Promise<AnswerResult>) => {
+    // Checked again at the tap itself: the card may have moved since it last drew.
+    if (!stillInPlace()) return;
+    setSending(true);
+    setFailed(false);
+    const result = await sending();
+    if (result.ok) {
+      // The board stream takes the Ask away.
+      onAnswered?.();
+      return;
+    }
+    setSending(false);
+    if ('refused' in result) onRefused(result.refused);
+    else setFailed(true);
+  };
+
+  return {
+    sending,
+    failed,
+    armed,
+    answer: (key) => void send(() => answerAsk(ask.id, key)),
+    reply: (text) => {
+      if (text.trim() === '' || sending || !armed) return;
+      void send(() => replyToAsk(ask.id, text));
+    },
+  };
+}
+
+/**
+ * A card's text, whole: a long one (more than 160 characters or three lines) starts folded to three lines, with Show
+ * all to open it. A permission ask's command and a question's paragraph fold the same way.
+ */
+function Folded({ as: Tag, className, text }: { as: 'p' | 'pre'; className: string; text: string }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const folds = text.length > FOLD_CHARACTERS || text.split('\n').length > FOLD_LINES;
+  return (
+    <>
+      <Tag id={id} className={className} data-open={folds ? open : true}>
+        {text}
+      </Tag>
+      {folds && (
+        <button type="button" className="ops-ask-more" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          {open ? 'Show less' : 'Show all'}
+        </button>
+      )}
+    </>
+  );
+}
+
+/**
+ * Whether a card's buttons work: not until `armAfterMs` has passed with the card in the same place, both as the same
+ * Ask (`place`) and on screen (where it is drawn). Worked out on render, so the very frame a card moves in is already
+ * disarmed. `stillInPlace` measures again at the tap, and disarms the card if it has moved since. Always armed when
+ * `armAfterMs` is 0.
+ */
+function useArmed(armAfterMs: number, place: string, card: RefObject<HTMLElement | null>): { armed: boolean; stillInPlace: () => boolean } {
+  const [moves, setMoves] = useState(0);
+  const [armedAt, setArmedAt] = useState<string | null>(null);
+  const drawnAt = useRef<string | null>(null);
+  const stamp = `${place}#${moves}`;
+
+  const where = () => {
+    const box = card.current?.getBoundingClientRect();
+    return box ? `${Math.round(box.left)},${Math.round(box.top)}` : null;
+  };
+  // After every render: if the card is drawn somewhere new, that is a move.
+  useLayoutEffect(() => {
+    const now = where();
+    if (drawnAt.current !== null && now !== drawnAt.current) setMoves((count) => count + 1);
+    drawnAt.current = now;
+  });
+  useEffect(() => {
+    if (armAfterMs === 0) return;
+    const timer = window.setTimeout(() => setArmedAt(stamp), armAfterMs);
+    return () => window.clearTimeout(timer);
+  }, [armAfterMs, stamp]);
+
+  const stillInPlace = () => {
+    if (armAfterMs === 0) return true;
+    const now = where();
+    if (now === drawnAt.current) return true;
+    drawnAt.current = now;
+    setMoves((count) => count + 1);
+    return false;
+  };
+  return { armed: armAfterMs === 0 || armedAt === stamp, stillInPlace };
+}

@@ -312,6 +312,8 @@ kbd {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  /* The open card (#46) covers this, under the top bar, as the strip's covers its body beside the rail. */
+  position: relative;
 }
 
 .page-header,
@@ -457,6 +459,9 @@ kbd {
 .strip-board {
   flex: 1;
   min-width: 0;
+  /* Never taller than the screen (with test mode's marker above Ops, it was): the shell clips what sticks out but can
+     still be scrolled, and a tap that scrolls it moves every card, which then drops the tap. */
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -793,7 +798,8 @@ kbd {
   position: fixed;
   right: 16px;
   bottom: 16px;
-  z-index: 20;
+  /* Above the Ask pop-up (25) too, which sits in the same corner: a failure is never hidden behind it. */
+  z-index: 30;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2375,4 +2381,1102 @@ kbd {
 
 .ops[data-layout='strip'] .ops-repo-head {
   margin-top: -8px;
+}
+
+/* Asks (#44-#46): what waits on Mike, at the top of its repo as a stack (boards 3-5), popped up when new, and opened
+   over the board (board 6). Read from the chair on the Edge: no type under 15px, buttons 48-64px tall. Amber for a
+   permission, a merge or a push; white for any other question. */
+.ops-ask,
+.ops-popup,
+.ops-open-card {
+  --ask-accent: var(--waiting);
+}
+
+.ops-ask[data-tone='white'],
+.ops-popup[data-tone='white'],
+.ops-open-card[data-tone='white'] {
+  --ask-accent: var(--text);
+}
+
+.ops-asks {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 12px;
+}
+
+.ops-ask {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--ask-accent);
+  border-left-width: 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ask-accent) 10%, var(--surface));
+  font-size: 15px;
+}
+
+.ops-ask[data-opens] {
+  cursor: pointer;
+}
+
+.ops-ask[data-opens]:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* The second card on a stack, as a slab just showing behind the top one. */
+.ops-ask-slab {
+  height: 12px;
+  margin: -2px 14px 0;
+  border: 1px solid var(--line);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  background: var(--raised);
+}
+
+.ops-ask-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ops-ask-label {
+  font-weight: 700;
+  font-size: 17px;
+  color: var(--ask-accent);
+}
+
+.ops-ask-branch {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-ask-age,
+.ops-ask-age-time {
+  font-size: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ops-ask-tool {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text);
+}
+
+.ops-ask-text {
+  margin: 0;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--bg);
+  border-radius: 6px;
+}
+
+/* Folded: three lines, the rest behind Show all. A question's paragraph folds the same way. */
+.ops-ask-text[data-open='false'],
+.ops-ask-question[data-open='false'] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.ops-ask-text[data-open='true'],
+.ops-ask-question[data-open='true'] {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.ops-ask-more {
+  align-self: flex-start;
+  min-height: 48px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ops-ask-buttons {
+  display: flex;
+  gap: 10px;
+}
+
+.ops-ask-button {
+  flex: 1;
+  min-height: 56px;
+  max-height: 64px;
+  padding: 0 18px;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* The first of an Ask's buttons, and Send, filled in the card's color; the rest plain. */
+.ops-ask-button {
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+}
+
+.ops-ask-button[data-primary] {
+  color: var(--bg);
+  background: var(--ask-accent);
+  border: 1px solid var(--ask-accent);
+}
+
+.ops-ask-button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+/*
+ * Your turn (#45, board 4): what the session's last prompt was, then the question's whole last paragraph, folded to
+ * three lines with Show all; Reply… opens a one-line box with Send.
+ */
+.ops-ask-prompt {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-ask-question {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-ask-reply {
+  display: flex;
+  gap: 10px;
+}
+
+.ops-ask-reply .ops-ask-button {
+  flex: 0 0 auto;
+}
+
+.ops-ask-reply-box {
+  flex: 1;
+  min-width: 0;
+  min-height: 56px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 17px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ops-ask-button:focus-visible,
+.ops-ask-reply-box:focus-visible,
+.ops-ask-more:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.ops-ask[data-refused] {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.ops-ask[data-refused] .ops-ask-label {
+  color: var(--muted);
+}
+
+.ops-ask-refused,
+.ops-ask-failed {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ops-ask-refused {
+  color: var(--muted);
+}
+
+.ops-ask-failed {
+  color: var(--status-failed);
+}
+
+/* A repo whose Ask has popped up shows amber while it does (board 5). After the data-need colors, so it wins. */
+.ops-repo[data-popup],
+.ops-repo-panel[data-popup] {
+  --need-color: var(--waiting);
+}
+
+/* The close X on the pop-up and the open card. */
+.ops-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-close:focus-visible,
+.ops-popup-body:focus-visible,
+.ops-open-next:focus-visible,
+.ops-open-message:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+/*
+ * The pop-up (board 5): a new Ask, bottom right over the board for 8 seconds, large enough to notice from across the
+ * desk. The board behind it is not dimmed, and a tap outside it does nothing.
+ */
+.ops-popup {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 25;
+  width: min(600px, calc(100vw - 48px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 16px;
+  font-size: 15px;
+  color: var(--text);
+  background: var(--raised);
+  border: 2px solid var(--ask-accent);
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 60%);
+}
+
+.ops-popup-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ops-popup-new {
+  padding: 2px 10px;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--bg);
+  background: var(--ask-accent);
+  border-radius: 6px;
+}
+
+.ops-popup-where {
+  font-size: 17px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-popup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-popup-label {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ask-accent);
+}
+
+.ops-popup-title {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-popup-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-size: 18px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-popup-quote[data-kind='permission'] {
+  font-family: var(--font-mono);
+  font-size: 16px;
+}
+
+.ops-popup-foot {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+/*
+ * The open card (board 6): one Ask over the board, not the rail. Left, the Ask itself, its message scrolling inside its
+ * box; right, what else is in its repo.
+ */
+.ops-open-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  padding: 16px;
+  box-sizing: border-box;
+  background: rgb(0 0 0 / 55%);
+}
+
+.ops-open-card {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 30%);
+  /* It fits the screen: a long message scrolls inside its own box, so its buttons and Send never need a scroll (a
+     scroll moves the card, and a card that has moved drops the tap). */
+  grid-template-rows: minmax(0, 1fr);
+  gap: 24px;
+  padding: 18px 22px;
+  font-size: 15px;
+  color: var(--text);
+  background: var(--surface);
+  border: 2px solid var(--ask-accent);
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 60%);
+}
+
+.ops-open-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ops-open-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-open-repo {
+  font-size: 20px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ops-open-branch {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-open-label {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ask-accent);
+  white-space: nowrap;
+}
+
+.ops-open-age {
+  font-size: 17px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ops-open-title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-open-message {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  font-size: 18px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ops-open-message[data-kind='permission'] {
+  font-family: var(--font-mono);
+  font-size: 16px;
+}
+
+.ops-open-title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-open-title-row .ops-open-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/*
+ * Show the diff (#47): the session's changed files, then one file's lines, in the message's place. It scrolls inside
+ * its own box, as the message does, so the buttons and reply box below never move.
+ */
+.ops-open-diff-toggle,
+.ops-diff-button {
+  flex: 0 0 auto;
+  min-height: 52px;
+  max-height: 64px;
+  padding: 0 18px;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-open-diff-toggle[aria-pressed='true'] {
+  border-color: var(--text);
+}
+
+.ops-diff {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ops-diff-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-diff-note {
+  margin: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.ops-diff-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-diff-file {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 52px;
+  max-height: 64px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 17px;
+  color: var(--text);
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-diff-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 16px;
+}
+
+.ops-diff-added,
+.ops-diff-removed,
+.ops-diff-tag {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ops-diff-added {
+  color: var(--status-ok);
+}
+
+.ops-diff-removed {
+  color: var(--status-failed);
+}
+
+.ops-diff-tag {
+  color: var(--muted);
+}
+
+.ops-diff-lines {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.ops-diff-line {
+  padding: 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-diff-line[data-kind='added'] {
+  color: var(--status-ok);
+  background: rgb(95 203 138 / 10%);
+}
+
+.ops-diff-line[data-kind='removed'] {
+  color: var(--status-failed);
+  background: rgb(255 123 107 / 10%);
+}
+
+.ops-diff-line[data-kind='hunk'] {
+  color: var(--muted);
+}
+
+.ops-open-diff-toggle:focus-visible,
+.ops-diff-button:focus-visible,
+.ops-diff-file:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.ops-open-banner {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.ops-open-card .ops-ask-button {
+  min-height: 64px;
+}
+
+.ops-open-card .ops-ask-reply .ops-ask-button,
+.ops-open-card .ops-ask-reply-box {
+  min-height: 60px;
+  max-height: 60px;
+}
+
+.ops-open-side {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 22px;
+  border-left: 1px solid var(--line);
+}
+
+.ops-open-side-title {
+  margin: 0;
+  font-size: 19px;
+}
+
+.ops-open-side-head {
+  margin: 8px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.ops-open-none {
+  margin: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.ops-open-next {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  max-height: 64px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 17px;
+  text-align: left;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ops-open-next-label {
+  --ask-accent: var(--waiting);
+  font-weight: 700;
+  color: var(--ask-accent);
+  white-space: nowrap;
+}
+
+.ops-open-next-label[data-tone='white'] {
+  --ask-accent: var(--text);
+}
+
+.ops-open-next-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-open-next-age {
+  font-size: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ops-open-moving {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Actions and pipelines are orange; red when failed, amber while waiting. */
+.ops-open-move {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  font-size: 16px;
+  border-left: 4px solid var(--status-running);
+  background: var(--raised);
+  border-radius: 6px;
+}
+
+.ops-open-move[data-state='failed'] {
+  border-left-color: var(--status-failed);
+}
+
+.ops-open-move[data-state='waiting'] {
+  border-left-color: var(--waiting);
+}
+
+.ops-open-move-name {
+  font-weight: 700;
+}
+
+.ops-open-move-words {
+  color: var(--muted);
+}
+
+/* The board under the overlays: no box of its own, only inert while the open card is up. */
+.ops-overlaid {
+  display: contents;
+}
+
+/*
+ * The Edge board (#48, Design's "Ops · Edge, all states", boards 1, 2 and 7): no summary panel, a column per repo with
+ * something going on, its Claude sessions, then its runs one line each at the bottom. Read from arm's length: nothing
+ * under 15px, and every link or button 48-64px tall. Lines carry a 5px edge: orange for Actions and pipelines, blue
+ * for walks (#49).
+ */
+.edge {
+  --edge-run: #e08a4f;
+  --edge-walk: #6aa5f0;
+}
+
+.edge-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.edge-notice {
+  font-size: 17px;
+}
+
+.edge-notice-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.edge-strip .ops-columns > .edge-column {
+  flex: 0 0 auto;
+}
+
+.edge-column {
+  gap: 12px;
+  padding: 18px;
+  box-shadow: none;
+}
+
+.edge-column[data-popup] {
+  box-shadow: inset 0 5px 0 var(--waiting);
+}
+
+.edge-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.edge-repo {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 23px;
+  font-weight: 700;
+  /* Item 7: a long name wraps, never cut. */
+  overflow-wrap: anywhere;
+}
+
+.edge-repo a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.edge-count {
+  flex-shrink: 0;
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.edge-label {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.edge-none {
+  margin: 0;
+  font-size: 18px;
+  color: var(--muted);
+}
+
+.edge-sessions,
+.edge-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.edge-session {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+.edge-task {
+  font-size: 20px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-branch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.edge-doing {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 18px;
+}
+
+/* Item 9: text color; orange is for Actions and pipelines only. */
+.edge-doing-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text);
+}
+
+.edge-doing-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-doing-time {
+  flex-shrink: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.edge-state-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.edge-session[data-state='needsYou'] .edge-doing { color: var(--waiting); }
+.edge-session[data-state='needsYou'] .edge-doing-icon { color: var(--waiting); }
+.edge-session[data-state='failed'] .edge-doing,
+.edge-session[data-state='failed'] .edge-doing-icon { color: var(--status-failed); }
+.edge-session[data-state='yourTurn'] .edge-doing-icon { color: var(--text); }
+
+.edge-session .ops-request {
+  font-size: 16px;
+}
+
+/* A wrapped name keeps the kind, word, time and Open on its first line (item 8): the line sits on its first baseline. */
+.edge-line {
+  min-height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 8px 6px 18px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: inset 5px 0 0 var(--edge-run);
+}
+
+.edge-line[data-kind='walk'] {
+  box-shadow: inset 5px 0 0 var(--edge-walk);
+}
+
+.edge-line-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 8px;
+  color: var(--edge-run);
+}
+
+.edge-line-name {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  font-size: 19px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Item 10: Last finished names the repo after the run, dim. */
+.edge-line-repo {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.edge-line-kind {
+  flex-shrink: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.edge-line-word {
+  flex-shrink: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--edge-run);
+}
+
+.edge-line-time {
+  flex-shrink: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.edge-line[data-state='slow'] .edge-line-time {
+  color: var(--waiting);
+}
+
+.edge-line[data-state='queued'] .edge-line-icon,
+.edge-line[data-state='queued'] .edge-line-name,
+.edge-line[data-state='queued'] .edge-line-word,
+.edge-line[data-state='passed'] .edge-line-name {
+  color: var(--muted);
+}
+
+.edge-line[data-state='passed'] .edge-line-icon,
+.edge-line[data-state='passed'] .edge-line-word {
+  color: var(--status-ok);
+}
+
+.edge-line[data-state='failed'] {
+  background: rgba(255, 123, 107, 0.12);
+}
+
+.edge-line[data-state='failed'] .edge-line-icon,
+.edge-line[data-state='failed'] .edge-line-word {
+  color: var(--status-failed);
+}
+
+.edge-line[data-state='waiting'] {
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+}
+
+.edge-line[data-state='waiting'] .edge-line-icon,
+.edge-line[data-state='waiting'] .edge-line-word {
+  color: var(--waiting);
+}
+
+/* Open: the run's own page, in a new tab. A 48px target, never an Approve. */
+.edge-open {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.edge-open:hover {
+  border-color: var(--muted);
+}
+
+.edge-more .ops-more-label {
+  font-size: 15px;
+}
+
+/* Board 1: nothing running. One card, centered. */
+.edge-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.edge-empty-card {
+  width: 900px;
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 28px 32px;
+  border-radius: 16px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+}
+
+.edge-empty-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 34px;
+  font-weight: 700;
+}
+
+.edge-empty-check {
+  display: inline-flex;
+  color: var(--status-ok);
+}
+
+.edge-empty-words {
+  margin: 0;
+  font-size: 21px;
+  color: var(--muted);
+}
+
+.edge-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }

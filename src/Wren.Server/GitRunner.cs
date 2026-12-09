@@ -36,7 +36,10 @@ public interface IGitRunner
 public sealed class GitRunner : IGitRunner
 {
     /// <summary>The only git commands Wren runs; anything else is refused before git starts.</summary>
-    public static readonly IReadOnlySet<string> ReadOnlyCommands = new HashSet<string>(StringComparer.Ordinal) { "status", "rev-list", "for-each-ref" };
+    public static readonly IReadOnlySet<string> ReadOnlyCommands = new HashSet<string>(StringComparer.Ordinal) { "status", "rev-list", "for-each-ref", "diff-index", "ls-files" };
+
+    /// <summary>git's empty tree, which every repo knows: attributes read from it name no filter.</summary>
+    public const string EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
     /// <summary>How long one command may take before it is stopped.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
@@ -53,12 +56,20 @@ public sealed class GitRunner : IGitRunner
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            // Paths come back as git wrote them, in UTF-8.
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
         };
         // No WorkingDirectory: -C sets it for git, and a folder that is gone is then git's error, not a failed start.
         // No index refresh, no credential prompt, no fsmonitor daemon started on Mike's repos.
         start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
-        foreach (var arg in new[] { "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", folder }.Concat(args))
+        // A path Wren passes is a path, never pathspec magic such as :(glob).
+        start.Environment["GIT_LITERAL_PATHSPECS"] = "1";
+        // diff-index hashes changed work-tree files, which runs any clean or process filter .gitattributes names (git-lfs
+        // writes under .git/lfs). Attributes from the empty tree name none. A git too old to know the option fails, so
+        // the diff isn't read at all rather than read with filters.
+        var attributes = args[0] == "diff-index" ? new[] { $"--attr-source={EmptyTree}" } : [];
+        foreach (var arg in new[] { "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", folder }.Concat(attributes).Concat(args))
             start.ArgumentList.Add(arg);
 
         Process process;

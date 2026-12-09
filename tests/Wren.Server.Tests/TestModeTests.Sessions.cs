@@ -37,6 +37,95 @@ public sealed partial class TestModeTests
         Assert.True(request.GetProperty("detail").GetString()!.Length > 150);
     }
 
+    /// <summary>
+    /// A Working session asks to run a long command: held as an Ask on the simulated board, answered from Ops through
+    /// the same answer API as a real one, and then Working again.
+    /// </summary>
+    [Fact]
+    public async Task A_simulated_permission_ask_is_held_and_answered_from_ops()
+    {
+        var server = await workingSessionAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.True(await nextModeAsync(stream));
+
+        Assert.Equal(HttpStatusCode.NoContent, await fireAsync(server, "session-asks"));
+
+        var held = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 1);
+        var ask = Assert.Single(simulatedAsks(held));
+        Assert.Equal("permission", ask.GetProperty("kind").GetString());
+        Assert.Equal("Bash", ask.GetProperty("tool").GetString());
+        Assert.True(ask.GetProperty("text").GetString()!.Length > 150);
+        Assert.Equal("needsYou", Assert.Single(BoardStream.Sessions(held)).GetProperty("state").GetString());
+
+        var id = ask.GetProperty("id").GetString();
+        using var answered = await sendAsync(server, HttpMethod.Post, "/api/ops/asks/answer", new { id, key = "allow" });
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+
+        var after = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 0);
+        Assert.Equal("working", Assert.Single(BoardStream.Sessions(after)).GetProperty("state").GetString());
+        using var again = await sendAsync(server, HttpMethod.Post, "/api/ops/asks/answer", new { id, key = "deny" });
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+    }
+
+    /// <summary>
+    /// A Working session's turn ends on a question, one for each set of buttons: held as a question Ask on the simulated
+    /// board with the buttons its words give, and answered from Ops through the same answer API as a real one.
+    /// </summary>
+    [Theory]
+    [InlineData("session-question-commit", "commit")]
+    [InlineData("session-question-merge", "merge,notYet")]
+    [InlineData("session-question-push", "push,notYet")]
+    [InlineData("session-question-other", "yes,notYet")]
+    public async Task A_simulated_question_is_held_with_its_buttons_and_answered_from_ops(string simulation, string buttons)
+    {
+        var server = await workingSessionAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.True(await nextModeAsync(stream));
+
+        Assert.Equal(HttpStatusCode.NoContent, await fireAsync(server, simulation));
+
+        var held = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 1);
+        var ask = Assert.Single(simulatedAsks(held));
+        Assert.Equal("question", ask.GetProperty("kind").GetString());
+        Assert.EndsWith("?", ask.GetProperty("text").GetString());
+        Assert.Equal(buttons.Split(','), ask.GetProperty("buttons").EnumerateArray().Select(button => button.GetString()));
+        Assert.Equal("yourTurn", Assert.Single(BoardStream.Sessions(held)).GetProperty("state").GetString());
+
+        using var answered = await sendAsync(server, HttpMethod.Post, "/api/ops/asks/answer", new { id = ask.GetProperty("id").GetString(), reply = "Yes, and push." });
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+        var after = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 0);
+        Assert.Equal("working", Assert.Single(BoardStream.Sessions(after)).GetProperty("state").GetString());
+    }
+
+    /// <summary>A simulated question answered in the session leaves the board; one that times out stays with no buttons, and can't be answered.</summary>
+    [Theory]
+    [InlineData("session-question-released")]
+    [InlineData("session-question-times-out")]
+    public async Task A_simulated_question_is_released_or_times_out(string simulation)
+    {
+        var server = await workingSessionAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.True(await nextModeAsync(stream));
+        await fireAsync(server, "session-question-commit");
+        var id = Assert.Single(simulatedAsks(await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 1))).GetProperty("id").GetString();
+
+        Assert.Equal(HttpStatusCode.NoContent, await fireAsync(server, simulation));
+
+        if (simulation == "session-question-released")
+        {
+            var after = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 0);
+            Assert.Equal("working", Assert.Single(BoardStream.Sessions(after)).GetProperty("state").GetString());
+        }
+        else
+        {
+            var after = await stream.BoardWhereAsync(board => simulatedAsks(board).Any(ask => ask.GetProperty("state").GetString() == "timedOut"));
+            Assert.Empty(Assert.Single(simulatedAsks(after)).GetProperty("buttons").EnumerateArray());
+        }
+        using var late = await sendAsync(server, HttpMethod.Post, "/api/ops/asks/answer", new { id, key = "commit" });
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, await fireAsync(server, simulation));
+    }
+
     /// <summary>The sessions a page counts as Waiting follow simulated sessions going Working, Your turn and Needs you.</summary>
     [Fact]
     public async Task The_waiting_sessions_follow_simulated_states()
@@ -209,6 +298,10 @@ public sealed partial class TestModeTests
     [InlineData("session-working")]
     [InlineData("session-your-turn")]
     [InlineData("session-needs-you")]
+    [InlineData("session-asks")]
+    [InlineData("session-question-commit")]
+    [InlineData("session-question-released")]
+    [InlineData("session-question-times-out")]
     [InlineData("session-fails")]
     [InlineData("session-tasks")]
     [InlineData("session-task-advance")]
@@ -232,6 +325,7 @@ public sealed partial class TestModeTests
     [Theory]
     [InlineData("session-your-turn")]
     [InlineData("session-needs-you")]
+    [InlineData("session-asks")]
     [InlineData("session-fails")]
     [InlineData("session-tasks")]
     [InlineData("subagent-start")]
@@ -266,6 +360,10 @@ public sealed partial class TestModeTests
     // How many sessions a page would count as Waiting: Your turn or Needs you.
     private static int waiting(JsonElement board) =>
         BoardStream.Sessions(board).Count(session => session.GetProperty("state").GetString() is "yourTurn" or "needsYou");
+
+    // Every Ask on a board, across every repo row.
+    private static IReadOnlyList<JsonElement> simulatedAsks(JsonElement board) =>
+        board.GetProperty("repos").EnumerateArray().SelectMany(repo => repo.GetProperty("asks").EnumerateArray()).ToList();
 
     // The step statuses of the one simulated session's task list, in order.
     private static IReadOnlyList<string?> statuses(JsonElement board) =>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { AskView } from './opsApi';
 import type { Sources } from './opsModel';
 
 /**
@@ -47,12 +48,27 @@ export interface SessionView {
   /** Null when it keeps no task list. */
   tasks: TaskStep[] | null;
   subagents: number;
+  /** The tool it is running now, from the hook's PreToolUse; null between tools. */
+  doing?: SessionDoing | null;
+  /** The hook has sent a PreToolUse for it, so a null `doing` means it is between tools. */
+  doingKnown?: boolean;
+}
+
+export interface SessionDoing {
+  /** The tool's name: Bash, Edit, Read. */
+  tool: string;
+  /** Bash: the command's first line; Edit, Write, Read: the file, relative to the repo; null otherwise. */
+  target: string | null;
+  /** ISO 8601. */
+  since: string;
 }
 
 export interface RepoRow {
   /** owner/name. */
   repo: string;
   sessions: SessionView[];
+  /** Its open Asks, oldest first (opsApi.ts). The server always sends it; a page's own fixtures may leave it out. */
+  asks?: AskView[];
 }
 
 export interface FailureView {
@@ -91,9 +107,17 @@ export function isWaiting(state: SessionState): boolean {
   return state === 'needsYou' || state === 'yourTurn';
 }
 
-/** How many sessions are Waiting, for the count on the Ops tab. */
+/**
+ * How many sessions are waiting on Mike, for the count on the Ops tab: every Waiting session, and every session with
+ * an open Ask, each counted once.
+ */
 export function waitingCount(board: Board | null): number {
-  return board?.repos.reduce((sum, row) => sum + row.sessions.filter((session) => isWaiting(session.state)).length, 0) ?? 0;
+  return (
+    board?.repos.reduce((sum, row) => {
+      const asking = new Set((row.asks ?? []).map((ask) => ask.sessionId));
+      return sum + row.sessions.filter((session) => isWaiting(session.state) || asking.has(session.id)).length;
+    }, 0) ?? 0
+  );
 }
 
 // Needs you first, then Your turn, then Working, then Ended.

@@ -189,11 +189,17 @@ for (const [layout, size] of LAYOUTS) {
     }
   });
 
-  test(`${layout} layout: a watched repo with nothing in 24 hours sits on the quiet line, which opens to list it`, async ({ page }) => {
+  test(`${layout} layout: a watched repo with nothing in 24 hours sits on the quiet line (no column on the Edge)`, async ({ page }) => {
     await page.setViewportSize(size);
     await fakeStream(page);
     await page.goto('/ops');
 
+    if (layout === 'strip') {
+      // The Edge has no quiet line (#48): a quiet repo has no column, and the board still draws.
+      await expect(page.getByRole('main').locator('.edge')).toBeVisible();
+      await expect(page.getByRole('region', { name: QUIET })).toHaveCount(0);
+      return;
+    }
     const quiet = page.locator('details.ops-quiet');
     await expect(quiet.locator('summary')).toHaveText('1 quiet repo');
     await expect(quiet.getByRole('link', { name: QUIET })).toBeHidden();
