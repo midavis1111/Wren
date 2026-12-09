@@ -61,21 +61,48 @@ function stubFetch(status: number, body: unknown = null) {
   return calls;
 }
 
-test('a Needs you card shows the tool and its whole command, three lines until Show all', () => {
+// Whether a permission card's command overflows its three lines, as the browser would measure it.
+function commandOverflows(overflows: boolean) {
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('ops-ask-text') && overflows && this.getAttribute('data-open') === 'false' ? 200 : 63;
+  });
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => 63);
+  return () => {
+    scroll.mockRestore();
+    client.mockRestore();
+  };
+}
+
+test('a Needs you card names the tool “Wants to run Bash” and shows a command that fits whole, with Allow and Deny', () => {
   render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask({ text: LONG_COMMAND })]} now={now} />);
 
   const card = screen.getByRole('article', { name: 'Needs you' });
-  expect(within(card).getByText(/Bash/)).toBeTruthy();
-  const command = card.querySelector('.ops-ask-text')!;
-  expect(command.textContent).toBe(LONG_COMMAND);
-  expect(command.getAttribute('data-open')).toBe('false');
+  expect(within(card).getByText('Wants to run Bash')).toBeTruthy();
+  expect(card.querySelector('.ops-ask-text')!.textContent).toBe(LONG_COMMAND);
+  expect(within(card).queryByRole('button', { name: 'Show all' })).toBeNull();
+  expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual(['Allow', 'Deny']);
+});
 
-  const more = within(card).getByRole('button', { name: 'Show all' });
-  expect(more.getAttribute('aria-expanded')).toBe('false');
-  fireEvent.click(more);
+test('away from Ops, a command that doesn’t fit is three lines with Show all, and Allow only shows once it is open', () => {
+  const restore = commandOverflows(true);
+  try {
+    render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[ask({ text: LONG_COMMAND })]} now={now} />);
+    const card = screen.getByRole('article', { name: 'Needs you' });
+    const command = card.querySelector('.ops-ask-text')!;
+    expect(command.getAttribute('data-open')).toBe('false');
+    expect(within(card).queryByRole('button', { name: 'Allow' })).toBeNull();
+    expect(within(card).getByRole('button', { name: 'Deny' })).toBeTruthy();
 
-  expect(command.getAttribute('data-open')).toBe('true');
-  expect(within(card).getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true');
+    const more = within(card).getByRole('button', { name: 'Show all' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(more);
+
+    expect(command.getAttribute('data-open')).toBe('true');
+    expect(within(card).getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true');
+    expect(within(card).getAllByRole('button', { name: /Allow|Deny/ }).map((button) => button.textContent)).toEqual(['Allow', 'Deny']);
+  } finally {
+    restore();
+  }
 });
 
 test('a short command has no Show all', () => {
@@ -447,12 +474,13 @@ test('the buttons row moving inside a card that stays put disarms it until it se
   }
 });
 
-test('Show less then Allow at once posts nothing: the row jumped under the finger, and it arms again after the delay', async () => {
+test('Show less then Commit it at once posts nothing: the row jumped under the finger, and it arms again after the delay', async () => {
   const calls = stubFetch(204);
   const rect = rowDropsWhileOpen();
   try {
-    render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[ask({ text: LONG_COMMAND })]} now={now} />);
-    const allow = () => screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
+    const paragraph = `${'The report is built and every test passes. '.repeat(5)}Shall I commit it?`;
+    render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[question({ text: paragraph })]} now={now} />);
+    const allow = () => screen.getByRole('button', { name: 'Commit it' }) as HTMLButtonElement;
     await waitFor(() => expect(allow().disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
     await waitFor(() => expect(allow().disabled).toBe(false));

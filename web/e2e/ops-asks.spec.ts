@@ -31,17 +31,25 @@ test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and 
   await expect(otherCard).toContainText('git push origin issue-44');
   // The newer one's pop-up goes first, so nothing covers the cards.
   const popup = page.getByRole('complementary', { name: 'New ask' });
-  await expect(popup).toContainText(other);
+  await expect(popup).toContainText(other.slice(other.indexOf('/') + 1));
   await popup.getByRole('button', { name: 'Close the pop-up' }).click();
   await expect(popup).toBeHidden();
 
-  await card.getByRole('button', { name: 'Show all' }).click();
+  // Allow only beside the command shown whole, measured at the card's width (spec #42 review-3 item 6): whole, with
+  // Allow and Deny; or cut at three lines, with Open to allow and Deny. Never Show all on Ops.
   const command = card.locator('.ops-ask-text');
   await expect(command).toHaveText(LONG_COMMAND);
-  await expect(command.getByText('END-OF-COMMAND')).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Show all' })).toHaveCount(0);
+  const cut = await command.evaluate((element) => element.scrollHeight > element.clientHeight + 1);
+  if (cut) {
+    await expect(card.getByRole('button', { name: 'Open to allow' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Allow', exact: true })).toHaveCount(0);
+  } else {
+    await expect(card.getByRole('button', { name: 'Allow', exact: true })).toBeVisible();
+  }
   // Buttons 48-64px tall, and no type under 15px on the card.
-  const allow = card.getByRole('button', { name: 'Allow' });
-  const height = (await allow.boundingBox())!.height;
+  const deny = card.getByRole('button', { name: 'Deny' });
+  const height = (await deny.boundingBox())!.height;
   expect(height).toBeGreaterThanOrEqual(48);
   expect(height).toBeLessThanOrEqual(64);
   const smallest = await card.evaluate((element) =>
@@ -203,9 +211,11 @@ test('Edge 2560×720: a new Ask pops up for 8 seconds and stays on its stack; an
   const popup = page.getByRole('complementary', { name: 'New ask' });
   await expect(popup).toBeVisible();
   const shownAt = Date.now();
-  await expect(popup).toContainText(`${repo} · just now`);
+  // The repo's name without its owner (item 8).
+  const name = repo.slice(repo.indexOf('/') + 1);
+  await expect(popup).toContainText(`${name} · just now`);
   await expect(popup).toContainText('Wants to run Bash');
-  await expect(popup).toContainText(`Goes away in 8 sec; it stays on the ${repo} stack`);
+  await expect(popup).toContainText(`Goes away in 8 sec; it stays on the ${name} stack`);
   await expect(column).toHaveAttribute('data-popup', 'true');
   await expect(column.getByRole('article', { name: 'Needs you' })).toBeVisible();
   const width = (await popup.boundingBox())!.width;
@@ -249,7 +259,7 @@ test('Edge 2560×720: tapping a top card opens board 6 with its whole message; S
   await top.locator('.ops-ask-label').click();
   const card = page.getByRole('dialog');
   await expect(card.getByLabel('Claude’s message')).toHaveText(message);
-  await expect(card).toContainText(repo);
+  await expect(card.locator('.ops-open-repo')).toHaveText(repo.slice(repo.indexOf('/') + 1));
   await expect(card.getByRole('complementary', { name: 'Also in this repo' })).toContainText('Wants to run Bash');
   await expect(card.getByRole('complementary', { name: 'Also in this repo' })).toContainText('Nothing moving.');
   await expect(card.getByRole('button', { name: /Open session/ })).toHaveCount(0);

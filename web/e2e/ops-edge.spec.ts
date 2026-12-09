@@ -208,7 +208,9 @@ test('T6: a walk waiting on your decision sits under the stack, as on board 3, a
   expect((await line.boundingBox())!.y).toBeGreaterThan((await top.boundingBox())!.y);
 
   await top.locator('.ops-ask-label').click();
-  const moving = page.getByRole('dialog').getByRole('complementary', { name: 'Also in this repo' }).locator('.ops-open-move[data-kind="walk"]');
-  await expect(moving).toHaveText('Walk · Edge layout · R1You decide');
-  await expect(moving).toHaveCSS('border-left-color', AMBER);
+  // Moving draws the column's own line (spec #42 review-3 item 9).
+  const moving = page.getByRole('dialog').getByRole('complementary', { name: 'Also in this repo' }).locator('.edge-line[data-kind="walk"]');
+  await expect(moving.locator('.edge-line-name')).toHaveText('Walk · Edge layout · R1');
+  await expect(moving.locator('.edge-line-word')).toHaveText('You decide');
+  await expect(moving.locator('.edge-line-word')).toHaveCSS('color', AMBER);
 });

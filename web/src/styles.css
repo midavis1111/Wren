@@ -2495,6 +2495,13 @@ kbd {
   overflow: hidden;
 }
 
+/* Clipping stops at the padding's edge, so the fold's bottom padding would show the top of a fourth line: a
+   transparent border of the same size keeps the space and hides it. */
+.ops-ask-text[data-open='false'] {
+  padding-bottom: 0;
+  border-bottom: 8px solid transparent;
+}
+
 .ops-ask-text[data-open='true'],
 .ops-ask-question[data-open='true'] {
   max-height: 40vh;
@@ -3098,51 +3105,6 @@ kbd {
   white-space: nowrap;
 }
 
-.ops-open-moving {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* Actions and pipelines are orange; red when failed, amber while waiting. */
-.ops-open-move {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 12px;
-  font-size: 16px;
-  border-left: 4px solid var(--status-running);
-  background: var(--raised);
-  border-radius: 6px;
-}
-
-.ops-open-move[data-state='failed'] {
-  border-left-color: var(--status-failed);
-}
-
-.ops-open-move[data-state='waiting'] {
-  border-left-color: var(--waiting);
-}
-
-/* A walk (#49) is blue, and amber while it waits on Mike's decision. */
-.ops-open-move[data-kind='walk'] {
-  border-left-color: #6aa5f0;
-}
-
-.ops-open-move[data-kind='walk'][data-state='waiting'] {
-  border-left-color: var(--waiting);
-}
-
-.ops-open-move-name {
-  font-weight: 700;
-}
-
-.ops-open-move-words {
-  color: var(--muted);
-}
 
 /* The board under the overlays: no box of its own, only inert while the open card is up. */
 .ops-overlaid {
@@ -3155,7 +3117,8 @@ kbd {
  * under 15px, and every link or button 48-64px tall. Lines carry a 5px edge: orange for Actions and pipelines, blue
  * for walks (#49).
  */
-.edge {
+.edge,
+.ops-open-side {
   --edge-run: #e08a4f;
   --edge-walk: #6aa5f0;
 }

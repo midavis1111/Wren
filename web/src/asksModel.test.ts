@@ -1,8 +1,7 @@
 import { expect, test } from 'vitest';
-import { askLabel, askTitle, movingFor, nextOnStack, openAskCount, stackOf } from './asksModel';
-import type { AskView, WalkView } from './opsApi';
+import { askLabel, askTitle, nextOnStack, openAskCount, stackOf, toolWords } from './asksModel';
+import type { AskView } from './opsApi';
 import type { Board, SessionView } from './sessionBoard';
-import { NOT_CONNECTED, type ActionsRun, type OpsFeeds, type PipelineRun } from './opsModel';
 
 const now = new Date(Date.UTC(2026, 11, 7, 18, 0, 0));
 const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
@@ -79,12 +78,13 @@ test.each([
   expect(askLabel(entry)).toEqual({ words, tone });
 });
 
-test('the title is Re: the prompt; with no prompt, the branch; on a permission ask, Wants to run its tool', () => {
+test('the title is Re: the prompt; with no prompt, the branch; on a permission ask, what its tool wants', () => {
   expect(askTitle(question({ prompt: 'Fix the low-stock report' }))).toBe('Re: Fix the low-stock report');
   expect(askTitle(question({ prompt: null, branch: 'issue-46' }))).toBe('issue-46');
   expect(askTitle(question({ prompt: null, branch: '' }))).toBe('detached');
   expect(askTitle(ask({ tool: 'PowerShell', prompt: 'Run it' }))).toBe('Wants to run PowerShell');
-  expect(askTitle(ask({ tool: null }))).toBe('Wants to run a tool');
+  expect(askTitle(ask({ tool: null }))).toBe('Wants to use a tool');
+  expect(askTitle(ask({ tool: 'Edit' }))).toBe('Wants to use Edit');
 });
 
 // E10: the badge.
@@ -104,91 +104,11 @@ test('the badge counts open Asks across every repo: not a timed-out question, no
   expect(openAskCount(null)).toBe(0);
 });
 
-// E11: Moving.
-function feeds(runs: ActionsRun[], pipelines: PipelineRun[]): OpsFeeds {
-  const fresh = { status: 'fresh' as const, since: now.toISOString(), readAt: now.toISOString(), problem: null };
-  return {
-    ...NOT_CONNECTED,
-    github: { ...fresh, data: { 'acme/one': { runs, passed: null } } },
-    aws: { ...fresh, data: { 'acme/one': { pipelines } } },
-  };
-}
-
-const run = (fields: Partial<ActionsRun>): ActionsRun => ({
-  workflow: 'ci.yml',
-  branch: 'issue-46',
-  status: 'running',
-  step: null,
-  startedAt: minutesAgo(3),
-  usualSeconds: null,
-  ranSeconds: null,
-  failure: null,
-  ...fields,
-});
-
-const pipeline = (fields: Partial<PipelineRun>): PipelineRun => ({
-  name: 'one-deploy-main',
-  status: 'running',
-  title: null,
-  commit: null,
-  startedAt: minutesAgo(4),
-  stageNumber: 2,
-  stages: [
-    { name: 'Source', state: 'done', seconds: 10 },
-    { name: 'Build', state: 'running', seconds: 60 },
-    { name: 'Deploy', state: 'notReached', seconds: null },
-  ],
-  ...fields,
-});
-
-test('Moving lists the repo’s Actions runs and its live pipelines, one line each', () => {
-  const lines = movingFor(
-    feeds(
-      [run({ step: { name: 'Run tests', number: 3, total: 5 } }), run({ workflow: 'e2e.yml', status: 'queued' }), run({ workflow: 'lint.yml', status: 'failed', step: { name: 'Lint', number: 2, total: 2 } })],
-      [
-        pipeline({}),
-        pipeline({ name: 'one-deploy-prod', status: 'waiting', stageNumber: 3 }),
-        pipeline({ name: 'one-deploy-old', status: 'succeeded' }),
-        pipeline({ name: 'one-deploy-test', status: 'failed', failedStage: 'Build' }),
-      ],
-    ),
-    'acme/one',
-  );
-
-  expect(lines).toEqual([
-    { kind: 'run', state: 'running', name: 'ci.yml', words: 'issue-46 · Running: Run tests' },
-    { kind: 'run', state: 'queued', name: 'e2e.yml', words: 'issue-46 · Queued' },
-    { kind: 'run', state: 'failed', name: 'lint.yml', words: 'issue-46 · Failed at Lint' },
-    { kind: 'pipeline', state: 'running', name: 'one-deploy-main', words: 'Deploying: Build, 2 of 3' },
-    { kind: 'pipeline', state: 'waiting', name: 'one-deploy-prod', words: 'Waiting on approval' },
-    { kind: 'pipeline', state: 'failed', name: 'one-deploy-test', words: 'Failed at Build' },
-  ]);
-});
-
-test('Moving is empty when nothing runs, or a source isn’t connected', () => {
-  expect(movingFor(feeds([], [pipeline({ status: 'succeeded' })]), 'acme/one')).toEqual([]);
-  expect(movingFor(NOT_CONNECTED, 'acme/one')).toEqual([]);
-  expect(movingFor(feeds([run({})], []), 'acme/other')).toEqual([]);
-});
-
-test('Moving lists the repo’s walks that aren’t signed off, deciding as waiting; none for a repo that isn’t watched', () => {
-  const walk = (stage: WalkView['stage'], phase: string): WalkView => ({
-    issue: 49,
-    phase,
-    round: 2,
-    stage,
-    counts: { pass: 9, fix: 2, fail: 1, decide: 1 },
-    decisions: [],
-    shots: { done: 4, of: 13 },
-    at: minutesAgo(1),
-  });
-
-  const walks = [walk('walking', 'Edge layout'), walk('decide', 'Walk line'), walk('signed-off', 'Rail')];
-  const lines = movingFor(feeds([], []), 'acme/one', walks);
-
-  expect(lines).toEqual([
-    { kind: 'walk', state: 'running', name: 'Walk · Edge layout · R2', words: 'Taking shots, 4 of 13 shots' },
-    { kind: 'walk', state: 'waiting', name: 'Walk · Walk line · R2', words: 'You decide' },
-  ]);
-  expect(movingFor(NOT_CONNECTED, 'acme/one', walks)).toEqual([]);
+// Item 7: one name for a tool ask on every surface.
+test('a command tool is “Wants to run”, any other tool “Wants to use”', () => {
+  expect(toolWords('Bash')).toBe('Wants to run Bash');
+  expect(toolWords('PowerShell')).toBe('Wants to run PowerShell');
+  expect(toolWords('Edit')).toBe('Wants to use Edit');
+  expect(toolWords('mcp__github__create_issue')).toBe('Wants to use mcp__github__create_issue');
+  expect(toolWords(null)).toBe('Wants to use a tool');
 });

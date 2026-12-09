@@ -33,6 +33,8 @@ export interface RunLine {
   repo?: string;
   /** When it finished, for ordering finished lines; null while it runs. */
   finishedAt: string | null;
+  /** When it started (a walk: when it last changed), so lines within a state go oldest first. */
+  since?: string;
 }
 
 /** A passed or deployed line shows this long after it finished. */
@@ -56,7 +58,7 @@ export function slowRun(run: ActionsRun, now: Date): { usual: string } | null {
 const actionName = (workflow: string, job: string | null | undefined) => (job ? `${workflow} · ${job}` : workflow);
 
 function actionLine(run: ActionsRun, now: Date): RunLine {
-  const base = { kind: 'action' as const, key: `action:${run.url ?? `${run.workflow}:${run.branch}:${run.startedAt}`}`, name: actionName(run.workflow, run.job), url: run.url ?? null };
+  const base = { kind: 'action' as const, key: `action:${run.url ?? `${run.workflow}:${run.branch}:${run.startedAt}`}`, name: actionName(run.workflow, run.job), url: run.url ?? null, since: run.startedAt };
   if (run.status === 'failed') {
     const ran = run.ranSeconds !== null ? `after ${formatAge(run.ranSeconds * 1000)}` : `${formatAge(elapsedMs(run.startedAt, now))} ago`;
     return { ...base, state: 'failed', word: 'Failed', time: ran, finishedAt: null };
@@ -68,7 +70,7 @@ function actionLine(run: ActionsRun, now: Date): RunLine {
 }
 
 function pipelineLine(run: PipelineRun, now: Date): RunLine | null {
-  const base = { kind: 'pipeline' as const, key: `pipeline:${run.name}`, name: run.name, url: run.url ?? null };
+  const base = { kind: 'pipeline' as const, key: `pipeline:${run.name}`, name: run.name, url: run.url ?? null, since: run.startedAt };
   switch (run.status) {
     case 'running': {
       const stage = run.stageNumber ? run.stages[run.stageNumber - 1]?.name : undefined;
@@ -125,7 +127,7 @@ export function walkWords(walk: WalkView): { state: LineState; word: string; det
 /** A walk as an Edge line; null once it signed off 10 minutes ago. */
 function walkLine(walk: WalkView, now: Date): RunLine | null {
   const { state, word, detail } = walkWords(walk);
-  const base = { key: `walk:${walk.issue}:${walk.phase}`, kind: 'walk' as const, name: walkName(walk), state, word, url: null, issue: walk.issue };
+  const base = { key: `walk:${walk.issue}:${walk.phase}`, kind: 'walk' as const, name: walkName(walk), state, word, url: null, issue: walk.issue, since: walk.at };
   if (walk.stage !== 'signed-off') return { ...base, time: detail, finishedAt: null };
   if (elapsedMs(walk.at, now) >= PASSED_FOR_MS) return null;
   return { ...base, time: `${formatAge(elapsedMs(walk.at, now))} ago`, finishedAt: walk.at };
@@ -137,8 +139,8 @@ function slice<T>(data: Record<string, T>, repo: string): T | undefined {
 
 /**
  * A repo's runs and walks as Edge lines, in the order they show: failed, waiting on an approval or on Mike's decision,
- * running (slow first), queued, then what passed, deployed or signed off in the last 10 minutes. Walks only for a
- * repo Wren watches.
+ * running (slow first), queued, then what passed, deployed or signed off in the last 10 minutes; oldest first within
+ * each. Walks only for a repo Wren watches.
  */
 export function runLines(repo: string, feeds: OpsFeeds, now: Date, walks: WalkView[] = []): RunLine[] {
   const lines: RunLine[] = [];
@@ -158,6 +160,7 @@ export function runLines(repo: string, feeds: OpsFeeds, now: Date, walks: WalkVi
         time: `${formatAge(elapsedMs(finished.at, now))} ago`,
         url: null,
         finishedAt: finished.at,
+        since: finished.at,
       });
     }
   }
@@ -167,15 +170,15 @@ export function runLines(repo: string, feeds: OpsFeeds, now: Date, walks: WalkVi
     if (!line || (line.state === 'passed' && elapsedMs(line.finishedAt!, now) >= PASSED_FOR_MS)) continue;
     lines.push(line);
   }
-  // Walks after runs and pipelines, so within a state the runs come first.
   if (walks.length > 0 && isWatched(feeds, repo)) {
     for (const walk of walks) {
       const line = walkLine(walk, now);
       if (line) lines.push(line);
     }
   }
-  // Array sort is stable: within a state, the source's order holds.
-  return lines.sort((a, b) => LINE_ORDER[a.state] - LINE_ORDER[b.state]);
+  // Within a state, oldest first; the sort is stable, so lines with no time keep the source's order.
+  const age = (line: RunLine) => (line.since ? Date.parse(line.since) : 0);
+  return lines.sort((a, b) => LINE_ORDER[a.state] - LINE_ORDER[b.state] || (a.since && b.since ? age(a) - age(b) : 0));
 }
 
 /** One Edge column: a repo with a live session, an Ask or a run line. */

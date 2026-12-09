@@ -20,6 +20,7 @@ import {
   type ShownState,
   type WorkItem,
 } from './opsModel';
+import { toolWords } from './asksModel';
 import { taskProgress, type Board, type SourceView } from './sessionBoard';
 import { accountHref, repoSettingsHref, type OpsCantRead, type OpsPointer, type Provider } from './settingsModel';
 import { TIME_ZONE, formatAge, formatClock } from './time';
@@ -70,7 +71,7 @@ function sessionDetail(item: ShownSession, now: Date): string {
     const ask = session.request;
     // The command itself is in the amber box under the row, so it is shown once.
     if (!ask?.tool) return 'Asks permission';
-    return `Wants to use ${ask.tool}${ask.detail ? ':' : ''}`;
+    return `${toolWords(ask.tool)}${ask.detail ? ':' : ''}`;
   }
   if (shown === 'failed') return failure?.message ?? failure?.error ?? 'The turn stopped on an error.';
   const said = shown === 'yourTurn' && session.lastMessage ? `“${session.lastMessage}”` : session.branch || 'detached';
