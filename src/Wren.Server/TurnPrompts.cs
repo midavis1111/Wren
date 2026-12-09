@@ -63,7 +63,8 @@ public static partial class TurnPrompts
     [GeneratedRegex(@"<(?<tag>cross-session-message|task-notification|artifact-view-context)(?:\s[^<>]*)?>.*?</\k<tag>>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex AppBlock();
 
-    [GeneratedRegex(@"<pasted_content(?:\s[^<>]*)?>(?<text>.*?)</pasted_content>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    // The close may repeat the opening's attributes (</pasted_content id="8716">), as the desktop app sometimes writes it.
+    [GeneratedRegex(@"<pasted_content(?:\s[^<>]*)?>(?<text>.*?)</pasted_content(?:\s[^<>]*)?>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex PastedBlock();
 
     /// <summary>
