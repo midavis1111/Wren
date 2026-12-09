@@ -158,8 +158,9 @@ public static class OpsEndpoints
     // The hook's PermissionRequest or Stop: put on the real board, always. A PermissionRequest, and a Stop that ends on
     // a question, is then held until Mike answers it from a page, he answers in the session, the hook goes away, or its
     // limit passes. With no page watching the real board (none open, or every one in test mode), nothing is held.
-    // Every way it ends without Mike's answer is no answer, so Claude Code carries on as it would without the hook.
-    private static async Task<IResult> holdAskAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders, TimeProvider clock)
+    // Every way it ends without Mike's answer is no answer, so Claude Code carries on as it would without the hook. Wren
+    // stopping releases it too, at once, rather than holding up the shutdown until the hook is cut off.
+    private static async Task<IResult> holdAskAsync(HttpRequest request, SessionBoard board, FolderDiscovery folders, TimeProvider clock, IHostApplicationLifetime lifetime)
     {
         var hookEvent = await readEventAsync(request);
         if (hookEvent?.HookEventName is not ("PermissionRequest" or "Stop"))
@@ -171,17 +172,18 @@ public static class OpsEndpoints
         folders.Remember(hookEvent);
         var permission = hookEvent.HookEventName == "PermissionRequest";
         var held = permission ? board.OpenAsk(hookEvent) : board.OpenQuestion(hookEvent);
-        var answer = held is null ? null : await waitAsync(held, board, clock, request.HttpContext.RequestAborted);
+        var answer = held is null ? null : await waitAsync(held, board, clock, request.HttpContext.RequestAborted, lifetime.ApplicationStopping);
         // The hook reads a permission ask's decision, or a question's reply, and nothing else.
         return permission ? Results.Ok(new PermissionAnswer(answer)) : Results.Ok(new QuestionAnswer(answer));
     }
 
-    // Waits for a held Ask's answer; null when it times out or the hook goes away first.
-    private static async Task<string?> waitAsync(AskHold held, SessionBoard board, TimeProvider clock, CancellationToken hookGone)
+    // Waits for a held Ask's answer; null when it times out, the hook goes away or Wren stops first.
+    private static async Task<string?> waitAsync(AskHold held, SessionBoard board, TimeProvider clock, CancellationToken hookGone, CancellationToken stopping)
     {
+        using var released = CancellationTokenSource.CreateLinkedTokenSource(hookGone, stopping);
         try
         {
-            return await held.Answer.WaitAsync(held.Limit, clock, hookGone);
+            return await held.Answer.WaitAsync(held.Limit, clock, released.Token);
         }
         catch (TimeoutException)
         {
@@ -189,7 +191,8 @@ public static class OpsEndpoints
         }
         catch (OperationCanceledException)
         {
-            // The hook went: Mike said No or pressed Esc in the session, or Claude Code gave up on it.
+            // The hook went (Mike said No or pressed Esc in the session, or Claude Code gave up on it), or Wren is
+            // stopping: the hook gets no decision, so Claude Code's own prompt carries on.
             board.CloseAsk(held.Id, AskState.Released);
         }
         // An answer that got in first still counts.

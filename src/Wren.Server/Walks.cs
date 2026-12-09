@@ -61,6 +61,13 @@ public sealed record WalkEvent(string Repo, WalkView Walk);
 /// <param name="Walk">The walk.</param>
 public sealed record SavedWalk(string Repo, WalkView Walk);
 
+/// <summary>A signed-off walk that has left the board, as saved with it: its key and its <c>at</c>.</summary>
+/// <param name="Repo">The repo as owner/name.</param>
+/// <param name="Issue">The issue the walk was for.</param>
+/// <param name="Phase">The phase walked.</param>
+/// <param name="At">Its sign-off event's <c>at</c>: an event for the same walk at or before it is ignored.</param>
+public sealed record SavedSignOff(string Repo, int Issue, string Phase, DateTimeOffset At);
+
 /// <summary>
 /// Walk events from Workbench (#49), posted to the events endpoint beside the hook's events, under the same rule (ADR
 /// 0002): <c>{source:"workbench", kind:"walk", repo, issue, phase, round, stage, counts:{pass,fix,fail,decide},
@@ -73,10 +80,17 @@ public static class WalkEvents
     public static readonly TimeSpan SignedOffFor = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// A signed-off walk's <c>at</c> is remembered this long after it leaves the board, so a late event from before its
-    /// sign-off is still known to be older, and doesn't bring it back.
+    /// A walk that never signs off leaves the board this long after its <c>at</c>, and an event whose <c>at</c> is this
+    /// old when it arrives is ignored.
     /// </summary>
-    public static readonly TimeSpan SignedOffMemory = TimeSpan.FromHours(1);
+    public static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// A signed-off walk's <c>at</c> is remembered this long, saved with the board, so a late event from before its
+    /// sign-off is still known to be older, and doesn't bring it back. As long as <see cref="StaleAfter"/>: any event
+    /// older than that is ignored anyway.
+    /// </summary>
+    public static readonly TimeSpan SignedOffMemory = StaleAfter;
 
     // The most decisions kept, and the longest phase or decision; anything past them is cut, not refused.
     private const int DecisionLimit = 50;
@@ -98,6 +112,9 @@ public static class WalkEvents
 
     /// <summary>Whether a walk has signed off and its 10 minutes are up at <paramref name="now"/>.</summary>
     public static bool Gone(WalkView walk, DateTimeOffset now) => walk.Stage == WalkStage.SignedOff && now - walk.At >= SignedOffFor;
+
+    /// <summary>Whether a walk event is <see cref="StaleAfter"/> old or more at <paramref name="now"/>, at any stage.</summary>
+    public static bool Stale(DateTimeOffset at, DateTimeOffset now) => now - at >= StaleAfter;
 
     /// <summary>A Workbench event as a walk; null when it is malformed in any way.</summary>
     public static WalkEvent? Read(JsonElement posted)

@@ -96,19 +96,26 @@ public sealed class QuestionAskTests : IAsyncLifetime
         await held.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
-    /// <summary>A last paragraph longer than the text limit is clipped, and its buttons are still read from its closing question.</summary>
+    /// <summary>
+    /// A last paragraph longer than the text limit keeps its end, where the question its buttons were read from is, after
+    /// "…": the card never shows buttons for a question it has cut off.
+    /// </summary>
     [Fact]
-    public async Task A_long_last_paragraph_is_clipped_but_its_buttons_come_from_its_end()
+    public async Task A_long_last_paragraph_keeps_its_question_and_its_buttons_come_from_its_end()
     {
         var server = await startAsync();
         await using var stream = await BoardStream.OpenAsync(server);
+        var question = new string('a', 3000) + ". Commit it?";
 
-        var held = postStopAsync(server, stop("s-1", new string('a', 3000) + ". Push it?"));
+        var held = postStopAsync(server, stop("s-1", question));
         var ask = await openAskAsync(stream, "s-1");
 
-        Assert.Equal(new string('a', SessionBoard.TextLimit) + "…", ask.GetProperty("text").GetString());
-        Assert.Equal(["push", "notYet"], buttons(ask));
-        await answerAsync(server, new { id = idOf(ask), key = "notYet" });
+        var text = ask.GetProperty("text").GetString()!;
+        Assert.StartsWith("…", text);
+        Assert.EndsWith("Commit it?", text);
+        Assert.Equal("…" + question[^SessionBoard.TextLimit..], text);
+        Assert.Equal(["commit"], buttons(ask));
+        await answerAsync(server, new { id = idOf(ask), key = "commit" });
         await held.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -707,6 +714,28 @@ public sealed class QuestionAskTests : IAsyncLifetime
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal("", run.Output);
+    }
+
+    /// <summary>Through the hook: Wren stopping while a question is held lets the hook exit 0 at once, printing nothing.</summary>
+    [Fact]
+    public async Task Wren_stopping_lets_the_hook_go_with_no_answer()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "main");
+
+        var hook = HookRunner.RunAsync(hookStop("hook-1", repo, "Commit it?"), server.Port, TimeSpan.FromSeconds(30));
+        await openAskAsync(stream, "hook-1");
+        // Stopped here, so the test's own clean-up doesn't stop it twice.
+        _servers.Remove(server);
+        var clock = Stopwatch.StartNew();
+        var stopping = server.DisposeAsync();
+        var run = await hook;
+
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"Took {clock.Elapsed}.");
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal("", run.Output);
+        await stopping.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     private async Task<RunningServer> startAsync(Action<WebApplicationBuilder>? configure = null)

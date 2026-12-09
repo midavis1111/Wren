@@ -411,3 +411,93 @@ test('a tap on a card that has moved since it armed is not sent', async () => {
     rect.mockRestore();
   }
 });
+
+// A layout where the card itself never moves, but its buttons row sits lower while the text above it is open.
+function rowDropsWhileOpen() {
+  return vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const at = (top: number, height: number) => ({ top, left: 40, bottom: top + height, right: 640, width: 600, height, x: 40, y: top, toJSON: () => ({}) }) as DOMRect;
+    if (this.classList.contains('ops-ask-buttons')) {
+      const open = this.closest('.ops-ask')?.querySelector('[data-open]')?.getAttribute('data-open') === 'true';
+      return at(open ? 400 : 200, 56);
+    }
+    return at(100, 300);
+  });
+}
+
+test('the buttons row moving inside a card that stays put disarms it until it settles', async () => {
+  stubFetch(204);
+  let rowTop = 200;
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const top = this.classList.contains('ops-ask-buttons') ? rowTop : 100;
+    return { top, left: 40, bottom: top + 56, right: 640, width: 600, height: 56, x: 40, y: top, toJSON: () => ({}) } as DOMRect;
+  });
+  try {
+    const card = ask();
+    const { rerender } = render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[card]} now={now} />);
+    const allow = () => screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
+    await waitFor(() => expect(allow().disabled).toBe(false));
+
+    rowTop = 260;
+    rerender(<AskStack repo="acme/widgets" armAfterMs={150} asks={[card]} now={new Date(now.getTime() + 1_000)} />);
+
+    expect(allow().disabled).toBe(true);
+    await waitFor(() => expect(allow().disabled).toBe(false));
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+test('Show less then Allow at once posts nothing: the row jumped under the finger, and it arms again after the delay', async () => {
+  const calls = stubFetch(204);
+  const rect = rowDropsWhileOpen();
+  try {
+    render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[ask({ text: LONG_COMMAND })]} now={now} />);
+    const allow = () => screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
+    await waitFor(() => expect(allow().disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    await waitFor(() => expect(allow().disabled).toBe(false));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    fireEvent.click(allow());
+
+    expect(calls).toHaveLength(0);
+    await waitFor(() => expect(allow().disabled).toBe(false));
+    fireEvent.click(allow());
+    await waitFor(() => expect(calls).toHaveLength(1));
+  } finally {
+    rect.mockRestore();
+  }
+});
+
+test('a tap on Reply… then Commit it before the card arms again posts nothing; after the delay it works', async () => {
+  const calls = stubFetch(204);
+  render(<AskStack repo="acme/widgets" armAfterMs={150} asks={[question()]} now={now} />);
+  const commit = () => screen.getByRole('button', { name: 'Commit it' }) as HTMLButtonElement;
+  await waitFor(() => expect(commit().disabled).toBe(false));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
+  fireEvent.click(commit());
+
+  expect(calls).toHaveLength(0);
+  await waitFor(() => expect(commit().disabled).toBe(false));
+  fireEvent.click(commit());
+  await waitFor(() => expect(calls).toEqual([{ url: ANSWER_ASK, body: { id: 'q-1', key: 'commit' } }]));
+});
+
+test('while replying, Reply…’s slot holds Cancel, so nothing in the row moves; Cancel closes the box as Escape does', () => {
+  const calls = stubFetch(204);
+  render(<AskStack repo="acme/widgets" armAfterMs={0} asks={[question({ buttons: ['merge', 'notYet'] })]} now={now} />);
+  const row = () => [...screen.getByRole('article').querySelectorAll<HTMLButtonElement>('.ops-ask-buttons > .ops-ask-button')].map((button) => button.textContent);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
+  expect(row()).toEqual(['Merge', 'Not yet', 'Cancel']);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reply' }), { target: { value: 'half typed' } });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+  expect(screen.queryByRole('textbox', { name: 'Reply' })).toBeNull();
+  expect(row()).toEqual(['Merge', 'Not yet', 'Reply…']);
+  expect(calls).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Reply…' }));
+  expect((screen.getByRole('textbox', { name: 'Reply' }) as HTMLInputElement).value).toBe('');
+});

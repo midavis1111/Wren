@@ -213,7 +213,8 @@ public sealed partial class SessionBoard
     // Each walk from Workbench (#49), by repo (any case), issue and phase: the newest event for it.
     private readonly Dictionary<(string Repo, int Issue, string Phase), (string Repo, WalkView Walk)> _walks = new(WalkKeys.Instance);
 
-    // Signed-off walks that have left the board: their at, so a late older event for one is still ignored. Not saved.
+    // Signed-off walks that have left the board: their at, so a late older event for one is still ignored. Saved with the
+    // board and kept for WalkEvents.SignedOffMemory, so neither a restart nor the passing hours bring a finished walk back.
     private readonly Dictionary<(string Repo, int Issue, string Phase), DateTimeOffset> _signedOff = new(WalkKeys.Instance);
     private DateTimeOffset? _brokenSince;
     private DateTimeOffset? _degradedSince;
@@ -236,8 +237,13 @@ public sealed partial class SessionBoard
                 continue;
             restore(saved);
         }
-        foreach (var saved in board.Walks.Where(saved => !WalkEvents.Gone(saved.Walk, now)))
+        foreach (var saved in board.Walks.Where(saved => !WalkEvents.Gone(saved.Walk, now) && !WalkEvents.Stale(saved.Walk.At, now)))
             _walks[keyOf(saved.Repo, saved.Walk)] = (saved.Repo, saved.Walk);
+        foreach (var saved in (board.SignedOff ?? []).Where(saved => now - saved.At < WalkEvents.SignedOffMemory))
+            _signedOff[(saved.Repo, saved.Issue, saved.Phase)] = saved.At;
+        // A walk whose sign-off ran out while Wren was off leaves the board, but is remembered as the sweep would have.
+        foreach (var saved in board.Walks.Where(saved => WalkEvents.Gone(saved.Walk, now) && now - saved.Walk.At < WalkEvents.SignedOffMemory))
+            _signedOff[keyOf(saved.Repo, saved.Walk)] = saved.Walk.At;
     }
 
     private SessionBoard(TimeProvider clock) => _clock = clock;
@@ -306,8 +312,8 @@ public sealed partial class SessionBoard
     /// <summary>
     /// Applies a walk event from Workbench (#49): it replaces the walk's last event for the same repo, issue and phase
     /// only when its <c>at</c> is newer, so an older event that arrives late is ignored and the line never goes back. A
-    /// signed-off walk whose 10 minutes are already up leaves the board. Like any event Wren understands, it ends a
-    /// broken source.
+    /// signed-off walk whose 10 minutes are already up leaves the board, and an event <see cref="WalkEvents.StaleAfter"/>
+    /// old is ignored. Like any event Wren understands, it ends a broken source.
     /// </summary>
     public void ApplyWalk(WalkEvent walkEvent)
     {
@@ -315,15 +321,18 @@ public sealed partial class SessionBoard
         {
             var wasBroken = _brokenSince is not null;
             _brokenSince = null;
+            var now = _clock.GetUtcNow();
             var key = keyOf(walkEvent.Repo, walkEvent.Walk);
             var walked = false;
+            var remembered = false;
             var newest = _walks.TryGetValue(key, out var known) ? known.Walk.At : _signedOff.TryGetValue(key, out var left) ? left : (DateTimeOffset?)null;
-            if (newest is null || walkEvent.Walk.At > newest)
+            if (!WalkEvents.Stale(walkEvent.Walk.At, now) && (newest is null || walkEvent.Walk.At > newest))
             {
-                if (WalkEvents.Gone(walkEvent.Walk, _clock.GetUtcNow()))
+                if (WalkEvents.Gone(walkEvent.Walk, now))
                 {
                     walked = _walks.Remove(key);
                     _signedOff[key] = walkEvent.Walk.At;
+                    remembered = true;
                 }
                 else
                 {
@@ -331,8 +340,8 @@ public sealed partial class SessionBoard
                     walked = true;
                 }
             }
-            if (walked || wasBroken)
-                changedBoard(save: walked);
+            if (walked || remembered || wasBroken)
+                changedBoard(save: walked || remembered);
         }
     }
 
@@ -509,17 +518,21 @@ public sealed partial class SessionBoard
             foreach (var id in _closedAsks.Where(closed => now - closed.Value.ClosedAt >= ClosedAskMemory).Select(closed => closed.Key).ToList())
                 _closedAsks.Remove(id);
 
-            var signedOff = _walks.Where(entry => WalkEvents.Gone(entry.Value.Walk, now)).Select(entry => entry.Key).ToList();
-            foreach (var key in signedOff)
+            // A signed-off walk leaves 10 minutes after its at, remembered; one that never signs off, a day after.
+            var leaving = _walks.Where(entry => WalkEvents.Gone(entry.Value.Walk, now) || WalkEvents.Stale(entry.Value.Walk.At, now)).Select(entry => entry.Key).ToList();
+            foreach (var key in leaving)
             {
-                _signedOff[key] = _walks[key].Walk.At;
+                if (WalkEvents.Gone(_walks[key].Walk, now))
+                    _signedOff[key] = _walks[key].Walk.At;
                 _walks.Remove(key);
             }
-            foreach (var key in _signedOff.Where(entry => now - entry.Value >= WalkEvents.SignedOffMemory).Select(entry => entry.Key).ToList())
+            var forgotten = _signedOff.Where(entry => now - entry.Value >= WalkEvents.SignedOffMemory).Select(entry => entry.Key).ToList();
+            foreach (var key in forgotten)
                 _signedOff.Remove(key);
 
-            if (changed || dropped.Count > 0 || signedOff.Count > 0)
-                changedBoard(save: dropped.Count > 0 || signedOff.Count > 0);
+            var save = dropped.Count > 0 || leaving.Count > 0 || forgotten.Count > 0;
+            if (changed || save)
+                changedBoard(save);
         }
     }
 
@@ -880,7 +893,8 @@ public sealed partial class SessionBoard
         {
             _store?.Save(new SavedBoard(
                 _sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session, _folderOf.GetValueOrDefault(session.Id))).ToList(),
-                _walks.Values.Select(entry => new SavedWalk(entry.Repo, entry.Walk)).ToList()));
+                _walks.Values.Select(entry => new SavedWalk(entry.Repo, entry.Walk)).ToList(),
+                _signedOff.Select(entry => new SavedSignOff(entry.Key.Repo, entry.Key.Issue, entry.Key.Phase, entry.Value)).ToList()));
         }
         var board = view();
         foreach (var subscriber in _subscribers)

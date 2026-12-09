@@ -200,7 +200,137 @@ public sealed class DiffTests : IAsyncLifetime
 
         Assert.Equal(before, snapshot(folder));
         Assert.NotEmpty(git.Commands);
-        Assert.All(git.Commands, command => Assert.Contains(command[0], new[] { "diff-index", "ls-files" }));
+        Assert.All(git.Commands, command => Assert.Contains(command[0], new[] { "rev-parse", "diff-index", "ls-files" }));
+    }
+
+    /// <summary>A repo with no commit yet has no HEAD to diff against: No diff, its untracked files or not.</summary>
+    [Fact]
+    public async Task A_repo_with_no_commit_yet_gives_no_diff()
+    {
+        var folder = Path.Combine(_root, "unborn");
+        Directory.CreateDirectory(folder);
+        TestRepos.Git(folder, "init", "-b", "main");
+        File.WriteAllText(Path.Combine(folder, "new.cs"), "a\n");
+        await sessionInAsync("s-1", folder);
+
+        var diff = await filesAsync("s-1");
+
+        Assert.Equal("noDiff", diff.GetProperty("status").GetString());
+        Assert.Empty(diff.GetProperty("files").EnumerateArray());
+    }
+
+    /// <summary>
+    /// A repo git refuses to read (here a corrupt index) is "couldn't read", never No diff: that card is what Mike checks
+    /// before saying Commit it, and "nothing changed" would be a lie.
+    /// </summary>
+    [Fact]
+    public async Task A_repo_git_refuses_is_couldn_t_read_not_no_diff()
+    {
+        var folder = repoWith(("report.cs", "one\n"));
+        File.WriteAllText(Path.Combine(folder, "report.cs"), "two\n");
+        File.WriteAllText(Path.Combine(folder, ".git", "index"), "not an index");
+        await sessionInAsync("s-1", folder);
+
+        using var files = await getAsync("/api/ops/diff?session=s-1");
+        using var lines = await getAsync("/api/ops/diff/file?session=s-1&path=report.cs");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, files.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, lines.StatusCode);
+    }
+
+    /// <summary>A patch far past 1,500 lines is cut as git prints it: git is stopped, its whole output never held.</summary>
+    [Fact]
+    public async Task A_huge_patch_is_cut_while_git_prints_it_and_git_is_stopped()
+    {
+        var git = new RecordingGit();
+        await using var server = new RunningServerScope(new RunningServer { Configure = builder => builder.Services.AddSingleton<IGitRunner>(git) });
+        var folder = repoWith(("big.txt", "start\n"));
+        File.WriteAllText(Path.Combine(folder, "big.txt"), "start\n" + string.Concat(Enumerable.Range(1, 200_000).Select(index => $"line {index}\n")));
+        await sessionInAsync(server.Server, "s-1", folder);
+
+        var lines = await jsonOf(await server.Server.GetAsync("/api/ops/diff/file?session=s-1&path=big.txt", configure: request => request.Headers.Add("Sec-Fetch-Site", "same-origin")));
+
+        Assert.Equal(1500, lines.GetProperty("lines").GetArrayLength());
+        Assert.True(lines.GetProperty("tooBig").GetBoolean());
+        var patch = Assert.Single(git.Reads, read => read.Args.Contains("-p"));
+        Assert.True(patch.Result.Stopped);
+        Assert.InRange(patch.Result.Records.Count, 1501, 1600);
+    }
+
+    /// <summary>
+    /// The real runner reads git's output as it prints: past its byte limit it stops git with only about that much read,
+    /// where reading it all and then splitting would hold every line.
+    /// </summary>
+    [Fact]
+    public async Task The_real_runner_stops_git_at_its_byte_limit_while_it_prints()
+    {
+        var folder = repoWith(("big.txt", "start\n"));
+        File.WriteAllText(Path.Combine(folder, "big.txt"), "start\n" + string.Concat(Enumerable.Range(1, 200_000).Select(index => $"line {index}\n")));
+
+        var read = await new GitRunner().ReadRecordsAsync(
+            folder, ["diff-index", "-p", "--no-color", "HEAD", "--", "big.txt"],
+            new GitRecordOptions('\n', int.MaxValue, MaxBytes: 64 * 1024), CancellationToken.None);
+
+        Assert.True(read.Stopped);
+        Assert.InRange(read.Records.Count, 1, 20_000);
+    }
+
+    /// <summary>A changed line of 50,000 characters comes back clipped to 2,000 with "…", and the file is too big.</summary>
+    [Fact]
+    public async Task A_very_long_changed_line_is_clipped_and_marks_the_file_too_big()
+    {
+        var folder = repoWith(("wide.txt", "one\n"));
+        File.WriteAllText(Path.Combine(folder, "wide.txt"), new string('x', 50_000) + "\n");
+        await sessionInAsync("s-1", folder);
+
+        var lines = await linesAsync("s-1", "wide.txt");
+
+        var shown = strings(lines.GetProperty("lines"));
+        Assert.Equal(["@@ -1 +1 @@", "-one", "+" + new string('x', 1999) + "…"], shown);
+        Assert.True(lines.GetProperty("tooBig").GetBoolean());
+    }
+
+    /// <summary>An untracked file of one 50,000-character line, no newline: clipped to 2,000 with "…", and too big.</summary>
+    [Fact]
+    public async Task A_very_long_untracked_line_is_clipped_and_marks_the_file_too_big()
+    {
+        var folder = repoWith(("report.cs", "one\n"));
+        File.WriteAllText(Path.Combine(folder, "wide.txt"), new string('x', 50_000));
+        await sessionInAsync("s-1", folder);
+
+        var files = await filesAsync("s-1");
+        var lines = await linesAsync("s-1", "wide.txt");
+
+        Assert.Contains("wide.txt +1 -0 untracked", files.GetProperty("files").EnumerateArray().Select(describe));
+        Assert.Equal(["+" + new string('x', 2000) + "…"], strings(lines.GetProperty("lines")));
+        Assert.True(lines.GetProperty("tooBig").GetBoolean());
+    }
+
+    /// <summary>
+    /// Counting untracked files has a deadline: past it the list still comes back, the files not yet counted marked too
+    /// big with no counts.
+    /// </summary>
+    [Fact]
+    public async Task Untracked_files_not_counted_by_the_deadline_come_back_too_big()
+    {
+        await using var server = new RunningServerScope(new RunningServer { Configure = builder => builder.Configuration["Wren:Diffs:CountDeadline"] = "00:00:00.001" });
+        var folder = repoWith(("report.cs", "one\n"));
+        var many = Path.Combine(folder, "many");
+        Directory.CreateDirectory(many);
+        foreach (var index in Enumerable.Range(1, 400))
+            File.WriteAllText(Path.Combine(many, $"{index:000}.txt"), "x\n");
+        await sessionInAsync(server.Server, "s-1", folder);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var files = (await jsonOf(await server.Server.GetAsync("/api/ops/diff?session=s-1", configure: request => request.Headers.Add("Sec-Fetch-Site", "same-origin"))))
+            .GetProperty("files").EnumerateArray().ToList();
+        clock.Stop();
+
+        Assert.Equal(400, files.Count);
+        Assert.Contains(files, file => file.GetProperty("tooBig").GetBoolean());
+        Assert.All(files, file => Assert.True(
+            file.GetProperty("tooBig").GetBoolean() ? file.GetProperty("added").GetInt32() == 0 : file.GetProperty("added").GetInt32() == 1));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"took {clock.Elapsed}");
     }
 
     /// <summary>
@@ -339,10 +469,21 @@ public sealed class DiffTests : IAsyncLifetime
 
         public System.Collections.Concurrent.ConcurrentQueue<IReadOnlyList<string>> Commands { get; } = new();
 
+        /// <summary>Each streamed read, with what came back.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<(IReadOnlyList<string> Args, GitRecords Result)> Reads { get; } = new();
+
         public Task<string> RunAsync(string folder, IReadOnlyList<string> args, CancellationToken cancellationToken)
         {
             Commands.Enqueue(args);
             return _git.RunAsync(folder, args, cancellationToken);
+        }
+
+        public async Task<GitRecords> ReadRecordsAsync(string folder, IReadOnlyList<string> args, GitRecordOptions options, CancellationToken cancellationToken)
+        {
+            Commands.Enqueue(args);
+            var result = await _git.ReadRecordsAsync(folder, args, options, cancellationToken);
+            Reads.Enqueue((args, result));
+            return result;
         }
     }
 
@@ -378,11 +519,13 @@ public sealed class DiffTests : IAsyncLifetime
     }
 
     // A session on the board whose hook events report from this folder.
-    private async Task sessionInAsync(string sessionId, string cwd)
+    private Task sessionInAsync(string sessionId, string cwd) => sessionInAsync(_server, sessionId, cwd);
+
+    private static async Task sessionInAsync(RunningServer server, string sessionId, string cwd)
     {
         var payload = SessionEvents.Event("UserPromptSubmit", sessionId, Repo, "issue-47", new { prompt = "Build it" });
         payload["cwd"] = cwd;
-        using var response = await SessionEvents.PostAsync(_server, payload);
+        using var response = await SessionEvents.PostAsync(server, payload);
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
     }
 

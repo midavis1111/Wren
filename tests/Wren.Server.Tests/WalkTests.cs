@@ -229,6 +229,8 @@ public sealed class WalkTests : IAsyncLifetime
         var server = await startAsync();
         await using var stream = await BoardStream.OpenAsync(server);
         await postOkAsync(server, Walk(stage: "signed-off", at: Start));
+        // The stream's first board, sent before the walk, has none: wait for the walk, so its leaving is the sweep's.
+        await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 1);
         _clock.Advance(TimeSpan.FromMinutes(10));
         await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 0);
 
@@ -237,6 +239,113 @@ public sealed class WalkTests : IAsyncLifetime
         await postOkAsync(server, Walk(stage: "review", at: Start.AddMinutes(-31), phase: "Walk line"));
 
         Assert.Empty(Walks(await currentBoardAsync(server), Repo));
+    }
+
+    /// <summary>A walk that never signs off leaves the board 24 hours after its <c>at</c>: still there at 23:59, gone at 24:00.</summary>
+    [Fact]
+    public async Task A_walk_that_never_signs_off_is_gone_a_day_after_its_at()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        await postOkAsync(server, Walk(stage: "fixing", at: Start));
+        await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 1);
+
+        _clock.Advance(TimeSpan.FromHours(24) - TimeSpan.FromMinutes(1));
+        await Task.Delay(200);
+        Assert.Single(Walks(await currentBoardAsync(server), Repo));
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 0);
+
+        // And a restart doesn't bring it back.
+        await server.DisposeAsync();
+        _servers.Remove(server);
+        var restarted = await startAsync();
+        Assert.Empty(Walks(await currentBoardAsync(restarted), Repo));
+    }
+
+    /// <summary>A walk event whose <c>at</c> is more than 24 hours old is ignored: it never shows.</summary>
+    [Fact]
+    public async Task A_walk_event_more_than_a_day_old_is_ignored()
+    {
+        var server = await startAsync();
+
+        await postOkAsync(server, Walk(stage: "walking", at: Start - TimeSpan.FromHours(24) - TimeSpan.FromMinutes(1)));
+
+        Assert.Empty(Walks(await currentBoardAsync(server), Repo));
+    }
+
+    /// <summary>
+    /// A signed-off walk is remembered across a restart and for longer than an hour: a late event from before its
+    /// sign-off, after Wren restarts and again two hours on, doesn't bring it back.
+    /// </summary>
+    [Fact]
+    public async Task A_signed_off_walk_is_remembered_across_a_restart_and_past_an_hour()
+    {
+        var server = await startAsync();
+        await using (var stream = await BoardStream.OpenAsync(server))
+        {
+            await postOkAsync(server, Walk(stage: "signed-off", at: Start));
+            await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 1);
+            _clock.Advance(TimeSpan.FromMinutes(10));
+            await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 0);
+        }
+        await server.DisposeAsync();
+        _servers.Remove(server);
+
+        var restarted = await startAsync();
+        await postOkAsync(restarted, Walk(stage: "walking", at: Start.AddMinutes(-1)));
+        Assert.Empty(Walks(await currentBoardAsync(restarted), Repo));
+
+        _clock.Advance(TimeSpan.FromHours(2));
+        await Task.Delay(200);
+        await postOkAsync(restarted, Walk(stage: "fixing", at: Start.AddMinutes(-2)));
+        Assert.Empty(Walks(await currentBoardAsync(restarted), Repo));
+
+        // A newer walk for the same phase still shows.
+        await postOkAsync(restarted, Walk(stage: "walking", at: Start.AddHours(2), round: 2));
+        Assert.Equal(2, Assert.Single(Walks(await currentBoardAsync(restarted), Repo)).GetProperty("round").GetInt32());
+    }
+
+    /// <summary>
+    /// A walk that signs off, with Wren stopped before its 10 minutes are up and started again after: still remembered,
+    /// so a late older event doesn't bring it back.
+    /// </summary>
+    [Fact]
+    public async Task A_walk_whose_sign_off_ran_out_while_wren_was_off_is_still_remembered()
+    {
+        var server = await startAsync();
+        await using (var stream = await BoardStream.OpenAsync(server))
+        {
+            await postOkAsync(server, Walk(stage: "signed-off", at: Start));
+            await stream.BoardWhereAsync(view => Walks(view, Repo).Count == 1);
+        }
+        await server.DisposeAsync();
+        _servers.Remove(server);
+
+        _clock.Advance(TimeSpan.FromMinutes(30));
+        var restarted = await startAsync();
+        Assert.Empty(Walks(await currentBoardAsync(restarted), Repo));
+        await postOkAsync(restarted, Walk(stage: "walking", at: Start.AddMinutes(-1)));
+
+        Assert.Empty(Walks(await currentBoardAsync(restarted), Repo));
+    }
+
+    /// <summary>A board saved with walks but before signed-off walks were saved (no <c>signedOff</c> field) still loads.</summary>
+    [Fact]
+    public async Task A_board_saved_before_signed_off_walks_were_still_loads()
+    {
+        Directory.CreateDirectory(_dataFolder);
+        var walk = new
+        {
+            issue = 49, phase = "Edge layout", round = 1, stage = "fixing", counts = new { pass = 0, fix = 3, fail = 0, decide = 0 },
+            decisions = Array.Empty<string>(), shots = new { done = 4, of = 12 }, at = Start,
+        };
+        File.WriteAllText(Path.Combine(_dataFolder, "ops-board.json"), JsonSerializer.Serialize(new { sessions = Array.Empty<object>(), walks = new[] { new { repo = Repo, walk } } }));
+
+        var server = await startAsync();
+
+        Assert.Equal("fixing", Assert.Single(Walks(await currentBoardAsync(server), Repo)).GetProperty("stage").GetString());
     }
 
     /// <summary>A saved file Wren can't use as a board (not a list or an object) starts an empty board, and Wren still starts.</summary>

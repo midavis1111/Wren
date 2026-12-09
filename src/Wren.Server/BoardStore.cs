@@ -8,10 +8,11 @@ namespace Wren.Server;
 /// <param name="Folder">The folder its hook events last reported from, where its diff is read; null when none said.</param>
 public sealed record SavedSession(string Repo, SessionView Session, string? Folder = null);
 
-/// <summary>The board as saved: its sessions and its walks (#49).</summary>
+/// <summary>The board as saved: its sessions, its walks (#49), and the signed-off walks it still remembers.</summary>
 /// <param name="Sessions">Every session.</param>
 /// <param name="Walks">Every walk.</param>
-public sealed record SavedBoard(IReadOnlyList<SavedSession> Sessions, IReadOnlyList<SavedWalk> Walks);
+/// <param name="SignedOff">Signed-off walks that have left the board; none in a file saved before they were.</param>
+public sealed record SavedBoard(IReadOnlyList<SavedSession> Sessions, IReadOnlyList<SavedWalk> Walks, IReadOnlyList<SavedSignOff>? SignedOff = null);
 
 /// <summary>
 /// Saves the board to <c>ops-board.json</c> in the data folder on every change, and reads it back at start, so a
@@ -24,7 +25,8 @@ public sealed class BoardStore(OpsOptions options, ILogger<BoardStore> logger)
 
     /// <summary>
     /// The saved board; empty when the file is missing or can't be read. A file saved before walks were is a plain list
-    /// of sessions, and still loads. Sessions and walks are read apart: walks Wren can't read lose only the walks.
+    /// of sessions, and still loads; one saved before signed-off walks were loads with none. Sessions, walks and signed-off
+    /// walks are read apart: any part Wren can't read loses only that part.
     /// </summary>
     public SavedBoard Load()
     {
@@ -44,9 +46,11 @@ public sealed class BoardStore(OpsOptions options, ILogger<BoardStore> logger)
 
         var sessions = read<SavedSession>(root.ValueKind == JsonValueKind.Array ? root : property(root, "sessions"), "sessions");
         var walks = read<SavedWalk>(property(root, "walks"), "walks");
+        var signedOff = read<SavedSignOff>(property(root, "signedOff"), "signed-off walks");
         return new SavedBoard(
             sessions.Where(entry => entry?.Session?.Id is not null && entry.Repo is not null).ToList(),
-            walks.Where(entry => entry?.Walk?.Phase is not null && entry.Repo is not null).ToList());
+            walks.Where(entry => entry?.Walk?.Phase is not null && entry.Repo is not null).ToList(),
+            signedOff.Where(entry => entry?.Repo is not null && entry.Phase is not null).ToList());
     }
 
     // A field of the saved board, when it is an object that has one.
