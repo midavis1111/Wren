@@ -179,6 +179,8 @@ public sealed class AskUserQuestionTests : IAsyncLifetime
     [InlineData("<pasted_content id=\"x\">Let's talk about it</pasted_content>", "Let's talk about it")]
     [InlineData("Look at this:\n<pasted_content id=\"c2aa\">\nThe log\n</pasted_content>\nWhy?", "Look at this:\n\nThe log\n\nWhy?")]
     [InlineData("<pasted_content>Plain</pasted_content>", "Plain")]
+    // The desktop app can repeat the id on the close (seen on the T0 session, 12/9).
+    [InlineData("\n\n<pasted_content id=\"8716\">\nA, with one addition.\n</pasted_content id=\"8716\">\n", "A, with one addition.")]
     [InlineData("Fix it <system-reminder>\nContext.\n</system-reminder> today", "Fix it  today")]
     [InlineData("<system-reminder>\nContext.\n</system-reminder>\nImplement issue 52", "Implement issue 52")]
     [InlineData("Use List<string> here", "Use List<string> here")]
