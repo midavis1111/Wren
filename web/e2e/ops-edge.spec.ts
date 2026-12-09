@@ -192,6 +192,45 @@ test('T5: a walk shows each stage as one blue line under its repo, as on board 2
   }
 });
 
+test('T7: an AskUserQuestion shows as a question on the pop-up, the stack card, the open card and the session box, with nothing to answer it (#52)', async ({ page, request }) => {
+  // An Ask is held only while a page is watching, so the page opens first.
+  expect((await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } })).status()).toBe(200);
+  await request.post('/api/test/reset', { headers: SAME_ORIGIN });
+  await edge(page);
+  for (const id of ['session-start', 'session-working', 'session-asks-question']) await fire(request, id);
+
+  const answerButtons = /^(Allow|Deny|Open to allow)$/;
+  const popup = page.getByRole('complementary', { name: 'New ask' });
+  await expect(popup.locator('.ops-asked-text')).toContainText('Report placement');
+  await expect(popup.getByRole('list', { name: 'Options' }).getByRole('listitem')).toHaveText(['Own panel', 'Table column', 'Both']);
+  await expect(popup.getByText('+1 more question')).toBeVisible();
+  await expect(popup.getByText('Answer in the session')).toBeVisible();
+  await expect(popup.getByRole('button', { name: answerButtons })).toHaveCount(0);
+  await popup.getByRole('button', { name: 'Close the pop-up' }).click();
+
+  const card = page.locator('.ops-ask');
+  await expect(card).toHaveAttribute('aria-label', 'Needs you');
+  // Folded to two lines: the header and the question's first line.
+  await expect(card.locator('.ops-asked-text')).toHaveCSS('-webkit-line-clamp', '2');
+  await expect(card.getByText('Answer in the session')).toBeVisible();
+  await expect(card.getByRole('button', { name: answerButtons })).toHaveCount(0);
+  await expect(card).not.toContainText('{');
+
+  // The session box's request is the question in words, folded to two lines.
+  const words = page.locator('.edge-session .ops-request-words');
+  await expect(words).toContainText('Report placement');
+  await expect(words).toHaveCSS('-webkit-line-clamp', '2');
+  expect(await sizeProblems(page)).toEqual([]);
+
+  await card.locator('.ops-ask-label').click();
+  const open = page.getByRole('dialog');
+  await expect(open.locator('.ops-asked-text')).toHaveAttribute('data-open', 'true');
+  await expect(open.locator('.ops-asked-text')).toContainText('Which should it be?');
+  await expect(open.getByText('Answer in the session')).toBeVisible();
+  await expect(open.getByRole('button', { name: answerButtons })).toHaveCount(0);
+  await expect(open.getByRole('textbox')).toHaveCount(0);
+});
+
 test('T6: a walk waiting on your decision sits under the stack, as on board 3, and the open card lists it as moving (#49)', async ({ page, request }) => {
   // An Ask is held only while a page is watching, so the page opens first.
   expect((await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } })).status()).toBe(200);

@@ -1740,6 +1740,12 @@ kbd {
   color: var(--text);
 }
 
+/* A question Claude asks (#52) reads as words, not a command, and keeps the row to its two lines. */
+.ops-request[data-kind='question'] {
+  font-family: inherit;
+  white-space: pre-wrap;
+}
+
 /* GitHub Actions runs. */
 .ops-runs {
   margin: 0;
@@ -2593,6 +2599,56 @@ kbd {
   color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/*
+ * Claude's AskUserQuestion (#52): its header and question in words, not a command, folded to two lines on the stack
+ * card and the pop-up; its options' labels as plain text below, as it is answered in the session.
+ */
+.ops-asked {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-asked-text {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-asked-text[data-open='false'],
+.ops-request-words {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.ops-popup .ops-asked-text,
+.ops-open-message .ops-asked-text {
+  font-size: 18px;
+}
+
+.ops-asked-options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.ops-asked-more {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
 }
 
 .ops-ask-reply {

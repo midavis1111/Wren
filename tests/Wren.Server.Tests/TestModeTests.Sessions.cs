@@ -84,6 +84,26 @@ public sealed partial class TestModeTests
         Assert.Equal("git status", ask.GetProperty("text").GetString());
     }
 
+    /// <summary>A Working session asks Mike a question with AskUserQuestion (#52): held with its question and options, and no buttons.</summary>
+    [Fact]
+    public async Task A_simulated_ask_user_question_is_held_as_a_question_with_no_buttons()
+    {
+        var server = await workingSessionAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.True(await nextModeAsync(stream));
+
+        Assert.Equal(HttpStatusCode.NoContent, await fireAsync(server, "session-asks-question"));
+
+        var held = await stream.BoardWhereAsync(board => simulatedAsks(board).Count == 1);
+        var ask = Assert.Single(simulatedAsks(held));
+        Assert.Equal("AskUserQuestion", ask.GetProperty("tool").GetString());
+        Assert.DoesNotContain("{", ask.GetProperty("text").GetString());
+        Assert.True(ask.GetProperty("options").GetArrayLength() >= 2);
+        Assert.Equal("+1 more question", ask.GetProperty("more").GetString());
+        Assert.Empty(ask.GetProperty("buttons").EnumerateArray());
+        Assert.Equal("needsYou", Assert.Single(BoardStream.Sessions(held)).GetProperty("state").GetString());
+    }
+
     /// <summary>
     /// "Needs you in the terminal" says what it does: the row goes Needs you, and no Ask is held, so nothing pops up on Ops.
     /// </summary>

@@ -64,9 +64,19 @@ public enum AskState
 /// <see cref="SessionBoard.TextLimit"/>, its last that many characters after "…", so the question stays on it. Null on a permission ask, and on a question caught from the next-step box with
 /// no "?" message.
 /// </param>
+/// <param name="Options">
+/// An AskUserQuestion's first question's option labels, in order, shown as text (#52); null on any other ask.
+/// </param>
+/// <param name="More">An AskUserQuestion's other questions, in words ("+1 more question"); null when it has one, and on any other ask.</param>
 public sealed record AskView(
     string Id, string SessionId, string Branch, AskKind Kind, string? Tool, string Text, IReadOnlyList<string> Buttons, DateTimeOffset OpenedAt, AskState State, string? Prompt,
-    string? Message = null);
+    string? Message = null, IReadOnlyList<string>? Options = null, string? More = null);
+
+/// <summary>What an AskUserQuestion's card shows (#52): its first question, its options' labels, and how many more there are.</summary>
+/// <param name="Text">The first question's header and question, a line break between; or <see cref="AskKeys.NoQuestion"/>.</param>
+/// <param name="Options">The first question's option labels, in order; empty with none.</param>
+/// <param name="More">"+N more question(s)"; null with one question.</param>
+public sealed record UserQuestion(string Text, IReadOnlyList<string> Options, string? More);
 
 /// <summary>A held Ask, as the asks endpoint waits on it.</summary>
 /// <param name="Id">The Ask's id.</param>
@@ -122,6 +132,40 @@ public static partial class AskKeys
 
     /// <summary>A permission ask's buttons, in order.</summary>
     public static IReadOnlyList<string> Permission { get; } = [Allow, Deny];
+
+    /// <summary>The tool Claude asks Mike a question with. Its ask is answered in the session, never from Ops (#52).</summary>
+    public const string UserQuestionTool = "AskUserQuestion";
+
+    /// <summary>An AskUserQuestion's text when its input has no question Wren can read.</summary>
+    public const string NoQuestion = "Claude has a question";
+
+    /// <summary>
+    /// An AskUserQuestion's card (#52): its first question's header and question, its options' labels, and how many other
+    /// questions it asks; never its input as JSON. Input with no readable first question gets <see cref="NoQuestion"/>
+    /// alone. Invisible format characters are shown as code points, as on any other ask.
+    /// </summary>
+    public static UserQuestion UserQuestionOf(JsonElement? input)
+    {
+        if (input is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty("questions", out var questions)
+            || questions.ValueKind != JsonValueKind.Array || questions.GetArrayLength() == 0)
+            return new UserQuestion(NoQuestion, [], null);
+        var first = questions[0];
+        var question = stringField(first, "question");
+        if (question is null)
+            return new UserQuestion(NoQuestion, [], null);
+        var header = stringField(first, "header");
+        var options = first.ValueKind == JsonValueKind.Object && first.TryGetProperty("options", out var listed) && listed.ValueKind == JsonValueKind.Array
+            ? listed.EnumerateArray().Select(option => stringField(option, "label")).OfType<string>().Select(visible).ToList()
+            : [];
+        var others = questions.GetArrayLength() - 1;
+        var more = others == 0 ? null : $"+{others} more {(others == 1 ? "question" : "questions")}";
+        return new UserQuestion(visible(header is null ? question : header + "\n" + question), options, more);
+    }
+
+    // A field's text, trimmed; null when it isn't a string with something in it.
+    private static string? stringField(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String
+        && !string.IsNullOrWhiteSpace(field.GetString()) ? field.GetString()!.Trim() : null;
 
     // What each question key tells Claude. The hook puts "Wren (Mike): " in front; nothing a page sends can change these.
     private static readonly Dictionary<string, string> Sentences = new(StringComparer.Ordinal)

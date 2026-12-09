@@ -423,6 +423,12 @@ public sealed partial class SessionBoard
             var view = new AskView(
                 Guid.NewGuid().ToString("N"), sessionId, permissionRequest.Branch ?? "", AskKind.Permission, clip(permissionRequest.ToolName),
                 AskKeys.TextOf(permissionRequest.ToolName, permissionRequest.ToolInput), AskKeys.Permission, _clock.GetUtcNow(), AskState.Open, promptOf(sessionId));
+            // Claude asking Mike a question is shown as one, answered in the session: no buttons, so any key is refused (#52).
+            if (permissionRequest.ToolName == AskKeys.UserQuestionTool)
+            {
+                var asked = AskKeys.UserQuestionOf(permissionRequest.ToolInput);
+                view = view with { Text = asked.Text, Buttons = [], Options = asked.Options, More = asked.More };
+            }
             var held = new HeldAsk(view, permissionRequest.Repo!, permissionRequest.AgentId, permissionRequest.ToolName, permissionRequest.ToolInput?.Clone());
             _openAsks[view.Id] = held;
             changedBoard(save);
@@ -938,7 +944,7 @@ public sealed partial class SessionBoard
                 break;
             case "UserPromptSubmit":
                 // A prompt that was only system reminders keeps the headline Mike last typed.
-                next = current with { State = SessionState.Working, LastPrompt = clip(sessionEvent.Prompt) ?? current.LastPrompt, Request = null, Doing = null };
+                next = current with { State = SessionState.Working, LastPrompt = clip(TurnPrompts.WithoutTags(sessionEvent.Prompt)) ?? current.LastPrompt, Request = null, Doing = null };
                 break;
             case "Stop":
                 next = current with { State = SessionState.YourTurn, LastMessage = clip(sessionEvent.LastAssistantMessage), Request = null, Doing = null };
@@ -959,7 +965,7 @@ public sealed partial class SessionBoard
                 };
                 break;
             case "PermissionRequest":
-                next = current with { State = SessionState.NeedsYou, Request = new PermissionAsk(clip(sessionEvent.ToolName), detailOf(sessionEvent.ToolInput)) };
+                next = current with { State = SessionState.NeedsYou, Request = new PermissionAsk(clip(sessionEvent.ToolName), detailOf(sessionEvent.ToolName, sessionEvent.ToolInput)) };
                 break;
             case "Notification" when sessionEvent.NotificationType == "permission_prompt":
                 // The notification comes after the request, and says less: keep the request's tool and command.
@@ -1038,9 +1044,12 @@ public sealed partial class SessionBoard
     private static bool processGone(SessionView session, LivenessReport report) =>
         report.Status == LivenessStatus.Checked && session.State != SessionState.Ended && !report.Alive.Contains(session.Id);
 
-    // The command, file or address a tool would act on: the part Mike needs to decide on.
-    private static string? detailOf(JsonElement? input)
+    // The command, file or address a tool would act on: the part Mike needs to decide on. A question Claude asks him is
+    // its header and question (#52).
+    private static string? detailOf(string? tool, JsonElement? input)
     {
+        if (tool == AskKeys.UserQuestionTool)
+            return clip(AskKeys.UserQuestionOf(input).Text);
         if (input is not { } value)
             return null;
         if (value.ValueKind == JsonValueKind.Object)
