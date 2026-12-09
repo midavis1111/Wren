@@ -1,4 +1,4 @@
-import { STATE_LABELS, taskProgress, type Board, type FailureView, type RepoRow, type SessionView } from './sessionBoard';
+import { STATE_LABELS, type Board, type FailureView, type RepoRow, type SessionView } from './sessionBoard';
 
 /**
  * The Ops dashboard's view of the board, from Design's chosen "grouped by repo" boards: which repos have
@@ -149,9 +149,45 @@ export function repoHref(repo: string): string {
   return `/ops?repo=${encodeURIComponent(repo)}`;
 }
 
-/** What a session is called on screen: the step it's on, else what it was last asked, else its branch. */
+/**
+ * What a session is called on screen (#53): its own title, which stays put from turn to turn. Never its task step or
+ * its latest prompt, which change every turn.
+ */
 export function sessionTitle(session: SessionView): string {
-  return taskProgress(session.tasks)?.current ?? session.lastPrompt ?? (session.branch || 'detached');
+  return session.title || 'Untitled session';
+}
+
+/** A session's last line: what Mike last typed, or another session's message named as one. */
+export type LastPromptLine = { kind: 'you'; text: string } | { kind: 'peer' };
+
+/**
+ * The last line under a session (#53): Mike's last prompt, or "another session's message" when that was its newest turn
+ * (walk item 7). Raw system text never shows: a message saved raw before the server set those aside is named as one,
+ * and any other tag the desktop app wraps a turn in shows nothing.
+ */
+export function lastPromptLine(session: SessionView): LastPromptLine | null {
+  // The newest turn was another session's message: that is the last line, even with no prompt of Mike's at all.
+  if (session.lastTurnPeer) return { kind: 'peer' };
+  const prompt = session.lastPrompt?.trim();
+  // A side session Mike never typed to was started by another session's brief, its only turn so far.
+  if (!prompt) return session.parent ? { kind: 'peer' } : null;
+  if (prompt.startsWith('<cross-session-message') || prompt.startsWith('Another Claude session sent a message:')) return { kind: 'peer' };
+  if (/^<(?:task-notification|side-sessions-event|agent-message|scheduled-task|system-reminder)[\s>]/.test(prompt)) return null;
+  return { kind: 'you', text: prompt };
+}
+
+/**
+ * What Claude wrote, as plain text (walk item 9): a markdown link shows its text, and bold, italic and code marks come
+ * off with their text kept. A lone star or underscore ("2 * 3", snake_case) and brackets with no link stay as written.
+ */
+export function plainText(markdown: string): string {
+  return markdown
+    .replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s.,;:!?)]|$)/g, '$1$2')
+    .replace(/(^|[\s(])_([^_\s][^_\n]*?)_(?=[\s.,;:!?)]|$)/g, '$1$2');
 }
 
 /** The gap between the strip's columns, and the width of its "+N more" button. */

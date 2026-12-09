@@ -221,23 +221,23 @@ test('a Needs you session names the tool on its line and shows the command once,
   expect(item.textContent).not.toContain('old');
 });
 
-test('a session is called by the step it is on, else its last prompt; Your turn quotes what Claude said', () => {
+test('a session is called by its own title, never its step or last prompt (#53); Your turn quotes what Claude said', () => {
   show(
     board([
       {
         repo: 'a/b',
         sessions: [
-          session({ id: 'one', state: 'yourTurn', lastPrompt: 'Implement 13', lastMessage: 'Done: built #13.' }),
-          session({ id: 'two', lastPrompt: 'Ignored', tasks: [{ content: 'Build it', status: 'in_progress' }, { content: 'Test', status: 'pending' }], subagents: 2 }),
+          session({ id: 'one', state: 'yourTurn', title: 'Wren Coordinator', lastPrompt: 'yes, start a new session for it', lastMessage: 'Done: built #13.' }),
+          session({ id: 'two', title: null, lastPrompt: 'Ignored', tasks: [{ content: 'Build it', status: 'in_progress' }, { content: 'Test', status: 'pending' }], subagents: 2 }),
         ],
       },
     ]),
   );
 
   const [turn, working] = sessionItems();
-  expect(turn.querySelector('.ops-session-title')?.textContent).toBe('Implement 13');
+  expect(turn.querySelector('.ops-session-title')?.textContent).toBe('Wren Coordinator');
   expect(turn.querySelector('.ops-session-detail')?.textContent).toBe('“Done: built #13.”');
-  expect(working.querySelector('.ops-session-title')?.textContent).toBe('Build it');
+  expect(working.querySelector('.ops-session-title')?.textContent).toBe('Untitled session');
   expect(working.textContent).toContain('0 of 2 steps');
   expect(working.textContent).toContain('2 subagents');
 });
@@ -417,15 +417,16 @@ test('on the strip, columns stop narrowing at 420px and the rest sit behind "+N 
   }
 });
 
-test('on the strip, a session box shows its task, branch, what it is doing now and how far along it is', () => {
+test('on the strip, a session box shows its title, branch, what it is doing now and how far along it is, then the last prompt', () => {
   show(
     board([
       {
         repo: 'a/1',
         sessions: [
-          session({ id: 'd', lastPrompt: 'Fix the report', branch: 'issue-7-report', doing: { tool: 'Bash', target: 'dotnet test', since: minutesAgo(3) }, doingKnown: true }),
+          session({ id: 'd', title: 'Report fixes', lastPrompt: 'Fix the report', branch: 'issue-7-report', doing: { tool: 'Bash', target: 'dotnet test', since: minutesAgo(3) }, doingKnown: true }),
           session({
             id: 't',
+            title: 'Ops titles',
             branch: 'issue-9',
             doingKnown: true,
             subagents: 1,
@@ -443,13 +444,58 @@ test('on the strip, a session box shows its task, branch, what it is doing now a
   );
 
   const box = (id: string) => document.getElementById(`session-${id}`)!;
-  expect(box('d').querySelector('.edge-task')?.textContent).toBe('Fix the report');
+  const lines = (id: string) => [...box(id).children].map((child) => child.className);
+  expect(lines('d')).toEqual(['edge-task', 'edge-branch', 'edge-doing', 'edge-you']);
+  expect(box('d').querySelector('.edge-task')?.textContent).toBe('Report fixes');
   expect(box('d').querySelector('.edge-branch')?.textContent).toBe('issue-7-report');
   expect(box('d').querySelector('.edge-doing')?.textContent).toBe('Running dotnet test3 min');
-  expect(box('t').querySelector('.edge-task')?.textContent).toBe('Write the test');
+  expect(box('d').querySelector('.edge-you')?.textContent).toBe('You:“Fix the report”');
+  expect(box('t').querySelector('.edge-task')?.textContent).toBe('Ops titles');
   expect(box('t').querySelector('.edge-doing')?.textContent).toBe('Thinkingstep 2 of 3 · 1 subagent');
+  // Nothing typed yet: no last line.
+  expect(box('t').querySelector('.edge-you')).toBeNull();
   // A session whose hook doesn't send PreToolUse can't tell, so it doesn't guess.
   expect(box('n').querySelector('.edge-doing')?.textContent).toBe('Working1 min');
+  expect(box('n').querySelector('.edge-task')?.textContent).toBe('Untitled session');
+});
+
+test('on the strip, a last prompt that was another session’s message reads as one, in italic, with no “You:” (#53)', () => {
+  show(
+    board([
+      {
+        repo: 'a/1',
+        sessions: [session({ id: 'p', title: 'Design-system handoff notes', state: 'yourTurn', lastPrompt: '<cross-session-message from="local_15c3a741-c3e2" from-name="⏸ HOLD - T0">\nDONE' })],
+      },
+    ]),
+    { layout: 'strip' },
+  );
+
+  const box = document.getElementById('session-p')!;
+  const last = box.querySelector('.edge-you')!;
+  expect(last.textContent).toBe('Message from another session');
+  expect(last.getAttribute('data-kind')).toBe('peer');
+  expect(box.textContent).not.toContain('cross-session');
+  expect(box.textContent).not.toContain('You:');
+});
+
+test('walk item 7: on the strip, a side session whose only turn was a message reads as one, with no prompt of Mike’s', () => {
+  show(
+    board([
+      {
+        repo: 'a/1',
+        sessions: [
+          session({ id: 'c', title: 'Wren Coordinator', lastPrompt: 'yes, start a new session for it' }),
+          session({ id: 's', title: 'Ops session titles', lastPrompt: null, parent: { id: 'c', title: 'Wren Coordinator' } }),
+          session({ id: 'n', title: 'Fresh session', lastPrompt: null }),
+        ],
+      },
+    ]),
+    { layout: 'strip' },
+  );
+
+  expect(document.getElementById('session-s')!.querySelector('.edge-you')?.textContent).toBe('Message from another session');
+  // No turn at all, and nobody started it: no last line.
+  expect(document.getElementById('session-n')!.querySelector('.edge-you')).toBeNull();
 });
 
 test('on the strip, a repo with only a failed run gets a column, and its line opens the run on GitHub; nothing offers to approve', () => {
@@ -567,6 +613,41 @@ test('a repo drill-down shows its sessions by branch with their task lists, and 
   for (const name of ['GitHub Actions', 'Pipeline', 'What’s deployed', 'On this PC']) {
     expect(screen.getByRole('region', { name }).textContent).toContain('Not connected yet');
   }
+});
+
+test('walk items 8 and 10: the drill-down peer line sits in its own row, and an ended session spins no step', () => {
+  show(
+    board([
+      {
+        repo: 'a/b',
+        sessions: [
+          session({ id: 'p', title: 'Shared Coordinator', state: 'yourTurn', lastPrompt: 'Start T0', lastTurnPeer: true }),
+          session({ id: 'c', title: 'T0 Foundations tokens spec', parent: { id: 'p', title: 'Shared Coordinator' }, lastPrompt: '/implement 39' }),
+          session({ id: 'e', title: null, state: 'ended', tasks: [{ content: 'Read', status: 'completed' }, { content: 'Check what the commit takes in', status: 'in_progress' }, { content: 'Commit', status: 'pending' }] }),
+        ],
+      },
+    ]),
+    { repo: 'a/b' },
+  );
+
+  const peer = document.getElementById('session-p')!.querySelector('.ops-session-extra .ops-last-prompt')!;
+  expect(peer.textContent).toBe('Last prompt: Message from another session');
+  expect(peer.querySelector('em')?.textContent).toBe('Message from another session');
+  expect(document.getElementById('session-c')!.textContent).not.toContain('Message from another session');
+
+  const ended = document.getElementById('session-e')!;
+  const unfinished = ended.querySelector('.ops-task[data-status="in_progress"]')!;
+  expect(unfinished.querySelector('.ops-hollow')).toBeTruthy();
+  expect(unfinished.querySelector('svg')).toBeNull();
+  expect(unfinished.getAttribute('data-ended')).toBe('true');
+  expect(ended.querySelector('.ops-task[data-status="completed"] svg')).toBeTruthy();
+});
+
+test('walk item 9: what Claude last said shows markdown as plain text, on the board and the Edge', () => {
+  const said = 'Started [T0 Foundations tokens spec](#local_15c3a741-c3e2) on **main**, see `docs/spec.md` and *the note*.';
+  show(board([{ repo: 'a/b', sessions: [session({ id: 's', title: 'Shared Coordinator', state: 'yourTurn', lastMessage: said })] }]));
+
+  expect(sessionItem().querySelector('.ops-session-detail')?.textContent).toBe('“Started T0 Foundations tokens spec on main, see docs/spec.md and the note.”');
 });
 
 test('on the strip, the drill-down lists the other repos and leads back to all repos', () => {

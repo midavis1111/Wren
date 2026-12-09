@@ -13,6 +13,7 @@ import {
   nestedOrder,
   planOps,
   repoHref,
+  lastPromptLine,
   sessionTitle,
   shownSessions,
   type OpsFeeds,
@@ -187,19 +188,26 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
 /** Under a session in the drill-down: what it was last asked, its whole task list, and what it asks to run. */
 function SessionExtra({ item }: { item: ShownSession }) {
   const { session } = item;
-  const showPrompt = session.lastPrompt && sessionTitle(session) !== session.lastPrompt;
+  // Raw system text never shows (#53): another session's message is named as one.
+  const line = lastPromptLine(session);
+  const showPrompt = line && !(line.kind === 'you' && line.text === sessionTitle(session));
   const showTasks = session.tasks && session.tasks.length > 0;
   return (
     <>
       {(showPrompt || showTasks) && (
         // Under its own row, starting at the title, so it reads as this session's.
         <div className="ops-session-extra">
-          {showPrompt && (
-            <span className="ops-last-prompt" title={session.lastPrompt ?? undefined}>
-              Last prompt: “{session.lastPrompt}”
-            </span>
-          )}
-          {showTasks && <TaskList tasks={session.tasks!} />}
+          {showPrompt &&
+            (line.kind === 'peer' ? (
+              <span className="ops-last-prompt" data-kind="peer">
+                Last prompt: <em>Message from another session</em>
+              </span>
+            ) : (
+              <span className="ops-last-prompt" title={line.text}>
+                Last prompt: “{line.text}”
+              </span>
+            ))}
+          {showTasks && <TaskList tasks={session.tasks!} ended={item.shown === 'ended'} />}
         </div>
       )}
       <RequestBlock item={item} />
@@ -207,12 +215,13 @@ function SessionExtra({ item }: { item: ShownSession }) {
   );
 }
 
-function TaskList({ tasks }: { tasks: TaskStep[] }) {
+// An ended session runs nothing (walk item 10): the step it stopped on is an open circle, dim, never the spinner.
+function TaskList({ tasks, ended }: { tasks: TaskStep[]; ended: boolean }) {
   return (
     <ol className="ops-task-list" aria-label="Task list">
       {tasks.map((task, index) => (
-        <li key={index} className="ops-task" data-status={task.status}>
-          {task.status === 'completed' ? <CheckIcon size={13} /> : task.status === 'in_progress' ? <RunningIcon size={13} /> : <span className="ops-hollow" />}
+        <li key={index} className="ops-task" data-status={task.status} data-ended={ended && task.status === 'in_progress' ? 'true' : undefined}>
+          {task.status === 'completed' ? <CheckIcon size={13} /> : task.status === 'in_progress' && !ended ? <RunningIcon size={13} /> : <span className="ops-hollow" />}
           {task.content}
         </li>
       ))}

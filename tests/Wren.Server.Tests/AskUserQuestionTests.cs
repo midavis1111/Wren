@@ -186,6 +186,9 @@ public sealed class AskUserQuestionTests : IAsyncLifetime
     [InlineData("Unclosed <pasted_content id=\"x\" and more", "Unclosed <pasted_content id=\"x\" and more")]
     [InlineData("A <pasted_contents> tag", "A <pasted_contents> tag")]
     [InlineData("Half <system-reminder> with no end", "Half <system-reminder> with no end")]
+    [InlineData("<artifact-view-context artifact=\"a1\">\n{\"context\":{\"mode\":\"canvas\"}}\n</artifact-view-context>\nLook at the new settings file", "Look at the new settings file")]
+    [InlineData("Fix it\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>", "Fix it")]
+    [InlineData("Read this\n<cross-session-message from=\"local_1\">\nDone.\n</cross-session-message>", "Read this")]
     public async Task Known_wrapper_tags_are_stripped_from_a_stored_prompt(string typed, string stored)
     {
         var server = await startAsync();

@@ -2201,6 +2201,8 @@ kbd {
   gap: 6px;
   min-width: 0;
   padding-left: 114px;
+  /* Walk item 8: a gap below, so the last line reads as this row's, not the next one's. */
+  padding-bottom: 6px;
 }
 
 .ops-repo-panel .ops-session-extra {
@@ -2213,6 +2215,10 @@ kbd {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ops-last-prompt em {
+  font-style: italic;
 }
 
 .ops-task-list {
@@ -2237,8 +2243,10 @@ kbd {
   font-weight: 600;
 }
 
-.ops-task[data-status='pending'] {
+.ops-task[data-status='pending'],
+.ops-task[data-ended='true'] {
   color: var(--faint);
+  font-weight: 400;
 }
 
 .ops-task[data-status='completed'] .icon {
@@ -3294,9 +3302,37 @@ kbd {
   background: var(--raised);
 }
 
+/* #53: the session's own title, whole, wrapping rather than cut. */
 .edge-task {
   font-size: 20px;
   font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: break-word;
+}
+
+/* #53: "You:" and the last prompt, muted and cut to one line; another session's message in italic, with no label. */
+.edge-you {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.edge-you[data-kind='peer'] {
+  font-style: italic;
+}
+
+.edge-you-label {
+  flex-shrink: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--faint);
+}
+
+.edge-you-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

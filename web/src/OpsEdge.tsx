@@ -4,8 +4,8 @@ import { AskStack, usePopupRepo } from './OpsAsks';
 import { RequestBlock, SourceNotices, sessionAnchor } from './OpsParts';
 import { EDGE_MIN, columnNames, doingWords, edgeColumns, lastFinished, planEdge, watchedCount, type EdgeColumn } from './edgeModel';
 import { BackIcon, BranchIcon, CheckIcon, ChevronIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
-import { SHOWN_LABELS, repoHref, sessionTitle, shownSince, type Feed, type OpsFeeds, type ShownSession } from './opsModel';
-import { taskProgress, type Board } from './sessionBoard';
+import { SHOWN_LABELS, lastPromptLine, repoHref, sessionTitle, shownSince, type Feed, type OpsFeeds, type ShownSession } from './opsModel';
+import { taskProgress, type Board, type SessionView } from './sessionBoard';
 import { accountHref, type OpsPointer } from './settingsModel';
 import { formatAge, formatClock } from './time';
 
@@ -282,7 +282,25 @@ function DoingIcon({ item }: { item: ShownSession }) {
   }
 }
 
-/** One session: its task, its branch, and what it is doing now with how long, or how far along it is. */
+/** Under a session box (#53): "You:" and Mike's last prompt on one line, or another session's message named as one. */
+function LastPrompt({ session }: { session: SessionView }) {
+  const line = lastPromptLine(session);
+  if (!line) return null;
+  if (line.kind === 'peer')
+    return (
+      <span className="edge-you" data-kind="peer">
+        Message from another session
+      </span>
+    );
+  return (
+    <span className="edge-you" data-kind="you" title={line.text}>
+      <span className="edge-you-label">You:</span>
+      <span className="edge-you-text">“{line.text}”</span>
+    </span>
+  );
+}
+
+/** One session: its title, its branch, what it is doing now with how long or how far along it is, then the last prompt. */
 function SessionBox({ item, now }: { item: ShownSession; now: Date }) {
   const { session, shown } = item;
   const progress = taskProgress(session.tasks);
@@ -311,6 +329,7 @@ function SessionBox({ item, now }: { item: ShownSession; now: Date }) {
         </span>
         <span className="edge-doing-time">{along}</span>
       </span>
+      <LastPrompt session={session} />
       <RequestBlock item={item} />
     </li>
   );
