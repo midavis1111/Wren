@@ -19,6 +19,7 @@ import {
   type ShownSession,
   type ShownState,
   type WorkItem,
+  plainText,
 } from './opsModel';
 import { USER_QUESTION_TOOL, toolWords } from './asksModel';
 import { taskProgress, type Board, type SourceView } from './sessionBoard';
@@ -74,8 +75,8 @@ function sessionDetail(item: ShownSession, now: Date): string {
     if (ask.tool === USER_QUESTION_TOOL) return 'Has a question';
     return `${toolWords(ask.tool)}${ask.detail ? ':' : ''}`;
   }
-  if (shown === 'failed') return failure?.message ?? failure?.error ?? 'The turn stopped on an error.';
-  const said = shown === 'yourTurn' && session.lastMessage ? `“${session.lastMessage}”` : session.branch || 'detached';
+  if (shown === 'failed') return failure?.message ? plainText(failure.message) : (failure?.error ?? 'The turn stopped on an error.');
+  const said = shown === 'yourTurn' && session.lastMessage ? `“${plainText(session.lastMessage)}”` : session.branch || 'detached';
   return session.lastKnown ? `Last known, ${ageSince(session.lastEventAt, now)} ago · ${said}` : said;
 }
 

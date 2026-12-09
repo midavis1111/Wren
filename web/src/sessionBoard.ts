@@ -54,6 +54,13 @@ export interface SessionView {
   doingKnown?: boolean;
   /** The session that started it (a coordinator, a review or side session); null when none did. The server always sends it. */
   parent?: SessionParent | null;
+  /**
+   * What its card is headed by (#53): its title in the desktop app without the stage, else the first sentence of Mike's
+   * first prompt; null when it has neither. The server always sends it.
+   */
+  title?: string | null;
+  /** Its newest turn was another session's message, not Mike's prompt (walk item 7); his next prompt clears it. */
+  lastTurnPeer?: boolean;
 }
 
 /** A nested session's parent, from the desktop app's records. */

@@ -22,6 +22,12 @@ public interface ISessionParents
     /// record is missing or won't read.
     /// </summary>
     AppParent? ParentOf(string hostSessionId);
+
+    /// <summary>
+    /// The title the desktop app's session list shows for <paramref name="hostSessionId"/> (#53), its stage prefix taken off;
+    /// null when its record is missing, won't read or has none.
+    /// </summary>
+    string? TitleOf(string hostSessionId);
 }
 
 /// <summary>
@@ -53,6 +59,24 @@ public sealed partial class ClaudeAppSessions : ISessionParents
         var parent = read(parentId);
         return new AppParent(parentId, parent is { } found ? stringOf(found, "cliSessionId") : null, parent is { } titled ? stringOf(titled, "title") : null);
     }
+
+    /// <inheritdoc />
+    public string? TitleOf(string hostSessionId) =>
+        read(hostSessionId) is { } record && stringOf(record, "title") is { } title ? WithoutStage(title) : null;
+
+    /// <summary>
+    /// A title without the stage Mike's sessions put in front of it (<c>🟡 IP 2/7 - </c>, <c>👀 WATCH 12/10 - </c>,
+    /// <c>🟢 DONE - </c>): the stage moves every few steps, and the card's state badge already shows where it is. Only a
+    /// known stage word behind one symbol counts, so any other title with a dash in it stays whole.
+    /// </summary>
+    public static string WithoutStage(string title)
+    {
+        var shown = StagePrefix().Replace(title, "", 1).Trim();
+        return shown.Length > 0 ? shown : title.Trim();
+    }
+
+    [GeneratedRegex(@"^\s*\S{1,3}\s+(?:PLAN|IP|REVIEW|WALK|STG|MAIN|MASTER|ADMIN|PROD|WATCH|DONE|HOLD|WAIT)(?:\s+\d{1,3}/\d{1,3})?\s+-\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex StagePrefix();
 
     // A session's record, by its local_ id; null when it is missing or won't read. The id names the file, so only one
     // shaped like the app's is looked for. A record kept in two folders (a backup beside the live one): the newest.

@@ -192,7 +192,8 @@ test('a session shows its task list progress and running subagents', async ({ pa
 
   const session = sessions(page);
   await expect(session).toContainText('1 of 3 steps');
-  await expect(session.locator('.ops-session-title')).toHaveText('Build');
+  // #53: the title never follows the step; with no prompt and no app record, the session is untitled.
+  await expect(session.locator('.ops-session-title')).toHaveText('Untitled session');
   await expect(session).toContainText('1 subagent');
   await expect(session.getByRole('list', { name: 'Task list' }).getByRole('listitem')).toHaveCount(3);
 });

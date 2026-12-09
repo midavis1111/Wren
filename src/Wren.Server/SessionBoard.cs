@@ -112,6 +112,12 @@ public sealed record RepoRow(string Repo, IReadOnlyList<SessionView> Sessions, I
 /// <param name="Doing">The tool its own thread is running now, from PreToolUse; null between tools.</param>
 /// <param name="DoingKnown">It has sent a PreToolUse, so a null <paramref name="Doing"/> means it is between tools.</param>
 /// <param name="Parent">The session that started it (#51): a coordinator, a review or a side session; null when none did.</param>
+/// <param name="FirstPrompt">The first sentence of Mike's first prompt to it (#53), kept from then on; null before he types one.</param>
+/// <param name="Title">
+/// What its card is headed by (#53): its title in the desktop app, without the stage, else <paramref name="FirstPrompt"/>;
+/// null when it has neither. Only on the board as sent: never saved.
+/// </param>
+/// <param name="LastTurnPeer">Its newest turn was another session's message (walk item 7); Mike's next prompt clears it.</param>
 public sealed record SessionView(
     string Id,
     string Branch,
@@ -127,7 +133,10 @@ public sealed record SessionView(
     int Subagents,
     SessionDoing? Doing = null,
     bool DoingKnown = false,
-    SessionParent? Parent = null);
+    SessionParent? Parent = null,
+    string? FirstPrompt = null,
+    string? Title = null,
+    bool LastTurnPeer = false);
 
 /// <summary>
 /// One hook event a session sent, as its recent events keep it (#51), so a card that shouldn't be there can be explained.
@@ -263,6 +272,10 @@ public sealed partial class SessionBoard
     // Each session's parent (#51), looked up once: null for one with none. In memory only, and never saved.
     private readonly Dictionary<string, SessionParent?> _parentOf = new(StringComparer.Ordinal);
 
+    // Each session's title in the desktop app (#53), read again every sweep, as Mike's stage renames change it; a read
+    // that finds none keeps the last. In memory only: a session with none, or none yet, is headed by its first prompt.
+    private readonly Dictionary<string, string> _titleOf = new(StringComparer.Ordinal);
+
     // Each session's last hook events, newest first (#51). In memory only, and never saved.
     private readonly Dictionary<string, List<RecentEvent>> _recent = new(StringComparer.Ordinal);
     private DateTimeOffset? _brokenSince;
@@ -320,6 +333,7 @@ public sealed partial class SessionBoard
             _quietAgents.Clear();
             _startedOnly.Clear();
             _parentOf.Clear();
+            _titleOf.Clear();
             _recent.Clear();
             _sessions.Clear();
             _repoOf.Clear();
@@ -566,16 +580,18 @@ public sealed partial class SessionBoard
     /// </summary>
     public void Sweep(LivenessReport report)
     {
-        // The parent lookup reads the desktop app's files, so it runs outside the lock, once per session.
-        List<(string Id, string Host)> lookups;
+        // The parent and title lookups read the desktop app's files, so they run outside the lock: a parent once per
+        // session, a title every sweep (#53).
+        List<(string Id, string Host, bool NeedsParent)> hosted;
         lock (_lock)
         {
-            lookups = _parents is null ? [] : _sessions.Keys
-                .Where(id => !_parentOf.ContainsKey(id) && report.Sessions.TryGetValue(id, out var live) && live.HostSessionId is not null)
-                .Select(id => (id, report.Sessions[id].HostSessionId!))
+            hosted = _parents is null ? [] : _sessions.Keys
+                .Where(id => report.Sessions.TryGetValue(id, out var live) && live.HostSessionId is not null)
+                .Select(id => (id, report.Sessions[id].HostSessionId!, !_parentOf.ContainsKey(id)))
                 .ToList();
         }
-        var found = lookups.Select(lookup => (lookup.Id, Parent: parentOf(lookup.Host, report))).ToList();
+        var found = hosted.Where(lookup => lookup.NeedsParent).Select(lookup => (lookup.Id, Parent: parentOf(lookup.Host, report))).ToList();
+        var titles = hosted.Select(lookup => (lookup.Id, Title: _parents!.TitleOf(lookup.Host))).ToList();
 
         lock (_lock)
         {
@@ -607,6 +623,15 @@ public sealed partial class SessionBoard
             {
                 _parentOf[id] = parent;
                 changed |= parent is not null;
+            }
+            // A lookup that finds nothing keeps the title last read: the record may only be mid-rewrite. The title goes
+            // when the session leaves the board.
+            foreach (var (id, title) in titles.Where(lookup => lookup.Title is not null && _sessions.ContainsKey(lookup.Id)))
+            {
+                if (_titleOf.GetValueOrDefault(id) == title)
+                    continue;
+                _titleOf[id] = title!;
+                changed = true;
             }
             foreach (var id in _recent.Where(entry => !_sessions.ContainsKey(entry.Key) && now - entry.Value[0].At >= RecentEventsMemory).Select(entry => entry.Key).ToList())
                 _recent.Remove(id);
@@ -712,12 +737,20 @@ public sealed partial class SessionBoard
         // there goes, as that session has never been Mike's.
         if (inQuietTurn(sessionEvent))
         {
+            // Another session's message is the newest turn: the card's last line says so, and nothing else moves.
+            var peer = sessionEvent.HookEventName == "UserPromptSubmit" && TurnPrompts.IsPeerMessage(sessionEvent.Prompt);
             if (!_startedOnly.Remove(id))
-                return (changed, false);
+            {
+                if (!peer || !_sessions.TryGetValue(id, out var marked) || marked.LastTurnPeer)
+                    return (changed, false);
+                _sessions[id] = marked with { LastTurnPeer = true };
+                return (true, true);
+            }
             _sessions.Remove(id);
             _repoOf.Remove(id);
             _folderOf.Remove(id);
             _parentOf.Remove(id);
+            _titleOf.Remove(id);
             return (true, true);
         }
 
@@ -775,6 +808,7 @@ public sealed partial class SessionBoard
         _quietAgents.RemoveWhere(agent => agent.Session == id);
         _startedOnly.Remove(id);
         _parentOf.Remove(id);
+        _titleOf.Remove(id);
         return releaseAsks(id, _ => true) | forgetTimedOut(id);
     }
 
@@ -943,8 +977,17 @@ public sealed partial class SessionBoard
                 next = current with { State = started };
                 break;
             case "UserPromptSubmit":
-                // A prompt that was only system reminders keeps the headline Mike last typed.
-                next = current with { State = SessionState.Working, LastPrompt = clip(TurnPrompts.WithoutTags(sessionEvent.Prompt)) ?? current.LastPrompt, Request = null, Doing = null };
+                // A prompt that was only system reminders keeps the prompt Mike last typed. His first one titles the card for good.
+                var typed = clip(TurnPrompts.WithoutTags(sessionEvent.Prompt));
+                next = current with
+                {
+                    State = SessionState.Working,
+                    LastPrompt = typed ?? current.LastPrompt,
+                    FirstPrompt = current.FirstPrompt ?? TurnPrompts.FirstSentence(typed),
+                    LastTurnPeer = typed is null && current.LastTurnPeer,
+                    Request = null,
+                    Doing = null,
+                };
                 break;
             case "Stop":
                 next = current with { State = SessionState.YourTurn, LastMessage = clip(sessionEvent.LastAssistantMessage), Request = null, Doing = null };
@@ -1147,7 +1190,7 @@ public sealed partial class SessionBoard
                 name,
                 _sessions.Values.Where(session => same(_repoOf[session.Id], name))
                     .OrderBy(session => session.Id, StringComparer.Ordinal)
-                    .Select(session => session with { Parent = _parentOf.GetValueOrDefault(session.Id) })
+                    .Select(session => session with { Parent = _parentOf.GetValueOrDefault(session.Id), Title = _titleOf.GetValueOrDefault(session.Id) ?? session.FirstPrompt })
                     .ToList(),
                 _openAsks.Values.Select(held => (held.View, held.Repo))
                     .Concat(_timedOutQuestions.Values)

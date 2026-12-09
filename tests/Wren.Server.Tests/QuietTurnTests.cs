@@ -44,6 +44,10 @@ public sealed class QuietTurnTests : IAsyncLifetime
         ChildReport,
         Reminders + "Another Claude session sent a message:\n<cross-session-message from=\"local_1\">\nDone.\n</cross-session-message>",
         Reminders + "<agent-message from=\"agent-7\">\nHere is what I found.\n</agent-message>",
+        // #53: a peer message with no preamble, the shape most of them come in, and a background task finishing.
+        "<cross-session-message from=\"local_15c3a741\" from-name=\"⏸ HOLD - T0 Foundations tokens spec\">\nDONE | no branch\n</cross-session-message>",
+        Reminders + "<cross-session-message from=\"local_1\">\nDone.\n</cross-session-message>",
+        "<task-notification>\n<task-id>b6tl366m3</task-id>\n<status>completed</status>\n</task-notification>",
     };
 
     /// <summary>
@@ -253,6 +257,8 @@ public sealed class QuietTurnTests : IAsyncLifetime
     [InlineData("Why did <side-sessions-event> wake the coordinator?")]
     [InlineData("Look at this: <scheduled-task name=\"x\">")]
     [InlineData("Another Claude session sent a message: is that why it woke?")]
+    [InlineData("Why does <cross-session-message from=\"x\"> show as a title?")]
+    [InlineData("Is <task-notification> a quiet turn?")]
     public async Task A_typed_prompt_quoting_a_marker_partway_shows_working(string typed)
     {
         var server = await startAsync();
