@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { COLUMN_GAP, MORE_WIDTH, type ActionsRun, type FinishedRun, type OpsFeeds, type PipelineRun } from './opsModel';
 import { EDGE_MIN, breakPoints, columnNames, doingWords, edgeColumns, lastFinished, planEdge, runLines, slowRun, watchedCount } from './edgeModel';
-import type { WalkView } from './opsApi';
+import type { AskView, WalkView } from './opsApi';
 import type { Board, SessionView } from './sessionBoard';
 
 const now = new Date('2026-12-08T20:00:00.000Z');
@@ -170,6 +170,23 @@ describe('runLines and edgeColumns (T8)', () => {
     const columns = edgeColumns(boardOf({ 'O/Busy': [session('s1')] }), feedsOf({ 'o/busy': { runs: [run()] } }), now);
     expect(columns).toHaveLength(1);
     expect(columns[0].lines).toHaveLength(1);
+  });
+
+  test('a repo whose only Ask has timed out keeps its column but is not put first', () => {
+    const timedOut: AskView = {
+      id: 'q1', sessionId: 's9', branch: 'main', kind: 'question', tool: null, text: 'Commit it?', buttons: [],
+      openedAt: ago(300), state: 'timedOut', prompt: null, message: null,
+    };
+    const board: Board = {
+      repos: [
+        { repo: 'o/stale', sessions: [], asks: [timedOut] },
+        { repo: 'o/needs', sessions: [session('s1', { state: 'needsYou' })], asks: [] },
+      ],
+      failures: [],
+      source: { status: 'ok', since: null },
+    };
+
+    expect(edgeColumns(board, feedsOf({}), now).map((column) => column.repo)).toEqual(['o/needs', 'o/stale']);
   });
 
   test('watchedCount counts every repo any source reads, once', () => {

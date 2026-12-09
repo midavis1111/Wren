@@ -191,7 +191,7 @@ const NEED_RANK = { needsYou: 0, failed: 1, yourTurn: 2, working: 3 } as const;
 
 /**
  * The Edge's columns: every repo with a live session, an open Ask or at least one run line. Most urgent first: a repo
- * with an Ask, then by its sessions' need, then repos with only a failed or waiting line, then the rest. Ties keep
+ * with an open Ask, then by its sessions' need, then repos with only a failed or waiting line, then the rest. Ties keep
  * the server's order, so columns don't jump around.
  */
 export function edgeColumns(board: Board, feeds: OpsFeeds, now: Date): EdgeColumn[] {
@@ -210,7 +210,8 @@ export function edgeColumns(board: Board, feeds: OpsFeeds, now: Date): EdgeColum
     const lines = runLines(repo, feeds, now, row?.walks ?? []);
     if (sessions.length === 0 && asks.length === 0 && lines.length === 0) return [];
     const need = active.find((activity) => activity.repo === repo)?.need;
-    const rank = asks.length > 0 ? -1 : need ? NEED_RANK[need] : lines.some((line) => line.state === 'failed' || line.state === 'waiting') ? 4 : 5;
+    // Only an Ask Mike can still answer puts a repo first; a timed-out question's card can't be answered here.
+    const rank = asks.some((ask) => ask.state === 'open') ? -1 : need ? NEED_RANK[need] : lines.some((line) => line.state === 'failed' || line.state === 'waiting') ? 4 : 5;
     return [{ column: { repo, sessions, asks, lines }, rank }];
   });
   return ranked.sort((a, b) => a.rank - b.rank).map(({ column }) => column);
