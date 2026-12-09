@@ -256,6 +256,15 @@ public sealed class LocalGitTests : SettingsTestKit
         await Assert.ThrowsAsync<InvalidOperationException>(() => new GitRunner().RunAsync(main, ["fetch", "origin"], CancellationToken.None));
     }
 
+    /// <summary>The commands Wren may run are exactly these reading ones: adding any other has to change this test.</summary>
+    [Fact]
+    public void Only_these_reading_commands_are_allowed()
+    {
+        Assert.Equal(
+            ["diff-index", "for-each-ref", "ls-files", "rev-list", "rev-parse", "status"],
+            GitRunner.ReadOnlyCommands.Order(StringComparer.Ordinal).ToArray());
+    }
+
     /// <summary>A folder that disappears (a deleted worktree) is normal: its row says it is gone, and nothing is broken.</summary>
     [Fact]
     public async Task A_folder_that_disappears_is_gone_not_broken()

@@ -298,7 +298,7 @@ test('E9: a tap on the pop-up’s body opens its open card, and the pop-up goes'
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [question({ message: 'All done.\n\nShall I commit it?' })] }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open (?!to see all)/ }));
 
   expect(popup()).toBeNull();
   expect(within(openCard()).getByLabelText('Claude’s message').textContent).toBe('All done.\n\nShall I commit it?');
@@ -354,7 +354,7 @@ test('a pop-up answer refused as its Ask leaves the board stays up with the refu
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   stream(boardOf({ 'acme/widgets': [] }));
 
   expect(await within(popup()!).findByText(refusedWords('released'))).toBeTruthy();
@@ -366,7 +366,7 @@ test('a pop-up whose answer couldn’t reach Wren stays past its 8 seconds, to b
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -426,7 +426,7 @@ test('a newer Ask arriving while a pop-up’s answer is on its way doesn’t rep
   const older = ask({ id: 'a-1' });
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [older] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
   stream(boardOf({ 'acme/widgets': [older, question({ id: 'q-2', openedAt: now.toISOString() })] }));
   expect(within(popup()!).getByText('Needs you')).toBeTruthy();
@@ -442,7 +442,7 @@ test('a pop-up whose answer fails after a newer Ask arrived mid-send still shows
   const older = ask({ id: 'a-1' });
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [older] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
   stream(boardOf({ 'acme/widgets': [older, question({ id: 'q-2', openedAt: now.toISOString() })] }));
   expect(within(popup()!).getByText('Needs you')).toBeTruthy();
@@ -461,9 +461,9 @@ test('a tap on the pop-up’s body while its answer is on its way doesn’t open
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
-  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open (?!to see all)/ }));
   expect(screen.queryByRole('dialog')).toBeNull();
   await act(async () => {
     fail(new TypeError('Failed to fetch'));
@@ -472,7 +472,7 @@ test('a tap on the pop-up’s body while its answer is on its way doesn’t open
 
   expect(within(popup()!).getByRole('alert').textContent).toBe('Couldn’t reach Wren. Try again.');
   // Once the failure shows, a tap on the body is Mike choosing to open it.
-  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open / }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: /^Open (?!to see all)/ }));
   expect(screen.queryByRole('dialog')).not.toBeNull();
 });
 
@@ -482,7 +482,7 @@ test('a tap on a stack card while the pop-up’s answer is on its way doesn’t 
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((_, reject) => (fail = reject))));
   const { stream } = draw(boardOf({ 'acme/widgets': [], 'acme/gadgets': [question({ id: 'q-9', sessionId: 's-9' })] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })], 'acme/gadgets': [question({ id: 'q-9', sessionId: 's-9' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
 
   const column = screen.getByRole('region', { name: 'acme/gadgets' });
   const tapStackCard = () => fireEvent.click(within(column).getByRole('article', { name: 'Your turn' }).querySelector('.ops-ask-question')!);
@@ -518,7 +518,7 @@ test('a pop-up whose answer couldn’t go closes once its Ask is settled elsewhe
   stubFetch(500);
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -534,7 +534,7 @@ test('a refused pop-up goes once its words have been up 6 seconds', async () => 
   stubFetch(409, { state: 'released' });
   const { stream } = draw(boardOf({ 'acme/widgets': [] }));
   stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1' })] }));
-  fireEvent.click(within(popup()!).getByRole('button', { name: 'Allow' }));
+  fireEvent.click(within(popup()!).getByRole('button', { name: 'Deny' }));
   stream(boardOf({ 'acme/widgets': [] }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
@@ -580,4 +580,69 @@ test('after Next on the stack, focus goes back to the card’s Close button', ()
   fireEvent.click(next);
 
   expect(document.activeElement).toBe(within(openCard()).getByRole('button', { name: 'Close the card' }));
+});
+
+// The pop-up quotes three lines at most, and whether a command fits there can't be known for sure, so no permission
+// ask is allowed from it: Allow's place holds Open to see all, which opens the open card with the whole command.
+const CUT_OFF = 'git push --force-with-lease origin issue-46 && rm -rf ./artifacts/test-results ./artifacts/coverage ./artifacts/logs && dotnet test Wren.slnx --no-build --verbosity normal END';
+
+test('a long permission ask’s pop-up has no Allow: Open to see all opens the open card with the whole command, and Deny stays', () => {
+  const { stream } = draw(boardOf({ 'acme/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [ask({ id: 'a-1', text: CUT_OFF })] }));
+
+  const shown = popup()!;
+  expect(within(shown).queryByRole('button', { name: 'Allow' })).toBeNull();
+  expect([...shown.querySelectorAll<HTMLButtonElement>('.ops-ask-buttons > button')].map((button) => button.textContent)).toEqual(['Open to see all', 'Deny']);
+  fireEvent.click(within(shown).getByRole('button', { name: 'Open to see all' }));
+
+  expect(popup()).toBeNull();
+  expect(within(openCard()).getByLabelText('Claude’s message').textContent).toBe(CUT_OFF);
+  expect(within(openCard()).getByRole('button', { name: 'Allow' })).toBeTruthy();
+});
+
+test('no permission ask’s pop-up offers Allow, however short, wrapped or spaced its command: Open to see all and Deny', () => {
+  const texts = [
+    'git status',
+    'cd src\ndotnet build\ndotnet test\nrm -rf bin',
+    'a\t'.repeat(20),
+    `${'漢'.repeat(40)}\n${'漢'.repeat(40)}`,
+    'rm -rf a rm -rf b rm -rf c rm -rf d',
+  ];
+  texts.forEach((text, index) => {
+    const { stream, unmount } = draw(boardOf({ 'acme/widgets': [] }));
+    stream(boardOf({ 'acme/widgets': [ask({ id: `a-${index}`, text })] }));
+
+    expect([...popup()!.querySelectorAll<HTMLButtonElement>('.ops-ask-buttons > button')].map((button) => button.textContent)).toEqual(['Open to see all', 'Deny']);
+    unmount();
+  });
+});
+
+test('a long question’s pop-up keeps its own buttons', () => {
+  const { stream } = draw(boardOf({ 'acme/widgets': [] }));
+  stream(boardOf({ 'acme/widgets': [question({ id: 'q-1', text: `${'The report is built and every test passes. '.repeat(5)}Shall I commit it?` })] }));
+
+  expect(within(popup()!).getByRole('button', { name: 'Commit it' })).toBeTruthy();
+  expect(within(popup()!).queryByRole('button', { name: 'Open to see all' })).toBeNull();
+});
+
+test('E11: two queued runs of one workflow on one branch both show under Moving, each its own line', () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const queued = (url: string) => ({ workflow: 'ci.yml', branch: 'issue-46', status: 'queued' as const, step: null, startedAt: minutesAgo(1), usualSeconds: null, ranSeconds: null, failure: null, url });
+  const feeds: OpsFeeds = {
+    ...NOT_CONNECTED,
+    github: {
+      status: 'fresh',
+      since: now.toISOString(),
+      readAt: now.toISOString(),
+      problem: null,
+      data: { 'acme/widgets': { runs: [queued('https://github.com/acme/widgets/actions/runs/1'), queued('https://github.com/acme/widgets/actions/runs/2')], passed: null } },
+    },
+  };
+  draw(boardOf({ 'acme/widgets': [ask()] }), feeds);
+  fireEvent.click(screen.getByRole('article', { name: 'Needs you' }));
+
+  const side = within(openCard()).getByRole('complementary', { name: 'Also in this repo' });
+  expect(within(side).getAllByText('issue-46 · Queued')).toHaveLength(2);
+  expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+  errors.mockRestore();
 });

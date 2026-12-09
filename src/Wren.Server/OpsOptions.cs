@@ -37,8 +37,11 @@ public sealed record OpsOptions(
     }
 }
 
-/// <summary>Ages sessions and checks their processes every <see cref="OpsOptions.SweepInterval"/>.</summary>
-public sealed class OpsSweeper(SessionBoard board, ISessionLiveness liveness, OpsOptions options, ILogger<OpsSweeper> logger) : BackgroundService
+/// <summary>
+/// Ages sessions and checks their processes every <see cref="OpsOptions.SweepInterval"/>, then sweeps test mode's
+/// simulated board the same way, so what ages out on the real board ages out there too.
+/// </summary>
+public sealed class OpsSweeper(SessionBoard board, TestMode testMode, ISessionLiveness liveness, OpsOptions options, ILogger<OpsSweeper> logger) : BackgroundService
 {
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -56,6 +59,14 @@ public sealed class OpsSweeper(SessionBoard board, ISessionLiveness liveness, Op
                 {
                     // One bad sweep must not stop the next.
                     logger.LogError(exception, "The Ops sweep failed");
+                }
+                try
+                {
+                    testMode.SweepSimulated();
+                }
+                catch (Exception exception)
+                {
+                    logger.LogError(exception, "The test mode sweep failed");
                 }
             }
         }

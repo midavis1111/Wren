@@ -67,6 +67,8 @@ public sealed class WalkTests : IAsyncLifetime
     public async Task The_newest_at_wins_per_repo_issue_and_phase_and_a_late_older_event_is_ignored()
     {
         var server = await startAsync();
+        // Every at below is in the past by the server's clock: one far ahead of it is malformed.
+        _clock.Advance(TimeSpan.FromMinutes(10));
 
         await postOkAsync(server, Walk(stage: "review", at: Start.AddMinutes(5)));
         await postOkAsync(server, Walk(stage: "walking", at: Start.AddMinutes(1)));
@@ -155,6 +157,56 @@ public sealed class WalkTests : IAsyncLifetime
 
         await postOkAsync(server, Walk(stage: "walking", at: Start));
         Assert.Equal("ok", (await stream.NextBoardAsync()).GetProperty("source").GetProperty("status").GetString());
+    }
+
+    /// <summary>
+    /// An <c>at</c> more than 2 minutes past the server's clock (local time marked Z, say) is malformed: 400 and the source
+    /// broken, so it can't become the newest event and freeze the walk. One a minute ahead, clocks a little apart, is taken.
+    /// </summary>
+    [Fact]
+    public async Task A_walk_event_stamped_more_than_two_minutes_ahead_is_malformed()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        await stream.NextBoardAsync();
+
+        using var posted = await postAsync(server, Walk(stage: "signed-off", at: Start.AddMinutes(3)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, posted.StatusCode);
+        var broken = await stream.NextBoardAsync();
+        Assert.Equal("broken", broken.GetProperty("source").GetProperty("status").GetString());
+        Assert.Empty(Walks(broken, Repo));
+
+        await postOkAsync(server, Walk(stage: "walking", at: Start.AddMinutes(1)));
+        var board = await currentBoardAsync(server);
+        Assert.Equal("ok", board.GetProperty("source").GetProperty("status").GetString());
+        Assert.Equal(Start.AddMinutes(1), Assert.Single(Walks(board, Repo)).GetProperty("at").GetDateTimeOffset());
+
+        // And a correct event after it still counts: nothing ahead froze the walk.
+        await postOkAsync(server, Walk(stage: "review", at: Start.AddMinutes(2)));
+        Assert.Equal("review", Assert.Single(Walks(await currentBoardAsync(server), Repo)).GetProperty("stage").GetString());
+    }
+
+    /// <summary>Eval 14: the same issue and phase in two repos are two walks, each under its own repo.</summary>
+    [Fact]
+    public async Task The_same_issue_and_phase_in_two_repos_are_two_walks()
+    {
+        var server = await startAsync();
+        const string other = "acme/widgets";
+
+        await postOkAsync(server, Walk(stage: "review", at: Start));
+        // Older than the first repo's: still a walk of its own, not a late event for that one.
+        await postOkAsync(server, Walk(stage: "fixing", at: Start.AddMinutes(-1), repo: other, round: 3));
+
+        var board = await currentBoardAsync(server);
+        var mine = Assert.Single(Walks(board, Repo));
+        Assert.Equal("review", mine.GetProperty("stage").GetString());
+        Assert.Equal(1, mine.GetProperty("round").GetInt32());
+        var theirs = Assert.Single(Walks(board, other));
+        Assert.Equal("fixing", theirs.GetProperty("stage").GetString());
+        Assert.Equal(3, theirs.GetProperty("round").GetInt32());
+        Assert.Equal(49, theirs.GetProperty("issue").GetInt32());
+        Assert.Equal("Edge layout", theirs.GetProperty("phase").GetString());
     }
 
     /// <summary>A body that isn't JSON at all, from Workbench or anyone, is malformed too.</summary>
@@ -346,6 +398,33 @@ public sealed class WalkTests : IAsyncLifetime
         var server = await startAsync();
 
         Assert.Equal("fixing", Assert.Single(Walks(await currentBoardAsync(server), Repo)).GetProperty("stage").GetString());
+    }
+
+    /// <summary>
+    /// A walk and a sign-off saved with an at hours ahead of the clock (kept before Wren refused those, or the clock set
+    /// back since) aren't restored, so neither freezes its walk: a correct event for each shows.
+    /// </summary>
+    [Fact]
+    public async Task A_walk_saved_with_an_at_far_ahead_is_not_restored()
+    {
+        Directory.CreateDirectory(_dataFolder);
+        var walk = new
+        {
+            issue = 49, phase = "Edge layout", round = 1, stage = "fixing", counts = new { pass = 0, fix = 3, fail = 0, decide = 0 },
+            decisions = Array.Empty<string>(), shots = new { done = 4, of = 12 }, at = Start.AddHours(6),
+        };
+        var signedOff = new[] { new { repo = Repo, issue = 50, phase = "Edge layout", at = Start.AddHours(6) } };
+        File.WriteAllText(Path.Combine(_dataFolder, "ops-board.json"), JsonSerializer.Serialize(new { sessions = Array.Empty<object>(), walks = new[] { new { repo = Repo, walk } }, signedOff }));
+
+        var server = await startAsync();
+        Assert.Empty(Walks(await currentBoardAsync(server), Repo));
+        await postOkAsync(server, Walk(stage: "review", at: Start));
+        await postOkAsync(server, Walk(stage: "walking", at: Start, issue: 50));
+
+        var walks = Walks(await currentBoardAsync(server), Repo).ToList();
+        Assert.Equal(2, walks.Count);
+        Assert.Contains(walks, shown => shown.GetProperty("issue").GetInt32() == 49 && shown.GetProperty("stage").GetString() == "review");
+        Assert.Contains(walks, shown => shown.GetProperty("issue").GetInt32() == 50);
     }
 
     /// <summary>A saved file Wren can't use as a board (not a list or an object) starts an empty board, and Wren still starts.</summary>

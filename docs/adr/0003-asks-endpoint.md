@@ -13,13 +13,17 @@ card on the Edge that looks like a real session's.
 
 - **`POST /api/ops/asks` takes ADR 0002's rule, for that one method and path only:** a request is taken only when it
   carries **no Origin and no Sec-Fetch-Site**. Anything carrying either is refused with 403 and no body, Wren's own
-  pages included. `SameOriginGuard` names the two paths it applies to; no other path inherits it.
+  pages included. `SameOriginGuard` names the two paths it applies to, in any case and with any trailing slashes (routing
+  serves those spellings too); no other path inherits it.
 - **Answering stays a data API under the same-origin guard.** `POST /api/ops/asks/answer` is a page's request, so it
   must prove it came from Wren's own pages, like every other API. No program-style exception there: a program on this
   PC can't answer an Ask without looking like a page.
 - **The hook decides what it prints.** Wren answers the held request with only `allow`, `deny` or no decision. The
   hook turns that into Claude Code's fixed output itself, so nothing Wren sends can add `updatedInput` or
   `updatedPermissions` to a decision.
+- **The status line comes at once.** A held Ask gets its 200 and headers as soon as it is held, and only the body waits
+  for the answer. The hook gives the status line 1 second and then waits the long wait for the body; no status line in
+  time is no decision, like Wren off, so a Wren that takes the connection but hangs never stalls every turn end.
 
 ## Later: Stop on the same path (#45)
 

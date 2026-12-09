@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { LAYOUTS, postEvent } from './opsEvents';
+import { reaches } from './readOnlyTeardown';
 
 // Ops's polled sources against the real host (#29). Local git reads a real repo the config made in the test's own
 // folder (e2e-org/wren: one uncommitted file, one unpushed commit, a worktree on issue-7). These tests watch a repo
@@ -57,6 +58,8 @@ async function unwatch(page: Page) {
 test('Local git and GitHub: a real repo on this PC shows its folders and counts, and its run on the session branch shows its job and step, in both layouts', async ({ page, request }) => {
   // Signing in, watching and undoing it all take a while on top of the reads.
   test.setTimeout(90_000);
+  // Eval 13: this run must see Wren read the fake GitHub.
+  await reaches('github');
   await watchWren(page);
   // A session in the worktree, so it shows as busy.
   await postEvent(request, 'UserPromptSubmit', 'e2e-local-git', REPO, 'issue-7', { prompt: 'Build issue 7' });
@@ -91,6 +94,9 @@ test('Local git and GitHub: a real repo on this PC shows its folders and counts,
 
 test('AWS: a running and a failed pipeline show their stages, and the failed build’s last 20 log lines open in the drill-down, in both layouts', async ({ page }) => {
   test.setTimeout(90_000);
+  // Eval 13: this run must see Wren read the fake GitHub and AWS.
+  await reaches('github');
+  await reaches('aws');
   const main = page.getByRole('main');
   // Settings at the normal size, where Accounts has its Add an account button.
   await page.setViewportSize(LAYOUTS[0][1]);

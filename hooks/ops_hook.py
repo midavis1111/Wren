@@ -12,8 +12,9 @@ Two events wait on Mike (ADR 0003), each posted to Wren's asks endpoint:
   block, so Claude carries on with it: always "Wren (Mike): " and then the answer, added here so no page can drop or
   fake it. A Stop with stop_hook_active (Claude carrying on after a block) is only reported, so it never loops.
 
-Wren answers at once with nothing when it isn't a question or no Wren page is open. No answer, Wren off, or any
-error: it prints nothing, so Claude Code carries on as if the hook weren't there. An older Wren that answers a Stop on
+Wren answers at once with nothing when it isn't a question or no Wren page is open; when it holds one, its status line
+still comes at once and only the answer waits. No answer, Wren off, no status line within a second, or any error: it
+prints nothing, so Claude Code carries on as if the hook weren't there. An older Wren that answers a Stop on
 the asks endpoint with an error status gets the Stop on the events endpoint instead, so its board still sees it.
 
 It must never get in a session's way: a folder that isn't a git repo sends nothing, Wren not running costs
@@ -35,6 +36,10 @@ GIT_TIMEOUT = 1.0
 # takes about 2 seconds on Windows. Half a second keeps the hook well inside 2 seconds on a busy machine, and a
 # loopback connect to a running Wren takes far less.
 CONNECT_TIMEOUT = 0.5
+# Wren sends the asks endpoint's status line at once, even for an ask it goes on to hold, and only the body waits on
+# Mike. One that takes the connection but doesn't answer within a second (stopped in a debugger, stuck on a lock or a
+# slow save) gets no decision, like Wren off, so it never holds up every session's turn end for the whole wait.
+STATUS_TIMEOUT = 1.0
 # Wren holds a permission ask for 10 minutes at most; a little longer here, and less than the 660 seconds Claude Code
 # gives the hook (hooks/README.md).
 HOLD_TIMEOUT = 630.0
@@ -146,11 +151,14 @@ class Refused(Exception):
 def hold(payload, wait):
     """Posts a PermissionRequest or Stop to Wren's asks endpoint and waits up to `wait` seconds for Wren's answer,
     as a dict, or None. Raises Refused when Wren answers with any status but 200 (an older Wren doesn't take a Stop
-    there). Straight to loopback, never through a proxy (http.client uses none)."""
+    there). Raises a timeout when the status line takes longer than STATUS_TIMEOUT: no decision, like Wren off, and
+    never a second post. Straight to loopback, never through a proxy (http.client uses none)."""
     connection = http.client.HTTPConnection("127.0.0.1", int(port()), timeout=CONNECT_TIMEOUT)
     try:
         connection.connect()
-        connection.sock.settimeout(wait)
+        # Kept: http.client lets go of connection.sock when a response will close the connection.
+        sock = connection.sock
+        sock.settimeout(STATUS_TIMEOUT)
         connection.request(
             "POST",
             "/api/ops/asks",
@@ -160,6 +168,8 @@ def hold(payload, wait):
         response = connection.getresponse()
         if response.status != 200:
             raise Refused()
+        # The status line came: only now the long wait, for the answer in the body.
+        sock.settimeout(wait)
         answer = json.loads(response.read().decode("utf-8"))
     finally:
         connection.close()
@@ -226,8 +236,8 @@ def main():
             reply = reply_of(hold(payload, QUESTION_TIMEOUT))
         except Refused:
             # An older Wren, from before it took a Stop on the asks endpoint (#45): report it as an event, as it
-            # expects. Only on an answer: a connection error (Wren off) falls through to the quiet exit, so the hook
-            # never waits twice.
+            # expects. Only on an answer: a connection error (Wren off) or a status line that never comes (Wren hung)
+            # falls through to the quiet exit, so the hook never waits twice.
             post(payload)
             return
         if reply:

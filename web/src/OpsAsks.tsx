@@ -33,6 +33,11 @@ export const POPUP_MS = 8_000;
 const FOLD_CHARACTERS = 160;
 const FOLD_LINES = 3;
 
+/** Whether a card's text starts folded, behind Show all: the stack card's rule. */
+function foldsText(text: string): boolean {
+  return text.length > FOLD_CHARACTERS || text.split('\n').length > FOLD_LINES;
+}
+
 /** Why an Ask can no longer be answered here: the board's refusal words, or 'gone' when it left the board unseen. */
 type Refusal = AskState | 'unknown' | 'gone';
 
@@ -275,6 +280,10 @@ function AskPopup({
   const openUnlessHeld = () => {
     if (!answering.sending) onOpen();
   };
+  // The quote shows three lines, and whether a command fits them depends on the window, its font and characters that
+  // can't be counted for sure, so no permission ask is allowed from the pop-up: Allow waits for the open card, where
+  // the whole command shows.
+  const permission = ask.kind === 'permission';
 
   // Its own 8 seconds, waiting while held; refused, it stays long enough for the words to be read.
   useEffect(() => {
@@ -323,7 +332,22 @@ function AskPopup({
         </p>
       ) : (
         <div className="ops-ask-buttons">
-          <AskButtons ask={ask} disabled={answering.sending || !answering.armed} onAnswer={answering.answer} />
+          {permission ? (
+            <>
+              {/* Allow's place: a command is only allowed where it shows whole. */}
+              <button type="button" className="ops-ask-button" data-key="open" data-primary disabled={answering.sending} onClick={openUnlessHeld}>
+                Open to see all
+              </button>
+              <AskButtons
+                ask={{ ...ask, buttons: ask.buttons.filter((key) => key !== 'allow') }}
+                disabled={answering.sending || !answering.armed}
+                onAnswer={answering.answer}
+                firstFilled={false}
+              />
+            </>
+          ) : (
+            <AskButtons ask={ask} disabled={answering.sending || !answering.armed} onAnswer={answering.answer} />
+          )}
         </div>
       )}
       <FailedLine failed={answering.failed} />
@@ -468,8 +492,9 @@ function OpenCard({
             <p className="ops-open-none">Nothing moving.</p>
           ) : (
             <ul className="ops-open-moving">
-              {moving.map((line) => (
-                <li key={`${line.kind}:${line.name}:${line.words}`} className="ops-open-move" data-kind={line.kind} data-state={line.state}>
+              {moving.map((line, index) => (
+                // Two queued runs of one workflow on one branch read alike: a line keys on its own page, else its place.
+                <li key={line.url ? `${line.kind}:${line.url}` : `${line.kind}:${line.name}:${line.words}:${index}`} className="ops-open-move" data-kind={line.kind} data-state={line.state}>
                   <span className="ops-open-move-name">{line.name}</span>
                   <span className="ops-open-move-words">{line.words}</span>
                 </li>
@@ -603,12 +628,30 @@ export function AskOverlays({
   );
 }
 
-/** An Ask's own buttons, in order, the first filled in the card's color. */
-function AskButtons({ ask, disabled, onAnswer }: { ask: AskView; disabled: boolean; onAnswer: (key: AskKey) => void }) {
+/** An Ask's own buttons, in order, the first filled in the card's color (unless a button before them is). */
+function AskButtons({
+  ask,
+  disabled,
+  onAnswer,
+  firstFilled = true,
+}: {
+  ask: AskView;
+  disabled: boolean;
+  onAnswer: (key: AskKey) => void;
+  firstFilled?: boolean;
+}) {
   return (
     <>
       {ask.buttons.map((key, index) => (
-        <button key={key} type="button" className="ops-ask-button" data-key={key} data-primary={index === 0 || undefined} disabled={disabled} onClick={() => onAnswer(key)}>
+        <button
+          key={key}
+          type="button"
+          className="ops-ask-button"
+          data-key={key}
+          data-primary={(firstFilled && index === 0) || undefined}
+          disabled={disabled}
+          onClick={() => onAnswer(key)}
+        >
           {ASK_BUTTON_LABELS[key]}
         </button>
       ))}
@@ -745,7 +788,7 @@ function useAnswering(
 function Folded({ as: Tag, className, text, onToggle }: { as: 'p' | 'pre'; className: string; text: string; onToggle?: () => void }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  const folds = text.length > FOLD_CHARACTERS || text.split('\n').length > FOLD_LINES;
+  const folds = foldsText(text);
   return (
     <>
       <Tag id={id} className={className} data-open={folds ? open : true}>

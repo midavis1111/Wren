@@ -472,7 +472,7 @@ public sealed class Simulator
                 SourceStatus.Degraded => "Sessions is already degraded",
                 _ => "Sessions is broken",
             },
-            () => _mode.SimulatedBoard.Sweep(LivenessReport.Unreadable));
+            () => _mode.SweepSimulated(LivenessReport.Unreadable));
         register("source-sessions-breaks", "Sessions breaks (an event Wren can’t read)", OpsArea, SourcesGroup,
             () => sessionsStatus() == SourceStatus.Broken ? "Sessions is already broken" : null,
             () => _mode.SimulatedBoard.MarkNotUnderstood());
@@ -483,7 +483,7 @@ public sealed class Simulator
                 // An event Wren understands ends broken, even one the board has no use for; a process check that
                 // reads its files again ends degraded.
                 _mode.SimulatedBoard.Apply(new SessionEvent("sim-source", "Notification", Repos[0].Name, "", NotificationType: "idle_prompt"));
-                _mode.SimulatedBoard.Sweep(LivenessReport.Off);
+                _mode.SweepSimulated(LivenessReport.Off);
             });
         registerSource(Polled.LocalGit, "local-git", "Local git");
         registerSource(Polled.GitHub, "github", "GitHub");
@@ -718,6 +718,8 @@ public sealed class Simulator
         _accountSlots.Clear();
         _brokenAccounts.Clear();
         _mode.SimulatedBoard.Clear();
+        // The cleared board's process check reads its files again, so the timed sweeps don't make it degraded.
+        _mode.SweepSimulated(LivenessReport.Off);
         _mode.SimulatedSources.Clear();
     }
 

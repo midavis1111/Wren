@@ -9,7 +9,8 @@ const LONG_COMMAND =
   'dotnet test LaurensHope.Inventory.slnx --configuration Release --filter "FullyQualifiedName~LowStockReportTests|FullyQualifiedName~AdminDashboardTests" ' +
   '--logger "trx;LogFileName=low-stock-report.trx" --results-directory ./artifacts/test-results --collect "XPlat Code Coverage" -- RunConfiguration.TestSessionTimeout=600000 END-OF-COMMAND';
 
-// Eval 10, on the Edge's own size.
+// Eval 10, on the Edge's own size. Allow goes first on the newer Ask's card, in the other repo: a card wired to "the
+// oldest open Ask" instead of its own would answer the older one, and the older one must stay held.
 test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and its Allow and Deny answer only that Ask', async ({ page, request }) => {
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/ops');
@@ -19,13 +20,21 @@ test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and 
   const repo = uniqueRepo('ask');
   const other = uniqueRepo('ask-other');
 
+  // The older Ask first, on the board before the newer one is posted, so which is older is certain.
   const held = holdAsk(request, `${repo}-s`, repo, LONG_COMMAND);
-  const otherHeld = holdAsk(request, `${other}-s`, other, 'git push origin issue-44');
-  let otherSettled = false;
-  void otherHeld.then(() => (otherSettled = true));
-
+  let heldSettled = false;
+  void held.then(() => (heldSettled = true));
   const card = page.getByRole('region', { name: repo }).getByRole('article', { name: 'Needs you' });
   await expect(card).toContainText('Bash');
+  const otherHeld = holdAsk(request, `${other}-s`, other, 'git push origin issue-44');
+  const otherCard = page.getByRole('region', { name: other }).getByRole('article', { name: 'Needs you' });
+  await expect(otherCard).toContainText('git push origin issue-44');
+  // The newer one's pop-up goes first, so nothing covers the cards.
+  const popup = page.getByRole('complementary', { name: 'New ask' });
+  await expect(popup).toContainText(other);
+  await popup.getByRole('button', { name: 'Close the pop-up' }).click();
+  await expect(popup).toBeHidden();
+
   await card.getByRole('button', { name: 'Show all' }).click();
   const command = card.locator('.ops-ask-text');
   await expect(command).toHaveText(LONG_COMMAND);
@@ -40,15 +49,18 @@ test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and 
   );
   expect(smallest).toBeGreaterThanOrEqual(15);
 
-  await allow.click();
+  // Allow on the newer card answers the newer Ask, and only it.
+  await otherCard.getByRole('button', { name: 'Allow' }).click();
 
-  expect(await held).toEqual({ decision: 'allow' });
-  await expect(card).toHaveCount(0);
-  // The other repo's Ask is still held, and still answers as itself.
+  expect(await otherHeld).toEqual({ decision: 'allow' });
+  await expect(otherCard).toHaveCount(0);
+  // The older Ask is still held, its card still up, and Deny answers it as itself.
   await page.waitForTimeout(300);
-  expect(otherSettled).toBe(false);
-  await page.getByRole('region', { name: other }).getByRole('article', { name: 'Needs you' }).getByRole('button', { name: 'Deny' }).click();
-  expect(await otherHeld).toEqual({ decision: 'deny' });
+  expect(heldSettled).toBe(false);
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: 'Deny' }).click();
+  expect(await held).toEqual({ decision: 'deny' });
+  await expect(card).toHaveCount(0);
 });
 
 // E10b, on the Edge's own size. Two in one repo stack (#46): the older on top, then the other once it is answered.

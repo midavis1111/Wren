@@ -354,6 +354,188 @@ public sealed class DiffTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// Nor does one named outside .gitattributes: in the repo's own .git/info/attributes (here through a macro, with a
+    /// name -c can't spell, and required so a filter left half off would fail the diff), or in an attributes file the
+    /// repo's .git/config points core.attributesFile at.
+    /// </summary>
+    [Theory]
+    [InlineData("info/attributes")]
+    [InlineData("core.attributesFile")]
+    public async Task A_clean_filter_named_outside_gitattributes_never_runs(string where)
+    {
+        var folder = repoWith(("report.txt", "one\n"));
+        TestRepos.Git(folder, "config", "filter.mark=er.clean", "touch ran-clean-filter && cat");
+        TestRepos.Git(folder, "config", "filter.mark=er.process", "touch ran-clean-filter && cat");
+        TestRepos.Git(folder, "config", "filter.mark=er.required", "true");
+        const string Attributes = "[attr]marked filter=mark=er\n*.txt marked\n";
+        if (where == "info/attributes")
+        {
+            Directory.CreateDirectory(Path.Combine(folder, ".git", "info"));
+            File.WriteAllText(Path.Combine(folder, ".git", "info", "attributes"), Attributes);
+        }
+        else
+        {
+            var file = Path.Combine(_root, $"attributes-{Guid.NewGuid():N}");
+            File.WriteAllText(file, Attributes);
+            TestRepos.Git(folder, "config", "core.attributesFile", file.Replace('\\', '/'));
+        }
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "two\n");
+        await sessionInAsync("s-1", folder);
+
+        var files = await filesAsync("s-1");
+        var lines = await linesAsync("s-1", "report.txt");
+
+        Assert.Contains("report.txt +1 -1 tracked", files.GetProperty("files").EnumerateArray().Select(describe));
+        Assert.Equal(["@@ -1 +1 @@", "-one", "+two"], strings(lines.GetProperty("lines")));
+        Assert.False(File.Exists(Path.Combine(folder, "ran-clean-filter")));
+    }
+
+    /// <summary>
+    /// The Local git poll's status hashes a tracked file whose stat no longer matches the index, which would run a clean
+    /// filter too: none runs, wherever the attribute that names it is (.gitattributes, info/attributes or a
+    /// core.attributesFile the repo's .git/config sets), and the file still counts as changed.
+    /// </summary>
+    [Theory]
+    [InlineData(".gitattributes")]
+    [InlineData("info/attributes")]
+    [InlineData("core.attributesFile")]
+    public async Task Status_never_runs_a_clean_filter(string where)
+    {
+        var folder = repoWith(("report.txt", "one\n"));
+        TestRepos.Git(folder, "config", "filter.marker.clean", "touch ran-clean-filter && cat");
+        TestRepos.Git(folder, "config", "filter.marker.process", "touch ran-clean-filter && cat");
+        TestRepos.Git(folder, "config", "filter.marker.required", "true");
+        const string Attributes = "*.txt filter=marker\n";
+        switch (where)
+        {
+            case ".gitattributes":
+                File.WriteAllText(Path.Combine(folder, ".gitattributes"), Attributes);
+                break;
+            case "info/attributes":
+                Directory.CreateDirectory(Path.Combine(folder, ".git", "info"));
+                File.WriteAllText(Path.Combine(folder, ".git", "info", "attributes"), Attributes);
+                break;
+            default:
+                var file = Path.Combine(_root, $"attributes-{Guid.NewGuid():N}");
+                File.WriteAllText(file, Attributes);
+                TestRepos.Git(folder, "config", "core.attributesFile", file.Replace('\\', '/'));
+                break;
+        }
+        // The same size, so only hashing it tells git it changed.
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "two\n");
+        File.SetLastWriteTimeUtc(Path.Combine(folder, "report.txt"), DateTime.UtcNow.AddMinutes(1));
+
+        var status = await new GitRunner().RunAsync(folder, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], CancellationToken.None);
+
+        Assert.Contains(" M report.txt", status.Split('\0'));
+        Assert.False(File.Exists(Path.Combine(folder, "ran-clean-filter")));
+    }
+
+    /// <summary>
+    /// Status and diff-index in a superproject would start a child git in each checked-out submodule, which reads the
+    /// submodule's own git dir, wherever that is, and runs any filter named there. Wren ignores what's uncommitted inside
+    /// a submodule, so no child git starts and no filter runs, whatever the layout. The same steps through plain git
+    /// do run the filter, so the setup can fail.
+    /// </summary>
+    [Theory]
+    [InlineData("absorbed")]
+    [InlineData("its own .git folder")]
+    public async Task Status_and_diff_never_run_a_submodule_s_clean_filter(string layout)
+    {
+        var sub = repoWith(("f.txt", "one\n"));
+        var folder = repoWith(("readme.txt", "top\n"));
+        var inner = Path.Combine(folder, "sub");
+        string gitDir;
+        if (layout == "absorbed")
+        {
+            TestRepos.Git(folder, "-c", "protocol.file.allow=always", "submodule", "add", sub.Replace('\\', '/'), "sub");
+            gitDir = Path.Combine(folder, ".git", "modules", "sub");
+        }
+        else
+        {
+            TestRepos.Git(folder, "clone", "-q", sub.Replace('\\', '/'), "sub");
+            TestRepos.Git(folder, "add", "sub");
+            gitDir = Path.Combine(inner, ".git");
+        }
+        TestRepos.Git(folder, "commit", "-m", "Add the submodule");
+        // The clone took the machine's core.autocrlf; without it the file on disk is the 4 bytes git has.
+        TestRepos.Git(inner, "config", "core.autocrlf", "false");
+        File.Delete(Path.Combine(inner, "f.txt"));
+        TestRepos.Git(inner, "checkout", "--", "f.txt");
+        // A clean filter only: a process filter has to speak git's protocol, so the control's plain git would fail.
+        TestRepos.Git(inner, "config", "filter.marker.clean", "touch ran-clean-filter && cat");
+        Directory.CreateDirectory(Path.Combine(gitDir, "info"));
+        File.WriteAllText(Path.Combine(gitDir, "info", "attributes"), "*.txt filter=marker\n");
+        // The same size, so only hashing it tells git it changed.
+        Assert.Equal(4, new FileInfo(Path.Combine(inner, "f.txt")).Length);
+        File.WriteAllText(Path.Combine(inner, "f.txt"), "two\n");
+        File.SetLastWriteTimeUtc(Path.Combine(inner, "f.txt"), DateTime.UtcNow.AddMinutes(1));
+        var marker = Path.Combine(inner, "ran-clean-filter");
+
+        var git = new GitRunner();
+        var status = await git.RunAsync(folder, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"], CancellationToken.None);
+        await git.RunAsync(folder, ["diff-index", "--numstat", "-z", "HEAD"], CancellationToken.None);
+
+        Assert.DoesNotContain(" M sub", status.Split('\0'));
+        Assert.False(File.Exists(marker));
+        Assert.False(File.Exists(Path.Combine(folder, "ran-clean-filter")));
+        // The control: plain git hashes the file in the submodule and runs the filter.
+        TestRepos.Git(folder, "status");
+        Assert.True(File.Exists(marker));
+    }
+
+    /// <summary>
+    /// A filter name whose bytes aren't UTF-8 can't be passed to git exactly, so it couldn't be turned off: nothing is
+    /// read, rather than a lookalike name turned off and the real one left to run.
+    /// </summary>
+    [Fact]
+    public async Task A_filter_name_that_isn_t_utf8_is_couldn_t_read()
+    {
+        var folder = repoWith(("report.txt", "one\n"));
+        Directory.CreateDirectory(Path.Combine(folder, ".git", "info"));
+        File.WriteAllBytes(Path.Combine(folder, ".git", "info", "attributes"), [.. "*.txt filter=a"u8, 0xFF, .. "b\n"u8]);
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "two\n");
+        await sessionInAsync("s-1", folder);
+
+        using var files = await getAsync("/api/ops/diff?session=s-1");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, files.StatusCode);
+    }
+
+    /// <summary>A filter name holding a control character couldn't be turned off, so nothing is read.</summary>
+    [Fact]
+    public async Task A_filter_name_with_a_control_character_is_couldn_t_read()
+    {
+        var folder = repoWith(("report.txt", "one\n"));
+        Directory.CreateDirectory(Path.Combine(folder, ".git", "info"));
+        File.WriteAllText(Path.Combine(folder, ".git", "info", "attributes"), "*.txt filter=a\u0001b\n");
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "two\n");
+        await sessionInAsync("s-1", folder);
+
+        using var files = await getAsync("/api/ops/diff?session=s-1");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, files.StatusCode);
+    }
+
+    /// <summary>
+    /// A .git/info/attributes Wren can't read (here a folder) can't be checked for filters, so the diff isn't read:
+    /// "couldn't read", never No diff or a diff read with a filter left on.
+    /// </summary>
+    [Fact]
+    public async Task An_unreadable_info_attributes_is_couldn_t_read()
+    {
+        var folder = repoWith(("report.txt", "one\n"));
+        // A folder where the file should be: git skips it, Wren can't read it.
+        Directory.CreateDirectory(Path.Combine(folder, ".git", "info", "attributes"));
+        File.WriteAllText(Path.Combine(folder, "report.txt"), "two\n");
+        await sessionInAsync("s-1", folder);
+
+        using var files = await getAsync("/api/ops/diff?session=s-1");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, files.StatusCode);
+    }
+
+    /// <summary>
     /// An untracked link shows its link text, as git records a link, never the file it points at outside the work tree.
     /// Passes without checking where this PC won't let a test make a link (Windows without Developer Mode).
     /// </summary>

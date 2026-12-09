@@ -57,6 +57,8 @@ export interface MovingLine {
   state: 'running' | 'queued' | 'waiting' | 'failed';
   name: string;
   words: string;
+  /** The run's or pipeline's own page, when the feed gives one: what tells two lines alike apart. */
+  url?: string;
 }
 
 /**
@@ -76,6 +78,7 @@ export function movingFor(feeds: OpsFeeds, repo: string, walks: WalkView[] = [])
           words: `${run.branch} · ${
             run.status === 'queued' ? 'Queued' : run.status === 'running' ? `Running${run.step ? `: ${run.step.name}` : ''}` : `Failed${run.step ? ` at ${run.step.name}` : ''}`
           }`,
+          url: run.url,
         }));
   const pipelines: MovingLine[] = [];
   if (aws.status !== 'notConnected') {
@@ -84,11 +87,11 @@ export function movingFor(feeds: OpsFeeds, repo: string, walks: WalkView[] = [])
       if (running) {
         const stage = pipeline.stages.find((candidate) => candidate.state === 'running');
         const where = pipeline.stageNumber ? `, ${pipeline.stageNumber} of ${pipeline.stages.length}` : '';
-        pipelines.push({ kind: 'pipeline', state: 'running', name: pipeline.name, words: `Deploying: ${stage?.name ?? 'a stage'}${where}` });
+        pipelines.push({ kind: 'pipeline', state: 'running', name: pipeline.name, words: `Deploying: ${stage?.name ?? 'a stage'}${where}`, url: pipeline.url });
       } else if (pipeline.status === 'waiting') {
-        pipelines.push({ kind: 'pipeline', state: 'waiting', name: pipeline.name, words: 'Waiting on approval' });
+        pipelines.push({ kind: 'pipeline', state: 'waiting', name: pipeline.name, words: 'Waiting on approval', url: pipeline.url });
       } else if (pipeline.status === 'failed') {
-        pipelines.push({ kind: 'pipeline', state: 'failed', name: pipeline.name, words: `Failed at ${pipeline.failedStage ?? 'a stage'}` });
+        pipelines.push({ kind: 'pipeline', state: 'failed', name: pipeline.name, words: `Failed at ${pipeline.failedStage ?? 'a stage'}`, url: pipeline.url });
       }
     }
   }

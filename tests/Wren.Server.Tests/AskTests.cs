@@ -589,6 +589,142 @@ public sealed class AskTests : IAsyncLifetime
         await stopping.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    /// <summary>
+    /// ADR 0003 holds on every spelling routing serves: with a trailing slash or in another case, the asks and events
+    /// endpoints still refuse anything carrying Origin or Sec-Fetch-Site, Wren's own pages included, and nothing reaches
+    /// the board.
+    /// </summary>
+    [Theory]
+    [InlineData("/api/ops/asks/", "site:same-origin")]
+    [InlineData("/API/OPS/ASKS/", "site:same-origin")]
+    [InlineData("/api/ops/events/", "site:same-origin")]
+    [InlineData("/api/ops/asks/", "own-origin")]
+    [InlineData("/API/OPS/ASKS/", "own-origin")]
+    [InlineData("/api/ops/events/", "own-origin")]
+    public async Task A_trailing_slash_or_another_case_still_refuses_a_page(string path, string headers)
+    {
+        var server = await startAsync();
+        var payload = path.Contains("events", StringComparison.OrdinalIgnoreCase) ? SessionEvents.Event("UserPromptSubmit", "s-1") : permission("s-1");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}{path}") { Content = JsonContent.Create(payload) };
+        Headers.Apply(request, headers == "own-origin" ? $"origin:{server.Origin}" : headers);
+        using var response = await server.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("", await response.Content.ReadAsStringAsync());
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.Empty(BoardStream.Sessions(await stream.NextBoardAsync()));
+    }
+
+    /// <summary>The hook's own post, with no browser headers, still works on the trailing-slash spelling.</summary>
+    [Theory]
+    [InlineData("/api/ops/asks/")]
+    [InlineData("/API/OPS/ASKS/")]
+    public async Task The_hooks_post_with_a_trailing_slash_still_works(string path)
+    {
+        var server = await startAsync();
+
+        var answer = await postAskAsync(server, permission("s-1"), path: path);
+
+        Assert.Equal(HttpStatusCode.OK, answer.Status);
+        Assert.Null(answer.Decision);
+        await using var stream = await BoardStream.OpenAsync(server);
+        Assert.Equal("needsYou", BoardStream.Session(await stream.NextBoardAsync(), "s-1")!.Value.GetProperty("state").GetString());
+    }
+
+    /// <summary>
+    /// A background subagent's permission Ask outlives the main thread's turn: the main thread stopping, failing or taking
+    /// Mike's next prompt leaves it held and on the board, since the subagent is still blocked on it. Another subagent
+    /// finishing leaves it too; its own subagent finishing releases it.
+    /// </summary>
+    [Theory]
+    [InlineData("Stop")]
+    [InlineData("StopFailure")]
+    [InlineData("UserPromptSubmit")]
+    public async Task A_subagents_ask_outlives_the_main_threads_turn_until_its_subagent_stops(string hookEventName)
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var held = postAskAsync(server, withAgent(permission("s-1", command: "git push"), "agent-1"));
+        var id = idOf(await openAskAsync(stream, "s-1"));
+
+        await postEventAsync(server, SessionEvents.Event(hookEventName, "s-1", fields: new { last_assistant_message = "Started the push in the background.", prompt = "Next", error = "server_error" }));
+        await postEventAsync(server, SessionEvents.Event("SubagentStop", "s-1", fields: new { agent_id = "agent-2" }));
+        await Task.Delay(300);
+
+        Assert.False(held.IsCompleted);
+        await using (var check = await BoardStream.OpenAsync(server))
+        {
+            var ask = Assert.Single(asks(await check.NextBoardAsync()));
+            Assert.Equal(id, idOf(ask));
+            Assert.Equal("open", ask.GetProperty("state").GetString());
+        }
+
+        await postEventAsync(server, SessionEvents.Event("SubagentStop", "s-1", fields: new { agent_id = "agent-1" }));
+
+        Assert.Null((await held.WaitAsync(TimeSpan.FromSeconds(5))).Decision);
+        await stream.BoardWhereAsync(view => asks(view).Count == 0);
+        using var late = await answerAsync(server, id, "allow");
+        Assert.Equal("released", await stateOfAsync(late));
+    }
+
+    /// <summary>A background subagent's Ask still answers as itself after the main thread's turn ends.</summary>
+    [Fact]
+    public async Task A_subagents_ask_can_be_answered_after_the_main_thread_stops()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var held = postAskAsync(server, withAgent(permission("s-1", command: "git push"), "agent-1"));
+        var id = idOf(await openAskAsync(stream, "s-1"));
+        await postEventAsync(server, SessionEvents.Event("Stop", "s-1", fields: new { last_assistant_message = "Done." }));
+
+        using var answered = await answerAsync(server, id, "allow");
+
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+        Assert.Equal("allow", (await held.WaitAsync(TimeSpan.FromSeconds(5))).Decision);
+    }
+
+    /// <summary>The session ending releases a background subagent's Ask: nothing is left to run its tool.</summary>
+    [Fact]
+    public async Task The_session_ending_releases_a_subagents_ask()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var held = postAskAsync(server, withAgent(permission("s-1", command: "git push"), "agent-1"));
+        var id = idOf(await openAskAsync(stream, "s-1"));
+
+        await postEventAsync(server, SessionEvents.Event("SessionEnd", "s-1"));
+
+        Assert.Null((await held.WaitAsync(TimeSpan.FromSeconds(5))).Decision);
+        await stream.BoardWhereAsync(view => asks(view).Count == 0);
+        using var late = await answerAsync(server, id, "allow");
+        Assert.Equal("released", await stateOfAsync(late));
+    }
+
+    /// <summary>
+    /// The hook gives up on Wren's status line after about a second, but not on the answer: an Ask held for longer than
+    /// that still reaches the hook as its decision.
+    /// </summary>
+    [Fact]
+    public async Task An_answer_after_more_than_a_second_of_holding_still_reaches_the_hook()
+    {
+        var server = await startAsync();
+        await using var stream = await BoardStream.OpenAsync(server);
+        var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "issue-7");
+
+        var hook = HookRunner.RunAsync(hookPayload("hook-1", repo), server.Port, TimeSpan.FromSeconds(30));
+        var id = idOf(await openAskAsync(stream, "hook-1"));
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        Assert.False(hook.IsCompleted);
+        using var answered = await answerAsync(server, id, "allow");
+        var run = await hook;
+
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal(AllowOutput, run.Output.Trim());
+        Assert.Equal("", run.Error);
+    }
+
     private async Task<RunningServer> startAsync(Action<WebApplicationBuilder>? configure = null)
     {
         var server = new RunningServer { Configure = configure };
@@ -618,10 +754,10 @@ public sealed class AskTests : IAsyncLifetime
     });
 
     // Posts an Ask as the hook does, with no browser headers, and waits for Wren's answer.
-    private static async Task<AskAnswer> postAskAsync(RunningServer server, object payload, CancellationToken cancel = default)
+    private static async Task<AskAnswer> postAskAsync(RunningServer server, object payload, CancellationToken cancel = default, string path = AsksPath)
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(1) };
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}{AsksPath}") { Content = JsonContent.Create(payload) };
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}{path}") { Content = JsonContent.Create(payload) };
         request.Headers.Host = $"localhost:{server.Port}";
         using var response = await client.SendAsync(request, cancel);
         var body = await response.Content.ReadAsStringAsync(cancel);

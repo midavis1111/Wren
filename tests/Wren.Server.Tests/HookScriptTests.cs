@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 
 namespace Wren.Server.Tests;
@@ -84,6 +86,74 @@ public sealed class HookScriptTests : IAsyncLifetime
 
         Assert.Equal(0, run.ExitCode);
         Assert.True(run.Elapsed < TimeSpan.FromSeconds(2), $"Took {run.Elapsed}.");
+    }
+
+    /// <summary>
+    /// A Wren that takes the connection but never answers (stopped in a debugger, stuck on a lock or a slow save) costs a
+    /// waiting event about a second, not its whole wait: with no status line in time, the hook prints nothing and exits
+    /// 0, as with Wren off, over the one connection, never falling back to posting the event.
+    /// </summary>
+    [Theory]
+    [InlineData("PermissionRequest")]
+    [InlineData("Stop")]
+    public async Task A_wren_that_never_answers_costs_the_hook_about_a_second(string hookEventName)
+    {
+        var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "main");
+        var waiting = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["session_id"] = "hook-hung",
+            ["transcript_path"] = Path.Combine(repo, "hook-hung.jsonl"),
+            ["cwd"] = repo,
+            ["permission_mode"] = "default",
+            ["hook_event_name"] = hookEventName,
+            ["tool_name"] = "Bash",
+            ["tool_input"] = new { command = "git push" },
+            ["stop_hook_active"] = false,
+            ["last_assistant_message"] = "Shall I push it?",
+        });
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stop = new CancellationTokenSource();
+        var accepted = new List<TcpClient>();
+        var accepting = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var client = await listener.AcceptTcpClientAsync(stop.Token);
+                    lock (accepted)
+                        accepted.Add(client);
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
+            {
+                // The test is over.
+            }
+        });
+
+        try
+        {
+            var run = await HookRunner.RunAsync(waiting, port, TimeSpan.FromSeconds(10));
+
+            Assert.Equal(0, run.ExitCode);
+            Assert.Equal("", run.Output);
+            Assert.True(run.Elapsed < TimeSpan.FromSeconds(2.5), $"Took {run.Elapsed}.");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            listener.Stop();
+            await accepting;
+            lock (accepted)
+            {
+                foreach (var client in accepted)
+                    client.Dispose();
+            }
+        }
+        lock (accepted)
+            Assert.Single(accepted);
     }
 
     /// <summary>PreToolUse (#48) is reported like any event, without waiting on Wren, and the hook prints nothing.</summary>
