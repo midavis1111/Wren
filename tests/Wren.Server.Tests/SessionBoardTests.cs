@@ -219,6 +219,78 @@ public sealed class SessionBoardTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
+    /// <summary>The desktop app relaunching an unloaded session fires a resume; that alone doesn't put it on the board.</summary>
+    [Fact]
+    public async Task A_resume_for_an_unknown_session_leaves_it_off_the_board()
+    {
+        using var posted = await SessionEvents.PostAsync(_server, SessionEvents.Event("SessionStart", "s1", fields: new { source = "resume" }));
+
+        await using var stream = await BoardStream.OpenAsync(_server);
+        var board = await stream.NextBoardAsync();
+
+        Assert.Equal(HttpStatusCode.NoContent, posted.StatusCode);
+        Assert.Empty(BoardStream.Sessions(board));
+    }
+
+    /// <summary>The session's next real event brings it back after a resume that left it off.</summary>
+    [Fact]
+    public async Task A_prompt_after_a_resume_puts_the_session_on_the_board()
+    {
+        await SessionEvents.PostAsync(_server, SessionEvents.Event("SessionStart", "s1", fields: new { source = "resume" }));
+        await SessionEvents.PostAsync(_server, SessionEvents.Prompt("s1", "midavis1111/Wren", "ops-sessions"));
+
+        await using var stream = await BoardStream.OpenAsync(_server);
+        var session = onlySession(await stream.NextBoardAsync());
+
+        Assert.Equal("working", session.GetProperty("state").GetString());
+    }
+
+    /// <summary>A resume of a session that has ended doesn't revive it; it stays Ended until it drops off.</summary>
+    [Fact]
+    public async Task A_resume_of_an_ended_session_leaves_it_ended()
+    {
+        await SessionEvents.PostAsync(_server, SessionEvents.Prompt("s1", "midavis1111/Wren", "ops-sessions"));
+        await SessionEvents.PostAsync(_server, SessionEvents.Event("SessionEnd", "s1", fields: new { reason = "other" }));
+        _clock.Advance(TimeSpan.FromMinutes(3));
+        await SessionEvents.PostAsync(_server, SessionEvents.Event("SessionStart", "s1", fields: new { source = "resume" }));
+
+        await using var stream = await BoardStream.OpenAsync(_server);
+        var session = onlySession(await stream.NextBoardAsync());
+
+        Assert.Equal("ended", session.GetProperty("state").GetString());
+        Assert.Equal(Start, session.GetProperty("stateSince").GetDateTimeOffset());
+    }
+
+    /// <summary>A resume of a session already live on the board changes nothing about it.</summary>
+    [Fact]
+    public async Task A_resume_of_a_live_session_changes_nothing()
+    {
+        await SessionEvents.PostAsync(_server, SessionEvents.Prompt("s1", "midavis1111/Wren", "ops-sessions"));
+        _clock.Advance(TimeSpan.FromMinutes(3));
+        await SessionEvents.PostAsync(_server, SessionEvents.Event("SessionStart", "s1", fields: new { source = "resume" }));
+
+        await using var stream = await BoardStream.OpenAsync(_server);
+        var session = onlySession(await stream.NextBoardAsync());
+
+        Assert.Equal("working", session.GetProperty("state").GetString());
+        Assert.Equal(Start, session.GetProperty("stateSince").GetDateTimeOffset());
+    }
+
+    /// <summary>A fresh start still puts a new session on the board at Your turn.</summary>
+    [Theory]
+    [InlineData("startup")]
+    [InlineData("clear")]
+    [InlineData("fork")]
+    public async Task A_start_for_an_unknown_session_puts_it_on_the_board_at_your_turn(string source)
+    {
+        await SessionEvents.PostAsync(_server, SessionEvents.Event("SessionStart", "s1", fields: new { source }));
+
+        await using var stream = await BoardStream.OpenAsync(_server);
+        var session = onlySession(await stream.NextBoardAsync());
+
+        Assert.Equal("yourTurn", session.GetProperty("state").GetString());
+    }
+
     private static JsonElement onlySession(JsonElement board)
     {
         var repo = Assert.Single(board.GetProperty("repos").EnumerateArray());

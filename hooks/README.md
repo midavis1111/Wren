@@ -60,7 +60,7 @@ Why each one:
 
 | Event | What Ops does with it |
 |---|---|
-| SessionStart | Puts the session on the board (Your turn; Working after an auto-compact). |
+| SessionStart | Puts the session on the board (Your turn; Working after an auto-compact). A `resume` (the desktop app relaunching a session Mike only clicked on) does nothing: the session's next real event brings it back. |
 | SessionEnd | Marks it ended; it stays 30 minutes, looking ended. |
 | UserPromptSubmit | Working, and the start of Mike's prompt. |
 | Stop | Your turn, and the start of what Claude last said. When the turn ended on a question, a Your turn card with buttons on Ops, and the hook waits for Mike's answer (see below). |
