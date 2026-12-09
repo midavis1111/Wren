@@ -478,6 +478,32 @@ test('on the strip, a last prompt that was another session’s message reads as 
   expect(box.textContent).not.toContain('You:');
 });
 
+test('on the strip, a nested session sits under its parent with the purple bar, as on the big board', () => {
+  show(
+    board([
+      {
+        repo: 'a/1',
+        sessions: [
+          session({ id: 'k', title: 'T0 Foundations tokens spec', state: 'needsYou', request: { tool: 'Bash', detail: 'dotnet test' }, parent: { id: 'p', title: 'Shared Coordinator' } }),
+          session({ id: 'o', title: 'Other work', state: 'working' }),
+          session({ id: 'p', title: 'Shared Coordinator', state: 'yourTurn' }),
+          // Its parent isn't on the strip: no bar pointing at nothing.
+          session({ id: 'l', title: 'Lone child', state: 'yourTurn', parent: { id: 'gone', title: 'Ended coordinator' } }),
+        ],
+      },
+    ]),
+    { layout: 'strip' },
+  );
+
+  const boxes = [...document.querySelectorAll('.edge-sessions > .edge-session')];
+  const ids = boxes.map((box) => box.id);
+  expect(ids.indexOf('session-k')).toBe(ids.indexOf('session-p') + 1);
+  expect(document.getElementById('session-k')!.getAttribute('data-nested')).toBe('true');
+  expect(document.getElementById('session-p')!.getAttribute('data-nested')).toBeNull();
+  expect(document.getElementById('session-l')!.getAttribute('data-nested')).toBeNull();
+  expect(document.getElementById('session-k')!.textContent).not.toContain('from Shared Coordinator');
+});
+
 test('walk item 7: on the strip, a side session whose only turn was a message reads as one, with no prompt of Mike’s', () => {
   show(
     board([
