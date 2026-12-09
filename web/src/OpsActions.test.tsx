@@ -12,7 +12,7 @@ const now = new Date(Date.UTC(2026, 11, 1, 21, 0, 0));
 const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
 const repo = 'laurenshope/inventory';
 const board: Board = { repos: [], failures: [], source: { status: 'ok', since: null } };
-const slimSession: SessionView = {
+const stripSession: SessionView = {
   id: 's',
   branch: 'main',
   issue: null,
@@ -136,13 +136,13 @@ test('a fresh GitHub source reads live, on its pill and on the section, like the
   expect(actions().querySelector('.ops-fresh')?.textContent).toBe('live');
 });
 
-test('on the strip, a slim card whose GitHub can’t be read says so on its CI line', () => {
-  const names = [repo, 'a/one', 'a/two', 'a/three', 'a/four'];
-  const strip: Board = { repos: names.map((name, index) => ({ repo: name, sessions: [{ ...slimSession, id: `s${index}` }] })), failures: [], source: { status: 'ok', since: null } };
+test('on the strip, a GitHub that can’t be read says so in one line above the columns, pointing to Settings', () => {
+  const strip: Board = { repos: [{ repo, sessions: [stripSession] }], failures: [], source: { status: 'ok', since: null } };
   render(<OpsView board={strip} now={now} layout="strip" repo={null} feeds={github({ runs: [run({})], passed: null }, 'broken')} />);
 
-  const slim = screen.getAllByRole('region').filter((region) => region.getAttribute('data-slim'));
-  expect(slim[0].textContent).toContain('CI · can’t read');
+  const notice = document.querySelector<HTMLElement>('.edge-notice')!;
+  expect(notice.textContent).toMatch(/^GitHub can’t be read: GitHub can’t be reached, last read at .+ CT\. Check the account in Settings$/);
+  expect(within(notice).getByRole('link').getAttribute('href')).toBe('/settings');
 });
 
 test('no runs on branches that matter reads as no recent runs', () => {

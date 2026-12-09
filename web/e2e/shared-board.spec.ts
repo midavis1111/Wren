@@ -37,9 +37,11 @@ for (const [layout, size] of LAYOUTS) {
     await ops.click();
 
     await expect(page).toHaveURL(/\/ops$/);
-    const first = page.getByRole('main').locator('.ops-session').first();
+    // The Edge's session boxes on the strip (#48), the dashboard's rows on a normal window.
+    const session = layout === 'strip' ? '.edge-session' : '.ops-session';
+    const first = page.getByRole('main').locator(session).first();
     await expect(first).toHaveAttribute('data-state', /needsYou|yourTurn/);
-    const row = page.getByRole('region', { name: repo }).locator('.ops-session');
+    const row = page.getByRole('region', { name: repo }).locator(session);
     await expect(row.first()).toContainText('Needs you');
     await expect(row.last()).toContainText('Working');
 

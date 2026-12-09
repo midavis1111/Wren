@@ -106,6 +106,8 @@ public sealed record RepoRow(string Repo, IReadOnlyList<SessionView> Sessions, I
 /// <param name="Request">What it's asking permission for, while it Needs you.</param>
 /// <param name="Tasks">Its task list; null when it has none.</param>
 /// <param name="Subagents">How many subagents it has running.</param>
+/// <param name="Doing">The tool its own thread is running now, from PreToolUse; null between tools.</param>
+/// <param name="DoingKnown">It has sent a PreToolUse, so a null <paramref name="Doing"/> means it is between tools.</param>
 public sealed record SessionView(
     string Id,
     string Branch,
@@ -118,7 +120,15 @@ public sealed record SessionView(
     string? LastMessage,
     PermissionAsk? Request,
     IReadOnlyList<TaskStep>? Tasks,
-    int Subagents);
+    int Subagents,
+    SessionDoing? Doing = null,
+    bool DoingKnown = false);
+
+/// <summary>The tool a session is running now, for the Edge's "Running dotnet test".</summary>
+/// <param name="Tool">The tool: Bash, Edit, Read.</param>
+/// <param name="Target">A command's first line, or a file relative to the session's folder; null for other tools.</param>
+/// <param name="Since">When it started, by the server's clock.</param>
+public sealed record SessionDoing(string Tool, string? Target, DateTimeOffset Since);
 
 /// <summary>What a session is asking permission for.</summary>
 /// <param name="Tool">The tool; null when only the permission-prompt notification said so.</param>
@@ -265,11 +275,17 @@ public sealed partial class SessionBoard
     /// Applies one understood event. Events Ops doesn't use are ignored, and so are notifications other than a
     /// permission prompt; neither puts a session on the board.
     /// </summary>
-    public void Apply(SessionEvent sessionEvent)
+    public void Apply(SessionEvent sessionEvent) => Apply(sessionEvent, _clock.GetUtcNow());
+
+    /// <summary>
+    /// Applies one event as if it had come at <paramref name="at"/>: test mode's way to show a tool that started minutes
+    /// ago. Everything else applies events as they come, through <see cref="Apply(SessionEvent)"/>.
+    /// </summary>
+    public void Apply(SessionEvent sessionEvent, DateTimeOffset at)
     {
         lock (_lock)
         {
-            var (changed, save) = apply(sessionEvent);
+            var (changed, save) = apply(sessionEvent, at);
             if (changed)
                 changedBoard(save);
         }
@@ -492,16 +508,18 @@ public sealed partial class SessionBoard
 
     private void restore(SavedSession saved)
     {
-        _sessions[saved.Session.Id] = saved.Session with { LastKnown = true };
+        // What it was doing before the restart is long over.
+        _sessions[saved.Session.Id] = saved.Session with { LastKnown = true, Doing = null };
         _repoOf[saved.Session.Id] = saved.Repo;
         if (!string.IsNullOrWhiteSpace(saved.Folder))
             _folderOf[saved.Session.Id] = saved.Folder;
     }
 
     // Applies one event under the lock: whether the board changed, and whether the change is one to save.
-    private (bool Changed, bool Save) apply(SessionEvent sessionEvent)
+    private (bool Changed, bool Save) apply(SessionEvent sessionEvent) => apply(sessionEvent, _clock.GetUtcNow());
+
+    private (bool Changed, bool Save) apply(SessionEvent sessionEvent, DateTimeOffset now)
     {
-        var now = _clock.GetUtcNow();
         var id = sessionEvent.SessionId!;
         var changed = _brokenSince is not null;
         _brokenSince = null;
@@ -528,7 +546,8 @@ public sealed partial class SessionBoard
             if (sessionEvent.HookEventName == "StopFailure")
                 _failures[id] = new FailureView(id, sessionEvent.Repo!, next.Branch, clip(sessionEvent.Error) ?? "unknown", next.LastMessage, now);
         }
-        return (changed, next is not null);
+        // What a known session is doing now isn't restored after a restart, so a PreToolUse needn't rewrite the saved board.
+        return (changed, next is not null && !(sessionEvent.HookEventName == "PreToolUse" && known is not null));
     }
 
     // Whether an event from a held Ask's session settles it. Threads (the session's own, each subagent's) are told
@@ -623,14 +642,25 @@ public sealed partial class SessionBoard
                 next = current with { State = started };
                 break;
             case "UserPromptSubmit":
-                next = current with { State = SessionState.Working, LastPrompt = clip(sessionEvent.Prompt), Request = null };
+                next = current with { State = SessionState.Working, LastPrompt = clip(sessionEvent.Prompt), Request = null, Doing = null };
                 break;
             case "Stop":
-                next = current with { State = SessionState.YourTurn, LastMessage = clip(sessionEvent.LastAssistantMessage), Request = null };
+                next = current with { State = SessionState.YourTurn, LastMessage = clip(sessionEvent.LastAssistantMessage), Request = null, Doing = null };
                 break;
             case "StopFailure":
                 var failure = clip(sessionEvent.LastAssistantMessage) ?? textOf(sessionEvent.ErrorDetails) ?? clip(sessionEvent.Error);
-                next = current with { State = SessionState.YourTurn, LastMessage = failure, Request = null };
+                next = current with { State = SessionState.YourTurn, LastMessage = failure, Request = null, Doing = null };
+                break;
+            case "PreToolUse":
+                // A tool is starting on the session's own thread: the Edge says what it is. A subagent's tools are its own.
+                if (sessionEvent.AgentId is not null || sessionEvent.ToolName is null)
+                    return null;
+                next = current with
+                {
+                    State = known is null ? SessionState.Working : current.State,
+                    Doing = new SessionDoing(clip(sessionEvent.ToolName)!, targetOf(sessionEvent.ToolName, sessionEvent.ToolInput, sessionEvent.Cwd), now),
+                    DoingKnown = true,
+                };
                 break;
             case "PermissionRequest":
                 next = current with { State = SessionState.NeedsYou, Request = new PermissionAsk(clip(sessionEvent.ToolName), detailOf(sessionEvent.ToolInput)) };
@@ -652,11 +682,12 @@ public sealed partial class SessionBoard
                 if (sessionEvent.AgentId is not null)
                     return null;
                 var tasks = TaskLists.Apply(current.Tasks, sessionEvent.ToolName, sessionEvent.ToolInput);
-                next = stillAsking ? current with { Tasks = tasks } : current with
+                next = stillAsking ? current with { Tasks = tasks, Doing = null } : current with
                 {
                     State = known is null || known.State == SessionState.NeedsYou ? SessionState.Working : known.State,
                     Request = null,
                     Tasks = tasks,
+                    Doing = null,
                 };
                 break;
             case "PostToolUseFailure":
@@ -664,14 +695,15 @@ public sealed partial class SessionBoard
                 // nothing about the session's own state.
                 if (sessionEvent.AgentId is not null)
                     return null;
-                next = stillAsking ? current : current with
+                next = stillAsking ? current with { Doing = null } : current with
                 {
                     State = known is null || known.State == SessionState.NeedsYou ? SessionState.Working : known.State,
                     Request = null,
+                    Doing = null,
                 };
                 break;
             case "SessionEnd":
-                next = current with { State = SessionState.Ended, Request = null, Subagents = 0 };
+                next = current with { State = SessionState.Ended, Request = null, Subagents = 0, Doing = null };
                 break;
             default:
                 return null;
@@ -724,6 +756,43 @@ public sealed partial class SessionBoard
             }
         }
         return textOf(value);
+    }
+
+    /// <summary>How long a command's first line may be on the Edge, with its "…".</summary>
+    public const int DoingLimit = 60;
+
+    // What a starting tool acts on, for the Edge: a command's first line, or a file relative to the session's folder (just
+    // its name when it is elsewhere); null for any other tool.
+    private static string? targetOf(string toolName, JsonElement? input, string? folder)
+    {
+        if (input is not { ValueKind: JsonValueKind.Object } value)
+            return null;
+        string? field(string name) => value.TryGetProperty(name, out var found) && found.ValueKind == JsonValueKind.String ? found.GetString() : null;
+        switch (toolName)
+        {
+            case "Bash" or "PowerShell":
+                var line = field("command")?.Split('\n', 2)[0].Trim();
+                if (string.IsNullOrEmpty(line))
+                    return null;
+                return line.Length <= DoingLimit ? line : string.Concat(line.AsSpan(0, DoingLimit - 1), "…");
+            case "Edit" or "Write" or "MultiEdit" or "Read" or "NotebookEdit":
+                var file = field("file_path") ?? field("notebook_path");
+                return string.IsNullOrWhiteSpace(file) ? null : relativeFile(file, folder);
+            default:
+                return null;
+        }
+    }
+
+    private static string relativeFile(string file, string? folder)
+    {
+        var normal = file.Replace('\\', '/');
+        if (!string.IsNullOrWhiteSpace(folder))
+        {
+            var root = folder.Replace('\\', '/').TrimEnd('/') + "/";
+            if (normal.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                return clip(normal[root.Length..])!;
+        }
+        return clip(normal[(normal.LastIndexOf('/') + 1)..])!;
     }
 
     // A field documented loosely: a string as it is, anything else as its JSON.

@@ -13,8 +13,8 @@ session. `WREN_PORT` changes the port.
 ## Installing it
 
 This is a change to `C:\Users\midav\.claude\settings.json`, made only once Mike approves. Merge these entries
-into its `"hooks"` object (it already has `SessionStart` and `PreToolUse` entries: add the `SessionStart` one
-below beside the existing one, in the same array). Each continues on failure, like the existing hooks, and all but
+into its `"hooks"` object (it already has `SessionStart` and `PreToolUse` entries: add the `SessionStart` and
+`PreToolUse` ones below beside the existing ones, in the same arrays). Each continues on failure, like the existing hooks, and all but
 PermissionRequest and Stop have a short timeout.
 
 ```json
@@ -45,6 +45,9 @@ PermissionRequest and Stop have a short timeout.
 "SubagentStop": [
   { "hooks": [{ "type": "command", "command": "python \"D:/Development/Repos/midavis1111/Wren/hooks/ops_hook.py\"", "timeout": 5, "onFailure": "continue" }] }
 ],
+"PreToolUse": [
+  { "hooks": [{ "type": "command", "command": "python \"D:/Development/Repos/midavis1111/Wren/hooks/ops_hook.py\"", "timeout": 5, "onFailure": "continue" }] }
+],
 "PostToolUse": [
   { "hooks": [{ "type": "command", "command": "python \"D:/Development/Repos/midavis1111/Wren/hooks/ops_hook.py\"", "timeout": 5, "onFailure": "continue" }] }
 ],
@@ -65,6 +68,7 @@ Why each one:
 | PermissionRequest | Needs you, with the tool and command it's asking to run, and an Allow / Deny card on Ops. The hook waits for Mike's answer (see below). |
 | Notification (`permission_prompt` only) | Needs you, when the request event didn't arrive. |
 | SubagentStart / SubagentStop | The running-subagent count. |
+| PreToolUse (every tool) | What the session is doing now, on the Edge board (#48): "Running dotnet test", "Editing Reports/LowStockReport.cs", "Reading Checkout/GiftCard.cs"; PostToolUse clears it, so the session reads Thinking between tools. A subagent's tools are left out. The hook only reports it and prints nothing, so it never decides a tool call; the tool waits for the hook, though, and with Wren off that is up to about a second (the post's own 1-second timeout plus Python starting) on every tool call. Without this entry, a working session reads Working. |
 | PostToolUse (every tool) | The task list (`mcp__ccd_turn__update_plan` in the desktop app, `TodoWrite` in the CLI), the question asked in the desktop app's next-step box (`mcp__ccd_turn__wrap_up`'s `ask`), and the sign that a tool Wren was holding an ask for has run: Mike answered Yes in the session, so Ops releases its card. Every tool, so that release always comes; the hook adds a fraction of a second to each tool call. |
 | PostToolUseFailure (every tool) | A tool Wren was holding an ask for ran and failed: Mike answered Yes in the session, so Ops releases its card. |
 

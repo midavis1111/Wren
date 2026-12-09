@@ -132,6 +132,25 @@ public sealed class GitHubActionsTests : SettingsTestKit
         var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Runs(found).Length == 1), Repo)!.Value;
 
         Assert.Equal(510, Runs(repo)[0].GetProperty("usualSeconds").GetInt32());
+        Assert.Equal(10, Runs(repo)[0].GetProperty("usualRuns").GetInt32());
+    }
+
+    /// <summary>Every run carries its own page on GitHub, for the Edge's Open link: the one GitHub gives, else the usual one.</summary>
+    [Fact]
+    public async Task Every_run_carries_its_page_on_GitHub()
+    {
+        var failedJobs = new[] { new FakeJob("test", "completed", "failure", Steps(7, 5, "Integration tests", "completed", "failure")) };
+        GitHub.Runs[Repo] = [Running(41, 10, "ci.yml", "main", "build", 3, 2, "Unit tests", 30) with { HtmlUrl = "https://github.example/laurenshope/repo-001/actions/runs/41" }, Finished(40, 10, "ci.yml", "main", passed: false, minutesAgo: 9, jobs: failedJobs)];
+        await WatchAsync(WorkToken, "laurenshope", Repo);
+
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Runs(found).Length == 2), Repo)!.Value;
+
+        Assert.Equal(
+            ["https://github.example/laurenshope/repo-001/actions/runs/41", "https://github.com/laurenshope/repo-001/actions/runs/40"],
+            Runs(repo).Select(run => run.GetProperty("url").GetString()));
+        // A running run with no passing history has no usual time, from no runs.
+        Assert.Equal(0, Runs(repo)[0].GetProperty("usualRuns").GetInt32());
     }
 
     /// <summary>An unchanged repo is answered with a 304, and an account whose remaining rate is low isn't read again for now.</summary>

@@ -1,26 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { taskProgress, useNow, waitingCount, type Board } from './sessionBoard';
+import { useNow, waitingCount, type Board } from './sessionBoard';
 import { useLayout, type Layout } from './layout';
-import { AreaIcon, BackIcon, ChevronIcon, CrossIcon } from './icons';
-import { formatClock } from './time';
+import { ChevronIcon, CrossIcon } from './icons';
 import {
   NOT_CONNECTED,
   NO_PIPELINES,
-  type Feed,
-  type PipelineData,
-  SHOWN_LABELS,
-  SLIM_WIDTH,
   brokenAccountsKey,
   failedTurns,
   feedFor,
   feedsFrom,
   hasNoPipelines,
-  hiddenAtStart,
   planOps,
-  planStrip,
   repoHref,
-  sessionTitle,
-  shownSince,
   type OpsFeeds,
   type RepoActivity,
   type Sources,
@@ -36,12 +27,11 @@ import {
   SessionsFreshness,
   SourceNotices,
   SourcePills,
-  StateBadge,
   WorkLinks,
-  Age,
   sessionAnchor,
 } from './OpsParts';
 import { AskOverlays, AskStack, usePopupRepo } from './OpsAsks';
+import { EdgeDashboard } from './OpsEdge';
 import { RepoPage } from './OpsRepo';
 import { planWatched } from './opsPath';
 import { useSettings } from './settingsApi';
@@ -165,7 +155,7 @@ function OpsScreen({ board, now, layout, repo, streamDown = false, lostSince = n
   const shared = { board, now, streamDown, lostSince, feeds, pointer };
   const drilled = repo ?? linkedRepo;
   if (drilled) return <RepoPage {...shared} repo={drilled} layout={layout} />;
-  return layout === 'strip' ? <StripDashboard {...shared} /> : <NormalDashboard {...shared} />;
+  return layout === 'strip' ? <EdgeDashboard board={board} now={now} streamDown={streamDown} feeds={feeds} pointer={pointer} /> : <NormalDashboard {...shared} />;
 }
 
 interface DashboardProps {
@@ -241,34 +231,6 @@ function NothingActive() {
     <div className="ops-nothing">
       <p className="ops-nothing-title">No Claude sessions are running</p>
       <p className="ops-nothing-hint">Start a session in any repo and it shows here within a second.</p>
-    </div>
-  );
-}
-
-function StripDashboard({ board, now, streamDown, lostSince, feeds, pointer }: DashboardProps) {
-  const { active } = planOps(board);
-  return (
-    <div className="ops" data-layout="strip">
-      <aside className="ops-summary" aria-label="Ops summary">
-        <h2 className="ops-heading">
-          <AreaIcon area="ops" size={26} />
-          Ops
-        </h2>
-        <Headline board={board} size="large" />
-        {active.length > 0 && (
-          <span className="ops-active">
-            {active.length} {active.length === 1 ? 'repo' : 'repos'} active
-          </span>
-        )}
-        <div className="spacer" />
-        <OtherRepos board={board} feeds={feeds} now={now} />
-        <span className="ops-clock">{formatClock(now)}</span>
-        <SourcePills board={board} lostSince={lostSince} feeds={feeds} now={now} pointer={pointer} />
-      </aside>
-      <div className="ops-stage-area">
-        <SourceNotices source={board.source} streamDown={streamDown} />
-        {active.length === 0 ? <NothingActive /> : <StripColumns active={active} {...{ board, now, lostSince, feeds, pointer }} />}
-      </div>
     </div>
   );
 }
@@ -357,176 +319,6 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
   );
 }
 
-/**
- * A repo that is only Working, on a strip with four or more, or one of the least urgent when the full columns
- * don't all fit: one slim column with its state badge, tap to open.
- */
-/** The slim card's pipeline line: what is deploying, waiting or failed, else that nothing is; none for a repo with no pipelines. */
-function slimPipeline(aws: Feed<PipelineData>, noPipelines: boolean): string | null {
-  if (noPipelines) return null;
-  if (aws.status === 'notConnected') return 'Pipeline · not connected yet';
-  if (aws.status === 'broken' || aws.data.status === 'broken') return 'Pipeline · can’t read';
-  const runs = aws.data.pipelines;
-  const failed = runs.find((run) => run.status === 'failed');
-  if (failed) return `Pipeline failed${failed.failedStage ? ` at ${failed.failedStage}` : ''}`;
-  const waiting = runs.find((run) => run.status === 'waiting');
-  if (waiting) return `${waiting.name}: waiting on approval`;
-  const running = runs.find((run) => run.status === 'running' || (!run.status && run.stages.some((stage) => stage.state === 'running')));
-  if (running) {
-    const stage = running.stages.find((candidate) => candidate.state === 'running');
-    return `Deploying: ${stage?.name ?? running.name}${running.stageNumber ? `, ${running.stageNumber} of ${running.stages.length}` : ''}`;
-  }
-  return 'Nothing deploying';
-}
-
-function SlimCard({ activity, now, feeds, width }: CardProps) {
-  const { repo, lead } = activity;
-  const live = activity.sessions.filter((item) => item.shown !== 'ended');
-  const progress = taskProgress(lead.session.tasks);
-  const github = feedFor(feeds.github, repo, { runs: [], passed: null });
-  const aws = feedFor(feeds.aws, repo, NO_PIPELINES);
-  const ci =
-    github.status === 'notConnected'
-      ? 'CI · not connected yet'
-      : github.status === 'broken' || github.data.status === 'broken'
-        ? 'CI · can’t read'
-        : github.data.runs[0]
-          ? `CI ${github.data.runs[0].status}${github.data.runs[0].step ? `: ${github.data.runs[0].step.name}` : ''}`
-          : github.data.passed
-            ? 'CI passed'
-            : 'No recent CI';
-  const pipeline = slimPipeline(aws, hasNoPipelines(feeds, repo));
-
-  return (
-    <section className="ops-repo" data-slim="true" data-need={activity.need} data-popup={usePopupRepo() === repo || undefined} aria-label={repo} style={{ width }}>
-      <a href={repoHref(repo)} className="ops-slim">
-        <span className="ops-slim-name">{repo}</span>
-        <span className="ops-slim-need">
-          <StateBadge shown={activity.need} />
-          <Age since={shownSince(lead)} now={now} className="ops-slim-age" />
-          {lead.session.lastKnown && <span className="ops-slim-age">last known</span>}
-        </span>
-        <span className="ops-slim-rule" />
-        <span className="ops-slim-line">
-          {live.length} {live.length === 1 ? 'session' : 'sessions'}: {sessionTitle(lead.session)}
-          {progress && `, ${progress.done} of ${progress.total} steps`}
-        </span>
-        <span className="ops-slim-line" data-muted="true">
-          {ci}
-        </span>
-        {pipeline && (
-          <span className="ops-slim-line" data-muted="true">
-            {pipeline}
-          </span>
-        )}
-        <span className="spacer" />
-        <span className="ops-slim-open">
-          Tap to open
-          <ChevronIcon size={16} />
-        </span>
-      </a>
-    </section>
-  );
-}
-
-/**
- * The strip's columns: up to three full; with four or more, Working-only repos go slim. The full columns stay
- * put; slim ones that don't fit beside them sit in their own area, and "+N more" scrolls only that area, one
- * column per tap, then reads Back. With more full columns than fit, the least urgent go slim (planStrip).
- */
-function StripColumns({ active, board, now, lostSince, feeds, pointer }: { active: RepoActivity[]; board: Board; now: Date; lostSince: Date | null; feeds: OpsFeeds; pointer: OpsPointer | null }) {
-  const area = useRef<HTMLDivElement>(null);
-  const scroller = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState<number | null>(null);
-  const [view, setView] = useState({ offEdge: 0, scrolled: false });
-
-  useEffect(() => {
-    const element = area.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  const plan = planStrip(active, width);
-  const hidden = hiddenAtStart(plan);
-  const split = plan.mode === 'split';
-
-  const measure = () => {
-    const box = scroller.current;
-    if (!box) return;
-    const right = box.scrollLeft + box.clientWidth + 1;
-    const columns = [...box.children] as HTMLElement[];
-    setView({ offEdge: columns.filter((column) => column.offsetLeft + column.offsetWidth > right).length, scrolled: box.scrollLeft > 0 });
-  };
-  useEffect(measure, [width, active.length, plan.mode]);
-
-  const offEdge = width === null ? 0 : view.offEdge || (view.scrolled ? 0 : hidden);
-  const showButton = hidden > 0;
-  const hiddenRepos = active.slice(active.length - offEdge);
-  const needs = [...new Set(hiddenRepos.map((repo) => SHOWN_LABELS[repo.need].toLowerCase()))].join(', ');
-
-  const onMore = () => {
-    const box = scroller.current;
-    if (!box) return;
-    if (offEdge === 0) {
-      box.scrollTo({ left: 0, behavior: 'smooth' });
-      return;
-    }
-    // Bring the first column past the edge fully into view, at the right.
-    const right = box.scrollLeft + box.clientWidth + 1;
-    const next = ([...box.children] as HTMLElement[]).find((column) => column.offsetLeft + column.offsetWidth > right);
-    if (next) box.scrollTo({ left: next.offsetLeft + next.offsetWidth - box.clientWidth, behavior: 'smooth' });
-  };
-
-  const column = (activity: RepoActivity, index: number) => {
-    const props = { activity, board, now, lostSince, feeds, pointer };
-    return plan.kinds[index] === 'slim' ? (
-      <SlimCard key={activity.repo} {...props} width={SLIM_WIDTH} />
-    ) : (
-      <RepoCard key={activity.repo} {...props} width={plan.fullWidth ?? undefined} />
-    );
-  };
-  const columns = active.map(column);
-  const fullColumns = columns.filter((_, index) => plan.kinds[index] === 'full');
-  const slimColumns = columns.filter((_, index) => plan.kinds[index] === 'slim');
-
-  return (
-    <div className="ops-strip" ref={area} data-mode={plan.mode}>
-      {/* Split: the full columns never move; only the slim area scrolls. */}
-      {split && fullColumns}
-      {(!split || slimColumns.length > 0) && (
-        <div className="ops-columns" ref={scroller} onScroll={measure} style={split ? { width: plan.slimArea ?? undefined } : undefined}>
-          {split ? slimColumns : columns}
-        </div>
-      )}
-      {showButton && (
-        <button
-          type="button"
-          className="ops-more"
-          onClick={onMore}
-          aria-label={offEdge === 0 ? 'Back to the first repos' : `Show ${offEdge} more ${offEdge === 1 ? 'repo' : 'repos'}`}
-        >
-          {offEdge === 0 ? (
-            <>
-              <BackIcon size={22} />
-              <span className="ops-more-label">Back</span>
-            </>
-          ) : (
-            <>
-              <span className="ops-more-count">+{offEdge}</span>
-              <span className="ops-more-label">
-                more {offEdge === 1 ? 'repo' : 'repos'}, {needs}
-              </span>
-              <ChevronIcon size={20} />
-            </>
-          )}
-        </button>
-      )}
-    </div>
-  );
-}
-
 /** While the board stream is down, the time it went down; null while it's up. */
 function useLostSince(streamDown: boolean): Date | null {
   const [since, setSince] = useState<Date | null>(null);
@@ -535,9 +327,9 @@ function useLostSince(streamDown: boolean): Date | null {
 }
 
 /**
- * Opening /ops#session-<id> (from a failure pop-up) brings that session into view once the board arrives. On
- * the strip its repo may be a slim column, which has no session rows (item 21): then it opens that repo's
- * drill-down at the session instead, and returns the repo it opened.
+ * Opening /ops#session-<id> (from a failure pop-up) brings that session into view once the board arrives. When it
+ * isn't on the board (it has ended, or its repo has no column), it opens that repo's drill-down at the session
+ * instead, and returns the repo it opened.
  */
 function useLinkedSession(board: Board | null): string | null {
   const [linkedRepo, setLinkedRepo] = useState<string | null>(null);

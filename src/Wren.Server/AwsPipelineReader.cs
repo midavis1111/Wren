@@ -21,9 +21,15 @@ public sealed record PipelineStageView(string Name, string State, int? Seconds);
 /// <param name="FailedStage">The stage it failed at; null otherwise.</param>
 /// <param name="Error">The failed action's message; null otherwise.</param>
 /// <param name="LogLines">For a failed CodeBuild action, the last lines of its build's log; null otherwise.</param>
+/// <param name="Url">The pipeline's page in the AWS console, in its account's region.</param>
 public sealed record PipelineRunView(
     string Name, string Branch, string Status, string? Title, string? Commit, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int? StageNumber,
-    IReadOnlyList<PipelineStageView> Stages, string? FailedStage, string? Error, IReadOnlyList<string>? LogLines);
+    IReadOnlyList<PipelineStageView> Stages, string? FailedStage, string? Error, IReadOnlyList<string>? LogLines, string Url)
+{
+    /// <summary>A pipeline's page in the AWS console.</summary>
+    public static string PageOf(string pipeline, string region) =>
+        $"https://{region}.console.aws.amazon.com/codesuite/codepipeline/pipelines/{Uri.EscapeDataString(pipeline)}/view?region={region}";
+}
 
 /// <summary>A watched repo's bound pipelines, as the AWS source last read them.</summary>
 /// <param name="Repo">owner/name.</param>
@@ -160,7 +166,7 @@ public sealed class AwsPipelineReader(
                         continue;
                     try
                     {
-                        if (await readPipelineAsync(reader, pipeline.Name, branch, cancellationToken) is { } run)
+                        if (await readPipelineAsync(reader, pipeline.Name, branch, aws.Region, cancellationToken) is { } run)
                             runs.Add(run);
                     }
                     catch (AwsReadException exception) when (exception.Kind == "notFound")
@@ -199,7 +205,7 @@ public sealed class AwsPipelineReader(
     }
 
     // The pipeline's latest execution: read every time while it runs, once when it has finished.
-    private async Task<PipelineRunView?> readPipelineAsync(IAwsReader reader, string pipeline, string branch, CancellationToken cancellationToken)
+    private async Task<PipelineRunView?> readPipelineAsync(IAwsReader reader, string pipeline, string branch, string region, CancellationToken cancellationToken)
     {
         var executions = await reader.ListPipelineExecutionsAsync(pipeline, ExecutionsPerRead, cancellationToken);
         if (executions.FirstOrDefault() is not { } latest)
@@ -211,7 +217,7 @@ public sealed class AwsPipelineReader(
             return finished with { Branch = branch };
 
         var states = await reader.GetPipelineStateAsync(pipeline, cancellationToken);
-        var run = view(pipeline, branch, latest, states, clock.GetUtcNow());
+        var run = view(pipeline, branch, latest, states, clock.GetUtcNow()) with { Url = PipelineRunView.PageOf(pipeline, region) };
         if (running)
             return run;
 
@@ -281,7 +287,7 @@ public sealed class AwsPipelineReader(
         var commit = execution.Commit is { Length: > 7 } full ? full[..7] : execution.Commit;
         return new PipelineRunView(
             pipeline, branch, status, execution.Title, commit, execution.StartedAt, status is "running" or "waiting" ? null : execution.UpdatedAt,
-            current < 0 ? null : current + 1, stages, failed?.Name, error, null);
+            current < 0 ? null : current + 1, stages, failed?.Name, error, null, "");
     }
 
     private AccountResult brokenAccount(string accountId, SourceSlot<bool> slot, IReadOnlyList<StoredRepo> watched, string problem, string kind)

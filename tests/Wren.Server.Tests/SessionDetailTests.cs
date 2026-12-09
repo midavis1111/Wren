@@ -252,6 +252,61 @@ public sealed class SessionDetailTests : IAsyncLifetime
         Assert.Equal(0, (await onlySessionAsync()).GetProperty("subagents").GetInt32());
     }
 
+    /// <summary>
+    /// What a session is doing now (#48): PreToolUse sets the tool and its target (a command's first line, a file
+    /// relative to the session's folder), and the tool finishing clears it, so the session reads Thinking between tools.
+    /// </summary>
+    [Fact]
+    public async Task A_tool_starting_shows_what_the_session_is_doing_until_it_finishes()
+    {
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
+        Assert.Equal(JsonValueKind.Null, (await onlySessionAsync()).GetProperty("doing").ValueKind);
+        Assert.False((await onlySessionAsync()).GetProperty("doingKnown").GetBoolean());
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Bash", tool_input = new { command = "dotnet test\necho done", description = "Test" } }));
+        var doing = (await onlySessionAsync()).GetProperty("doing");
+        Assert.Equal("Bash", doing.GetProperty("tool").GetString());
+        Assert.Equal("dotnet test", doing.GetProperty("target").GetString());
+        Assert.Equal(Start.AddMinutes(1), doing.GetProperty("since").GetDateTimeOffset());
+        Assert.True((await onlySessionAsync()).GetProperty("doingKnown").GetBoolean());
+
+        await post(SessionEvents.Event("PostToolUse", "s1", fields: new { tool_name = "Bash", tool_input = new { command = "dotnet test" } }));
+        Assert.Equal(JsonValueKind.Null, (await onlySessionAsync()).GetProperty("doing").ValueKind);
+        Assert.True((await onlySessionAsync()).GetProperty("doingKnown").GetBoolean());
+    }
+
+    /// <summary>A file tool's target is its file, relative to the session's folder; a long command is cut to 60 characters.</summary>
+    [Fact]
+    public async Task A_file_tools_target_is_relative_to_the_folder_and_a_long_command_is_cut()
+    {
+        await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Edit", tool_input = new { file_path = @"D:\Development\Repos\x\Reports\LowStockReport.cs", old_string = "a", new_string = "b" } }));
+        Assert.Equal("Reports/LowStockReport.cs", (await onlySessionAsync()).GetProperty("doing").GetProperty("target").GetString());
+
+        await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Read", tool_input = new { file_path = @"C:\elsewhere\GiftCard.cs" } }));
+        Assert.Equal("GiftCard.cs", (await onlySessionAsync()).GetProperty("doing").GetProperty("target").GetString());
+
+        await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Bash", tool_input = new { command = new string('x', 80) } }));
+        Assert.Equal(new string('x', 59) + "…", (await onlySessionAsync()).GetProperty("doing").GetProperty("target").GetString());
+
+        await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Grep", tool_input = new { pattern = "secret" } }));
+        Assert.Equal(JsonValueKind.Null, (await onlySessionAsync()).GetProperty("doing").GetProperty("target").ValueKind);
+    }
+
+    /// <summary>A subagent's tools don't change what the session itself is doing; its turn ending clears it.</summary>
+    [Fact]
+    public async Task A_subagents_tool_leaves_the_sessions_doing_alone_and_the_turn_ending_clears_it()
+    {
+        await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Task", tool_input = new { prompt = "Look around" } }));
+        var fromSubagent = SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Read", tool_input = new { file_path = @"D:\Development\Repos\x\a.cs" } });
+        fromSubagent["agent_id"] = "agent-1";
+        await post(fromSubagent);
+        Assert.Equal("Task", (await onlySessionAsync()).GetProperty("doing").GetProperty("tool").GetString());
+
+        await post(SessionEvents.Stop("s1", "midavis1111/Wren", "ops-sessions"));
+        Assert.Equal(JsonValueKind.Null, (await onlySessionAsync()).GetProperty("doing").ValueKind);
+    }
+
     /// <summary>A turn dying on an API error raises a pop-up naming the repo and session, in every open page.</summary>
     [Fact]
     public async Task A_failed_turn_raises_a_failure_in_every_page()

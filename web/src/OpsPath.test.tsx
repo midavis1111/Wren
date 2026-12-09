@@ -253,8 +253,9 @@ test('a watched repo with nothing in the last 24 hours goes on the quiet line; o
   expect(screen.queryByText(/quiet repos?$/)).toBeNull();
 });
 
-test('on the strip, the busy and quiet repos sit in the summary', () => {
+test('on the strip, a quiet repo gets no column or line; the empty board counts it as watched', () => {
   show(board([]), feeds({ git: { [LH]: local(LH, ['main'], [folder('main', { isMain: true })]) } }), { layout: 'strip' });
 
-  expect(within(screen.getByRole('complementary', { name: 'Ops summary' })).getByText('1 quiet repo')).toBeTruthy();
+  expect(screen.queryByText('1 quiet repo')).toBeNull();
+  expect(within(screen.getByRole('region', { name: 'Nothing running' })).getByText(/Wren is watching 1 repo;/)).toBeTruthy();
 });

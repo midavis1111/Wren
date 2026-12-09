@@ -13,7 +13,8 @@ const LONG_COMMAND =
 test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and its Allow and Deny answer only that Ask', async ({ page, request }) => {
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/ops');
-  await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+  // The Edge has drawn (#48: it has no summary panel).
+  await expect(page.getByRole('main').locator('.edge')).toBeVisible();
   await quietTheBoard(page, request);
   const repo = uniqueRepo('ask');
   const other = uniqueRepo('ask-other');
@@ -54,7 +55,8 @@ test('Edge 2560×720: a Needs you card shows its own Ask’s whole command, and 
 test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and prompt, and Commit it answers only that Ask', async ({ page, request }) => {
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/ops');
-  await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+  // The Edge has drawn (#48: it has no summary panel).
+  await expect(page.getByRole('main').locator('.edge')).toBeVisible();
   await quietTheBoard(page, request);
   // One repo with two sessions asking, on one branch: the board is shared, and every repo active at once narrows the
   // other tests' columns. The Re: line tells the two cards apart.
@@ -122,7 +124,8 @@ test('Edge 2560×720: a Your turn card quotes its own Ask’s last paragraph and
 async function onTheEdge(page: Page, request: APIRequestContext) {
   await page.setViewportSize({ width: 2560, height: 720 });
   await page.goto('/ops');
-  await expect(page.getByRole('main').getByText('waiting on you')).toBeVisible();
+  // The Edge has drawn (#48: it has no summary panel).
+  await expect(page.getByRole('main').locator('.edge')).toBeVisible();
   await quietTheBoard(page, request);
 }
 

@@ -78,6 +78,18 @@ One Ask opened over the board: Claude's whole message, its buttons, a reply box,
 is moving in its repo.
 _Avoid_: Detail view, modal
 
+**Run line**:
+One Actions run, pipeline run or (later) walk on the Edge, at the bottom of its repo's column: what it is, its state
+word and how long. Failed, waiting on an approval, running (slow first), queued, then passed or deployed in the last
+10 minutes. Watch-only: a failed or waiting line opens the run's own page, and nothing on the Edge approves or writes.
+A run is slow at twice its usual time or more, its usual time read from at least 3 passing runs.
+_Avoid_: Row, status, job
+
+**Doing now**:
+What a Working session's own thread is doing at this moment, from the hook's PreToolUse: "Running dotnet test",
+"Editing Reports/LowStockReport.cs", or Thinking between tools. Working when the hook doesn't send PreToolUse.
+_Avoid_: Activity, current tool
+
 ## Session states
 
 **Working**:

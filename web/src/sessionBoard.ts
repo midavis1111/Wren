@@ -48,6 +48,19 @@ export interface SessionView {
   /** Null when it keeps no task list. */
   tasks: TaskStep[] | null;
   subagents: number;
+  /** The tool it is running now, from the hook's PreToolUse; null between tools. */
+  doing?: SessionDoing | null;
+  /** The hook has sent a PreToolUse for it, so a null `doing` means it is between tools. */
+  doingKnown?: boolean;
+}
+
+export interface SessionDoing {
+  /** The tool's name: Bash, Edit, Read. */
+  tool: string;
+  /** Bash: the command's first line; Edit, Write, Read: the file, relative to the repo; null otherwise. */
+  target: string | null;
+  /** ISO 8601. */
+  since: string;
 }
 
 export interface RepoRow {

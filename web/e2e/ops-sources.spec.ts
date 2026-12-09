@@ -80,7 +80,8 @@ test('Local git and GitHub: a real repo on this PC shows its folders and counts,
     await expect(actions).toContainText('ci.yml · issue-7');
   }
 
-  // The dashboard's source pill says the same.
+  // The dashboard's source pill says the same, on a normal window (the Edge has no pills, #48).
+  await page.setViewportSize(LAYOUTS[0][1]);
   await page.goto('/ops');
   await expect(page.getByRole('list', { name: 'Sources' }).getByRole('listitem').nth(1)).toHaveText('Local git · live');
 

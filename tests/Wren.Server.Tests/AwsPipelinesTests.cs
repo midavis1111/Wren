@@ -99,6 +99,11 @@ public sealed class AwsPipelinesTests : SettingsTestKit
         Assert.Equal("waiting", production.GetProperty("status").GetString());
         Assert.Equal(["Source:done", "Build:done", "Approval:waiting", "Deploy:notReached"], StageStates(production));
         Assert.Equal(3, production.GetProperty("stageNumber").GetInt32());
+
+        // The Edge's Open link: the pipeline's console page, in its account's region.
+        Assert.Equal(
+            "https://us-west-2.console.aws.amazon.com/codesuite/codepipeline/pipelines/repo-001-production/view?region=us-west-2",
+            production.GetProperty("url").GetString());
     }
 
     /// <summary>A failed pipeline shows its failed stage and its build's last 20 log lines, read only once.</summary>

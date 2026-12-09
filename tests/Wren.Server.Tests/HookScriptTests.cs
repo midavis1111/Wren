@@ -86,6 +86,30 @@ public sealed class HookScriptTests : IAsyncLifetime
         Assert.True(run.Elapsed < TimeSpan.FromSeconds(2), $"Took {run.Elapsed}.");
     }
 
+    /// <summary>PreToolUse (#48) is reported like any event, without waiting on Wren, and the hook prints nothing.</summary>
+    [Fact]
+    public async Task A_tool_starting_is_reported_and_the_hook_prints_nothing()
+    {
+        var repo = await HookRunner.NewRepoAsync(_root, "https://github.com/acme/widgets.git", "main");
+        var preToolUse = JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["session_id"] = "hook-pre",
+            ["transcript_path"] = Path.Combine(repo, "hook-pre.jsonl"),
+            ["cwd"] = repo,
+            ["permission_mode"] = "default",
+            ["hook_event_name"] = "PreToolUse",
+            ["tool_name"] = "Bash",
+            ["tool_input"] = new { command = "dotnet test" },
+        });
+
+        var run = await HookRunner.RunAsync(preToolUse, _server.Port);
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal("", run.Output);
+        var session = await onlySessionAsync("acme/widgets");
+        Assert.Equal("dotnet test", session.GetProperty("doing").GetProperty("target").GetString());
+    }
+
     /// <summary>A malformed payload doesn't make the script fail.</summary>
     [Theory]
     [InlineData("not json")]

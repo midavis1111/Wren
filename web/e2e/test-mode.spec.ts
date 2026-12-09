@@ -42,7 +42,7 @@ test('test mode switches every window to simulated data, a fired event shows in 
   const marker = edge.getByRole('status', { name: 'Test data' });
   await expect(marker).toBeVisible();
   await expect(edge.getByRole('region', { name: realRepo })).toHaveCount(0);
-  await expect(edge.getByText('No Claude sessions are running')).toBeVisible();
+  await expect(edge.getByRole('region', { name: 'Nothing running' })).toBeVisible();
   const turnOff = marker.getByRole('button', { name: 'Turn off test mode' });
   expect((await turnOff.boundingBox())!.height).toBeGreaterThanOrEqual(48);
 
@@ -137,7 +137,7 @@ test('a scenario plays in every window at once: the same step on two Test pages,
   await edge.goto('/settings/test');
   // The scenarios come above the single events.
   const scenarios = desk.getByRole('group', { name: 'Ops scenarios' });
-  await expect(scenarios.getByRole('listitem')).toHaveCount(5);
+  await expect(scenarios.getByRole('listitem')).toHaveCount(7);
   await expect(edge.getByRole('status')).toHaveCount(0);
 
   await desk.getByRole('button', { name: 'Play Bad day' }).click();

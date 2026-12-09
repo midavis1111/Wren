@@ -12,12 +12,13 @@ namespace Wren.Server.Tests;
 public sealed partial class TestModeTests
 {
     private const string Inventory = "laurens-hope/laurens-hope-inventory";
+    private const string Site = "laurens-hope/laurens-hope-site";
     private const string MorningWord = "midavis1111/MorningWord";
     private const string NeverDeploys = "midavis1111/Wren";
     private const string StagingPipeline = "laurens-hope-inventory-admin-deploy-staging";
     private const string MorningWordPipeline = "morningword-deploy-main";
 
-    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day", "new-ask-while-two-wait"];
+    private static readonly string[] Scenarios = ["busy-afternoon", "quiet-morning", "deploy-to-live", "bad-day", "edge-working", "edge-failed-and-waiting", "new-ask-while-two-wait"];
 
     /// <summary>The path event is in the catalog under Path of work, in Ops; with no branch on this PC it can't apply.</summary>
     [Fact]
@@ -258,6 +259,65 @@ public sealed partial class TestModeTests
         Assert.Empty(pipelinesIn(sources.GetProperty("aws")));
         Assert.Equal(4, sources.GetProperty("localGit").GetProperty("data").EnumerateObject().Count());
         Assert.All(foldersIn(sources.GetProperty("localGit")), entry => Assert.Equal(0, entry.Folder.GetProperty("uncommitted").GetInt32()));
+
+        // The Edge's "Last finished" (#48, board 1): runs that passed a while ago, none in the last 10 minutes.
+        var finished = sources.GetProperty("github").GetProperty("data").GetProperty("repos").EnumerateObject()
+            .SelectMany(repo => repo.Value.GetProperty("finished").EnumerateArray()).ToList();
+        Assert.Equal(4, finished.Count);
+        Assert.All(finished, run => Assert.True(DateTimeOffset.UtcNow - run.GetProperty("at").GetDateTimeOffset() > TimeSpan.FromMinutes(10)));
+    }
+
+    /// <summary>
+    /// Edge: working (#48, board 2): four repos, each with a session running a tool (one between tools, with its task
+    /// list and a subagent); Morning Word's three workflows (running, queued, passed); and the site's slow end-to-end run.
+    /// </summary>
+    [Fact]
+    public async Task Edge_working_shows_sessions_doing_things_and_runs_one_line_each()
+    {
+        var server = await startAsync();
+        await setModeAsync(server, true);
+
+        Assert.Equal(HttpStatusCode.NoContent, await playAsync(server, "edge-working"));
+
+        var sessions = BoardStream.Sessions(await simulatedBoardAsync(server));
+        Assert.Equal(5, sessions.Count);
+        Assert.All(sessions, session => Assert.True(session.GetProperty("doingKnown").GetBoolean()));
+        var doing = sessions.Where(session => session.GetProperty("doing").ValueKind == JsonValueKind.Object)
+            .Select(session => $"{session.GetProperty("doing").GetProperty("tool").GetString()}:{session.GetProperty("doing").GetProperty("target").GetString()}")
+            .Order().ToList();
+        Assert.Equal(["Bash:dotnet test LaurensHope.Inventory.slnx", "Bash:npm run build --prefix web", "Edit:Checkout/GiftCard.cs", "Read:src/ReadingPlan.ts"], doing);
+        var between = Assert.Single(sessions, session => session.GetProperty("doing").ValueKind == JsonValueKind.Null);
+        Assert.Equal(1, between.GetProperty("subagents").GetInt32());
+
+        var sources = await simulatedSourcesAsync(server);
+        var github = sources.GetProperty("github").GetProperty("data").GetProperty("repos");
+        var morningWord = github.GetProperty(MorningWord);
+        Assert.Equal(["running", "queued"], morningWord.GetProperty("runs").EnumerateArray().Select(run => run.GetProperty("status").GetString()).Order().Reverse());
+        Assert.Contains(morningWord.GetProperty("finished").EnumerateArray(), run => run.GetProperty("passed").GetBoolean());
+        var slow = Assert.Single(github.GetProperty(Site).GetProperty("runs").EnumerateArray());
+        Assert.Equal(360, slow.GetProperty("usualSeconds").GetInt32());
+        Assert.True(slow.GetProperty("usualRuns").GetInt32() >= 3);
+        Assert.True(DateTimeOffset.UtcNow - slow.GetProperty("startedAt").GetDateTimeOffset() >= TimeSpan.FromMinutes(18));
+    }
+
+    /// <summary>Edge: failed and waiting (#48, board 7): a failed run with its page, and a deploy waiting on its approval with its.</summary>
+    [Fact]
+    public async Task Edge_failed_and_waiting_has_a_failed_run_and_a_deploy_waiting_on_approval()
+    {
+        var server = await startAsync();
+        await setModeAsync(server, true);
+
+        Assert.Equal(HttpStatusCode.NoContent, await playAsync(server, "edge-failed-and-waiting"));
+
+        var sources = await simulatedSourcesAsync(server);
+        var failed = Assert.Single(runsIn(sources.GetProperty("github")), entry => entry.Run.GetProperty("status").GetString() == "failed");
+        Assert.Equal(Site, failed.Repo);
+        Assert.Equal(240, failed.Run.GetProperty("ranSeconds").GetInt32());
+        Assert.StartsWith($"https://github.com/{Site}/actions/runs/", failed.Run.GetProperty("url").GetString());
+        var waiting = Assert.Single(pipelinesIn(sources.GetProperty("aws")));
+        Assert.Equal("waiting", waiting.Pipeline.GetProperty("status").GetString());
+        Assert.InRange(waiting.Pipeline.GetProperty("stages").EnumerateArray().Single(stage => stage.GetProperty("state").GetString() == "waiting").GetProperty("seconds").GetInt32(), 38 * 60, 38 * 60 + 5);
+        Assert.Contains("console.aws.amazon.com/codesuite/codepipeline/pipelines/", waiting.Pipeline.GetProperty("url").GetString());
     }
 
     /// <summary>

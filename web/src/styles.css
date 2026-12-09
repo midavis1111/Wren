@@ -3139,3 +3139,344 @@ kbd {
 .ops-overlaid {
   display: contents;
 }
+
+/*
+ * The Edge board (#48, Design's "Ops · Edge, all states", boards 1, 2 and 7): no summary panel, a column per repo with
+ * something going on, its Claude sessions, then its runs one line each at the bottom. Read from arm's length: nothing
+ * under 15px, and every link or button 48-64px tall. Lines carry a 5px edge: orange for Actions and pipelines, blue
+ * for walks (#49).
+ */
+.edge {
+  --edge-run: #e08a4f;
+  --edge-walk: #6aa5f0;
+}
+
+.edge-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.edge-notice {
+  font-size: 17px;
+}
+
+.edge-notice-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.edge-strip .ops-columns > .edge-column {
+  flex: 0 0 auto;
+}
+
+.edge-column {
+  gap: 12px;
+  padding: 18px;
+  box-shadow: none;
+}
+
+.edge-column[data-popup] {
+  box-shadow: inset 0 5px 0 var(--waiting);
+}
+
+.edge-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.edge-repo {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 23px;
+  font-weight: 700;
+  /* Item 7: a long name wraps, never cut. */
+  overflow-wrap: anywhere;
+}
+
+.edge-repo a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.edge-count {
+  flex-shrink: 0;
+  font-size: 16px;
+  color: var(--muted);
+}
+
+.edge-label {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.edge-none {
+  margin: 0;
+  font-size: 18px;
+  color: var(--muted);
+}
+
+.edge-sessions,
+.edge-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.edge-session {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+.edge-task {
+  font-size: 20px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-branch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.edge-doing {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 18px;
+}
+
+/* Item 9: text color; orange is for Actions and pipelines only. */
+.edge-doing-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text);
+}
+
+.edge-doing-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edge-doing-time {
+  flex-shrink: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.edge-state-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.edge-session[data-state='needsYou'] .edge-doing { color: var(--waiting); }
+.edge-session[data-state='needsYou'] .edge-doing-icon { color: var(--waiting); }
+.edge-session[data-state='failed'] .edge-doing,
+.edge-session[data-state='failed'] .edge-doing-icon { color: var(--status-failed); }
+.edge-session[data-state='yourTurn'] .edge-doing-icon { color: var(--text); }
+
+.edge-session .ops-request {
+  font-size: 16px;
+}
+
+/* A wrapped name keeps the kind, word, time and Open on its first line (item 8): the line sits on its first baseline. */
+.edge-line {
+  min-height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 6px 8px 6px 18px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: inset 5px 0 0 var(--edge-run);
+}
+
+.edge-line[data-kind='walk'] {
+  box-shadow: inset 5px 0 0 var(--edge-walk);
+}
+
+.edge-line-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 8px;
+  color: var(--edge-run);
+}
+
+.edge-line-name {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  font-size: 19px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Item 10: Last finished names the repo after the run, dim. */
+.edge-line-repo {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.edge-line-kind {
+  flex-shrink: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.edge-line-word {
+  flex-shrink: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--edge-run);
+}
+
+.edge-line-time {
+  flex-shrink: 0;
+  font-size: 17px;
+  color: var(--muted);
+}
+
+.edge-line[data-state='slow'] .edge-line-time {
+  color: var(--waiting);
+}
+
+.edge-line[data-state='queued'] .edge-line-icon,
+.edge-line[data-state='queued'] .edge-line-name,
+.edge-line[data-state='queued'] .edge-line-word,
+.edge-line[data-state='passed'] .edge-line-name {
+  color: var(--muted);
+}
+
+.edge-line[data-state='passed'] .edge-line-icon,
+.edge-line[data-state='passed'] .edge-line-word {
+  color: var(--status-ok);
+}
+
+.edge-line[data-state='failed'] {
+  background: rgba(255, 123, 107, 0.12);
+}
+
+.edge-line[data-state='failed'] .edge-line-icon,
+.edge-line[data-state='failed'] .edge-line-word {
+  color: var(--status-failed);
+}
+
+.edge-line[data-state='waiting'] {
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+}
+
+.edge-line[data-state='waiting'] .edge-line-icon,
+.edge-line[data-state='waiting'] .edge-line-word {
+  color: var(--waiting);
+}
+
+/* Open: the run's own page, in a new tab. A 48px target, never an Approve. */
+.edge-open {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.edge-open:hover {
+  border-color: var(--muted);
+}
+
+.edge-more .ops-more-label {
+  font-size: 15px;
+}
+
+/* Board 1: nothing running. One card, centered. */
+.edge-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.edge-empty-card {
+  width: 900px;
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 28px 32px;
+  border-radius: 16px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+}
+
+.edge-empty-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 34px;
+  font-weight: 700;
+}
+
+.edge-empty-check {
+  display: inline-flex;
+  color: var(--status-ok);
+}
+
+.edge-empty-words {
+  margin: 0;
+  font-size: 21px;
+  color: var(--muted);
+}
+
+.edge-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
