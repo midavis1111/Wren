@@ -3302,6 +3302,14 @@ kbd {
   background: var(--raised);
 }
 
+/* A nested session (#51) on the strip: indented under its parent, with the big board's purple bar. */
+.edge-session[data-nested='true'] {
+  margin-left: 18px;
+  border-left: 4px solid var(--nested);
+  border-top-left-radius: 4px;
+  border-bottom-left-radius: 4px;
+}
+
 /* #53: the session's own title, whole, wrapping rather than cut. */
 .edge-task {
   font-size: 20px;

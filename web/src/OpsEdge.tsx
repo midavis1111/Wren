@@ -242,7 +242,8 @@ function Column({ column, name, board, now, width }: { column: EdgeColumn; name:
         ) : (
           <ul className="edge-sessions">
             {sessions.map((item) => (
-              <SessionBox key={item.session.id} item={item} now={now} />
+              // The purple bar only when its parent is in this column, so it never points at nothing.
+              <SessionBox key={item.session.id} item={item} now={now} nested={sessions.some((other) => other !== item && other.session.id === item.session.parent?.id)} />
             ))}
           </ul>
         )}
@@ -301,7 +302,7 @@ function LastPrompt({ session }: { session: SessionView }) {
 }
 
 /** One session: its title, its branch, what it is doing now with how long or how far along it is, then the last prompt. */
-function SessionBox({ item, now }: { item: ShownSession; now: Date }) {
+function SessionBox({ item, now, nested }: { item: ShownSession; now: Date; nested: boolean }) {
   const { session, shown } = item;
   const progress = taskProgress(session.tasks);
   const title = sessionTitle(session);
@@ -311,7 +312,7 @@ function SessionBox({ item, now }: { item: ShownSession; now: Date }) {
     ? `step ${Math.min(progress.done + 1, progress.total)} of ${progress.total}${session.subagents > 0 ? ` · ${session.subagents} ${session.subagents === 1 ? 'subagent' : 'subagents'}` : ''}`
     : formatAge(now.getTime() - new Date(since).getTime());
   return (
-    <li id={sessionAnchor(session.id)} className="edge-session" data-state={shown} data-last-known={session.lastKnown || undefined} tabIndex={-1}>
+    <li id={sessionAnchor(session.id)} className="edge-session" data-state={shown} data-last-known={session.lastKnown || undefined} data-nested={nested || undefined} tabIndex={-1}>
       <span className="edge-task" title={title}>
         {title}
       </span>

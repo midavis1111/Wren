@@ -1,5 +1,5 @@
 import type { AskView, WalkView } from './opsApi';
-import { COLUMN_GAP, MORE_WIDTH, planOps, shownSessions, type ActionsRun, type OpsFeeds, type PipelineRun, type ShownSession } from './opsModel';
+import { COLUMN_GAP, MORE_WIDTH, nestedOrder, planOps, shownSessions, type ActionsRun, type OpsFeeds, type PipelineRun, type ShownSession } from './opsModel';
 import { STATE_LABELS, type Board, type SessionView } from './sessionBoard';
 import { formatAge } from './time';
 
@@ -208,7 +208,8 @@ export function edgeColumns(board: Board, feeds: OpsFeeds, now: Date): EdgeColum
 
   const ranked = names.flatMap((repo) => {
     const row = board.repos.find((candidate) => candidate.repo === repo);
-    const sessions = row ? shownSessions(row, board.failures).filter((item) => item.shown !== 'ended') : [];
+    // A nested session follows its parent, as on the big board (#51).
+    const sessions = row ? nestedOrder(shownSessions(row, board.failures).filter((item) => item.shown !== 'ended')) : [];
     const asks = row?.asks ?? [];
     const lines = runLines(repo, feeds, now, row?.walks ?? []);
     if (sessions.length === 0 && asks.length === 0 && lines.length === 0) return [];
