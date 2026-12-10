@@ -70,16 +70,20 @@ public static class OpsEndpoints
 
     // A session's glance, read from the transcript its own hook events named: the page names the session, never a path.
     // A session on the real board has its transcript read; one on test mode's board gets the sample turn. Unknown: 404.
-    private static IResult glance(string? session, HttpContext context, TestMode mode, TranscriptReader transcripts, GlanceOptions options, TimeProvider clock)
+    // Every string it sends is masked for known secret shapes first (#74). A simulated session the Test page made
+    // can't-read gets the can't-read answer.
+    private static IResult glance(string? session, HttpContext context, TestMode mode, TranscriptReader transcripts, GlanceOptions options, TimeProvider clock, Simulator simulator)
     {
         context.Response.Headers.CacheControl = "no-store";
         if (string.IsNullOrEmpty(session))
             return Results.NotFound();
         if (mode.BoardFor(false).TranscriptOf(session) is { Known: true } real)
-            return Results.Ok(transcripts.Read(real.Path, real.Folder));
-        return mode.SimulatedBoard.FolderOf(session).Known
-            ? Results.Ok(SimulatedGlance.At(clock.GetUtcNow(), options.QuietMinutes))
-            : Results.NotFound();
+            return Results.Ok(SecretMask.Apply(transcripts.Read(real.Path, real.Folder)));
+        if (!mode.SimulatedBoard.FolderOf(session).Known)
+            return Results.NotFound();
+        return Results.Ok(simulator.GlanceUnreadable(session)
+            ? new GlanceView(GlanceStatus.Unreadable, [], false, QuietMinutes: options.QuietMinutes)
+            : SecretMask.Apply(SimulatedGlance.At(clock.GetUtcNow(), options.QuietMinutes)));
     }
 
     // A session's recent events, from the real board, else test mode's; 404 for a session neither has heard from.

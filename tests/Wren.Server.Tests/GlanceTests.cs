@@ -421,6 +421,121 @@ public sealed class GlanceTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// The mask (#74): every known secret shape is masked in the prompt, narration, tool-row labels and the reply before it
+    /// leaves Wren, kept to its first few characters and dots.
+    /// </summary>
+    [Fact]
+    public async Task Each_known_secret_shape_is_masked_everywhere_the_glance_sends_text()
+    {
+        const string gitHub = "ghp_x4Kq8T2mVn7Lr9Pz3Wc5Yb1Hd6Jf0Gs4Ae8U";
+        const string pat = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz";
+        const string aws = "AKIAIOSFODNN7EXAMPLE";
+        const string bearer = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtaWtlIn0.c2lnbmF0dXJl";
+        var lines = new List<string>
+        {
+            userPrompt("Sign in with password=Hunter2Hunter2 and carry on."),
+            assistantText($"Pulling with the token from .env ({gitHub}) was refused."),
+            toolUse("Bash", new { command = $"curl -H \"Authorization: Bearer {bearer}\" https://api.example.com" }),
+            toolUse("Bash", new { command = "aws s3 ls", description = $"List buckets as {aws}" }),
+            toolUse("Read", new { file_path = $@"{Cwd}\notes-{gitHub}.md" }),
+            assistantText($"Done. The fine-grained token {pat} still works; PWD: s3cretValue9", "end_turn"),
+        };
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        using var response = await getAsync("/api/ops/glance?session=s-1");
+        var body = await response.Content.ReadAsStringAsync();
+        var glance = JsonSerializer.Deserialize<JsonElement>(body);
+
+        foreach (var secret in new[] { gitHub, pat, aws, bearer, "Hunter2Hunter2", "s3cretValue9", gitHub[6..], aws[6..], bearer[2..] })
+            Assert.DoesNotContain(secret, body);
+        var shown = string.Join("\n", describe(glance));
+        Assert.Contains("password=Hu••••••••", shown);
+        Assert.Contains("ghp_x4••••••••", shown);
+        Assert.Contains("Bearer ey••••••••", shown);
+        Assert.Contains("AKIAIO••••••••", shown);
+        Assert.Contains("github_pat_11••••••••", shown);
+        Assert.Contains("PWD: s3••••••••", shown);
+    }
+
+    /// <summary>The words alone (password, token, bearer, a bare AKIA) are not secrets, and are sent as they are.</summary>
+    [Fact]
+    public async Task Text_without_secrets_is_sent_as_it_is()
+    {
+        await sessionAsync("s-1", transcriptOf([userPrompt("Fix the password reset page and the token refresh."), assistantText("The bearer of bad news: AKIA is a prefix.", "end_turn")]));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.Equal(["prompt: Fix the password reset page and the token refresh.", "reply: The bearer of bad news: AKIA is a prefix."], describe(glance));
+    }
+
+    /// <summary>Can't-read (#74): a transcript another program holds locked is unreadable, never an empty feed.</summary>
+    [Fact]
+    public async Task A_locked_transcript_is_unreadable()
+    {
+        var path = fixture("glance-finished.jsonl");
+        await sessionAsync("s-1", path);
+
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var glance = await glanceAsync("s-1");
+
+            Assert.Equal("unreadable", glance.GetProperty("status").GetString());
+            Assert.Empty(glance.GetProperty("items").EnumerateArray());
+        }
+    }
+
+    /// <summary>Line types Wren doesn't know, mixed in with ones it does, are skipped: the known ones still show.</summary>
+    [Fact]
+    public async Task Unknown_line_types_among_known_ones_still_show_the_known_ones()
+    {
+        await sessionAsync("s-1", transcriptOf(
+        [
+            """{"type":"mystery-line","payload":{"what":"MYSTERY-MARKER"}}""",
+            userPrompt("Fix the report."),
+            """{"type":"progress","data":{"text":"MYSTERY-MARKER"}}""",
+            assistantText("Reading it."),
+            """{"type":"user","message":{"role":"user","content":42}}""",
+            """{"type":"assistant","message":"MYSTERY-MARKER"}""",
+            assistantText("Fixed it.", "end_turn"),
+        ]));
+
+        using var response = await getAsync("/api/ops/glance?session=s-1");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(["prompt: Fix the report.", "narration: Reading it.", "reply: Fixed it."], describe(JsonSerializer.Deserialize<JsonElement>(body)));
+        Assert.DoesNotContain("MYSTERY-MARKER", body);
+    }
+
+    /// <summary>The Test page can make a simulated session's glance can't-read, so the walk can shoot it (#74).</summary>
+    [Fact]
+    public async Task The_test_page_can_make_a_simulated_session_s_glance_unreadable()
+    {
+        using (var on = await sendAsync(HttpMethod.Put, "/api/test/mode", new { on = true }))
+            Assert.True(on.IsSuccessStatusCode);
+        using (var started = await sendAsync(HttpMethod.Post, "/api/test/events", new { id = "session-start" }))
+            Assert.Equal(HttpStatusCode.NoContent, started.StatusCode);
+        using (var second = await sendAsync(HttpMethod.Post, "/api/test/events", new { id = "session-start" }))
+            Assert.Equal(HttpStatusCode.NoContent, second.StatusCode);
+
+        using (var unreadable = await sendAsync(HttpMethod.Post, "/api/test/events", new { id = "session-glance-unreadable" }))
+            Assert.Equal(HttpStatusCode.NoContent, unreadable.StatusCode);
+
+        var newest = await glanceAsync("sim-0002");
+        Assert.Equal("unreadable", newest.GetProperty("status").GetString());
+        Assert.Empty(newest.GetProperty("items").EnumerateArray());
+        Assert.Equal("ok", (await glanceAsync("sim-0001")).GetProperty("status").GetString());
+
+        // A reset forgets it: the next sim-0002 reads again.
+        using (var reset = await sendAsync(HttpMethod.Post, "/api/test/reset"))
+            Assert.True(reset.IsSuccessStatusCode);
+        using (var again = await sendAsync(HttpMethod.Post, "/api/test/events", new { id = "session-start" }))
+            Assert.Equal(HttpStatusCode.NoContent, again.StatusCode);
+        using (var twice = await sendAsync(HttpMethod.Post, "/api/test/events", new { id = "session-start" }))
+            Assert.Equal(HttpStatusCode.NoContent, twice.StatusCode);
+        Assert.Equal("ok", (await glanceAsync("sim-0002")).GetProperty("status").GetString());
+    }
+
     [Fact]
     public async Task A_simulated_session_in_test_mode_gets_the_sample_turn()
     {
