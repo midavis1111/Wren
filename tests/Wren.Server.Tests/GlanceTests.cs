@@ -334,6 +334,93 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.Equal(["prompt (quiet): (none)", "narration: Checking."], describe(await glanceAsync("s-2")));
     }
 
+    /// <summary>
+    /// Stuck (#72): the running command's usual time is the median of its earlier runs in the transcript (the tool and
+    /// the command's first two words), timed from each tool_use to its result.
+    /// </summary>
+    [Fact]
+    public async Task The_running_command_s_usual_time_is_the_median_of_its_earlier_runs()
+    {
+        var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
+        var lines = new List<string> { userPrompt("An earlier turn.") };
+        lines.AddRange(commandRun("dotnet test Wren.slnx", start, 60));
+        lines.AddRange(commandRun("dotnet build Wren.slnx", start.AddMinutes(5), 900));
+        lines.AddRange(commandRun("dotnet test tests/A", start.AddMinutes(30), 180));
+        lines.Add(assistantText("Done.", "end_turn"));
+        lines.Add(userPrompt("Run the tests again."));
+        lines.AddRange(commandRun("dotnet  test --filter X", start.AddMinutes(40), 120));
+        lines.Add(toolUse("Bash", new { command = "dotnet test Wren.slnx" }, "toolu_running", start.AddMinutes(50)));
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.Equal(120, glance.GetProperty("usualSeconds").GetInt32());
+        var running = glance.GetProperty("items").EnumerateArray().Last();
+        Assert.False(running.GetProperty("done").GetBoolean());
+        Assert.Equal(start.AddMinutes(50), running.GetProperty("at").GetDateTimeOffset());
+    }
+
+    [Fact]
+    public async Task A_command_with_fewer_than_three_earlier_runs_is_usually_five_minutes()
+    {
+        var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
+        var lines = new List<string> { userPrompt("Run them.") };
+        lines.AddRange(commandRun("npm test --prefix web", start, 20));
+        lines.AddRange(commandRun("npm test --prefix web", start.AddMinutes(1), 30));
+        lines.Add(toolUse("Bash", new { command = "npm test --prefix web" }, "toolu_running", start.AddMinutes(2)));
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.Equal(300, glance.GetProperty("usualSeconds").GetInt32());
+    }
+
+    /// <summary>A turn with no tool still running has no usual time: nothing can be stuck.</summary>
+    [Fact]
+    public async Task A_turn_with_nothing_running_has_no_usual_time()
+    {
+        var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
+        var lines = new List<string> { userPrompt("Run them.") };
+        lines.AddRange(commandRun("npm test --prefix web", start, 20));
+        lines.Add(assistantText("All pass.", "end_turn"));
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.Equal(JsonValueKind.Null, glance.GetProperty("usualSeconds").ValueKind);
+        Assert.True(glance.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("kind").GetString() == "tool").GetProperty("done").GetBoolean());
+    }
+
+    /// <summary>How long with no new rows before a running tool past its usual time counts as stuck: 10 minutes, one setting.</summary>
+    [Fact]
+    public async Task The_quiet_minutes_are_ten_by_default_and_follow_the_setting()
+    {
+        await sessionAsync("s-1", fixture("glance-midturn.jsonl"));
+        Assert.Equal(10, (await glanceAsync("s-1")).GetProperty("quietMinutes").GetInt32());
+
+        var other = new RunningServer
+        {
+            DataFolder = RunningServer.NewDataFolder(),
+            Configure = builder =>
+            {
+                builder.Configuration["Wren:Ops:ProjectsFolder"] = _projects;
+                builder.Configuration["Wren:Ops:GlanceQuietMinutes"] = "25";
+            },
+        };
+        await other.InitializeAsync();
+        try
+        {
+            await sessionAsync(other, "s-1", fixture("glance-midturn.jsonl"));
+            using var response = await other.GetAsync("/api/ops/glance?session=s-1", configure: request => request.Headers.Add("Sec-Fetch-Site", "same-origin"));
+            var glance = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
+            Assert.Equal(25, glance.GetProperty("quietMinutes").GetInt32());
+        }
+        finally
+        {
+            await other.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task A_simulated_session_in_test_mode_gets_the_sample_turn()
     {
@@ -345,8 +432,10 @@ public sealed class GlanceTests : IAsyncLifetime
         var glance = await glanceAsync("sim-0001");
 
         Assert.Equal("ok", glance.GetProperty("status").GetString());
-        Assert.Equal(SimulatedGlance.Sample.Items.Count, glance.GetProperty("items").GetArrayLength());
-        Assert.Equal("prompt: " + SimulatedGlance.Sample.Items[0].Text, describe(glance)[0]);
+        var sample = SimulatedGlance.At(DateTimeOffset.UtcNow, 10);
+        Assert.Equal(sample.Items.Count, glance.GetProperty("items").GetArrayLength());
+        Assert.Equal("prompt: " + sample.Items[0].Text, describe(glance)[0]);
+        Assert.Equal(120, glance.GetProperty("usualSeconds").GetInt32());
     }
 
     [Theory]
@@ -450,25 +539,35 @@ public sealed class GlanceTests : IAsyncLifetime
         sessionId = "s-1",
     });
 
-    private static string toolUse(string name, object input) => line(new
+    private static string toolUse(string name, object input, string id = "toolu_x", DateTimeOffset? at = null) => line(new
     {
         isSidechain = false,
         type = "assistant",
-        message = new { id = "msg_x", type = "message", role = "assistant", content = new object[] { new { type = "tool_use", id = "toolu_x", name, input } }, stop_reason = "tool_use" },
+        message = new { id = "msg_x", type = "message", role = "assistant", content = new object[] { new { type = "tool_use", id, name, input } }, stop_reason = "tool_use" },
         uuid = Guid.NewGuid().ToString(),
+        timestamp = at,
         cwd = Cwd,
         sessionId = "s-1",
     });
 
-    private static string toolResult(string text) => line(new
+    private static string toolResult(string text, string id = "toolu_x", DateTimeOffset? at = null) => line(new
     {
         isSidechain = false,
         type = "user",
-        message = new { role = "user", content = new object[] { new { tool_use_id = "toolu_x", type = "tool_result", content = text } } },
+        message = new { role = "user", content = new object[] { new { tool_use_id = id, type = "tool_result", content = text } } },
         uuid = Guid.NewGuid().ToString(),
+        timestamp = at,
         cwd = Cwd,
         sessionId = "s-1",
     });
+
+    // A command run that took this many seconds, starting at the given time: its tool_use and its result.
+    private static IEnumerable<string> commandRun(string command, DateTimeOffset start, int seconds)
+    {
+        var id = "toolu_" + Guid.NewGuid().ToString("N");
+        yield return toolUse("Bash", new { command }, id, start);
+        yield return toolResult(ToolResultMarker, id, start.AddSeconds(seconds));
+    }
 
     // A session on the real board whose hook events sent this transcript path (none when null).
     private Task sessionAsync(string sessionId, string? transcriptPath) => sessionAsync(_server, sessionId, transcriptPath);

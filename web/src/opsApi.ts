@@ -239,6 +239,13 @@ export interface GlanceFeed {
   items: GlanceItem[];
   /** Earlier rows of the turn weren't read: "Earlier rows not shown". */
   earlierCut: boolean;
+  /**
+   * How long the tool still running usually takes, in seconds (#72): the median of the same command's earlier runs in
+   * the transcript, or 300 with fewer than 3. Null when no tool is running.
+   */
+  usualSeconds: number | null;
+  /** How long with no new rows, past the usual time, before the glance shows the session stuck (a Wren setting). */
+  quietMinutes: number;
 }
 
 /** One row of the feed. A tool's result is never sent. */
@@ -252,6 +259,10 @@ export interface GlanceItem {
   tool: string | null;
   /** A tool row's description, first line, relative path, pattern or address; null when it has none. */
   label: string | null;
+  /** When the transcript line it came from was written (ISO); null when it says no time. */
+  at: string | null;
+  /** A tool row whose result is in; false while the tool runs, and on other rows. */
+  done: boolean;
 }
 
 /** Where a page reads a session's glance. */

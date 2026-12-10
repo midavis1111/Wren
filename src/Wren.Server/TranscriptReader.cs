@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
@@ -9,15 +10,25 @@ namespace Wren.Server;
 /// The only folder a glance reads a transcript from, with environment variables expanded; the user's
 /// <c>%USERPROFILE%\.claude\projects</c> by default.
 /// </param>
-public sealed record GlanceOptions(string ProjectsFolder)
+/// <param name="QuietMinutes">
+/// From <c>Wren:Ops:GlanceQuietMinutes</c> (#72): how long with no new rows, while the running tool is past its usual
+/// time, before a glance shows the session stuck. 10 by default.
+/// </param>
+public sealed record GlanceOptions(string ProjectsFolder, int QuietMinutes = GlanceOptions.DefaultQuietMinutes)
 {
-    /// <summary>Reads <c>Wren:Ops:ProjectsFolder</c>, filling in the default.</summary>
+    /// <summary>The quiet minutes when the setting is missing or not a positive number.</summary>
+    public const int DefaultQuietMinutes = 10;
+
+    /// <summary>Reads <c>Wren:Ops:ProjectsFolder</c> and <c>Wren:Ops:GlanceQuietMinutes</c>, filling in the defaults.</summary>
     public static GlanceOptions From(IConfiguration configuration)
     {
         var folder = configuration.GetValue<string?>("Wren:Ops:ProjectsFolder");
-        return new GlanceOptions(string.IsNullOrWhiteSpace(folder)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects")
-            : Environment.ExpandEnvironmentVariables(folder));
+        var quiet = configuration.GetValue<int?>("Wren:Ops:GlanceQuietMinutes");
+        return new GlanceOptions(
+            string.IsNullOrWhiteSpace(folder)
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects")
+                : Environment.ExpandEnvironmentVariables(folder),
+            quiet is > 0 ? quiet.Value : DefaultQuietMinutes);
     }
 }
 
@@ -46,7 +57,16 @@ public sealed partial class TranscriptReader(GlanceOptions options)
     /// <summary>How long a prompt, narration or reply may be, with its "…".</summary>
     public const int TextLimit = 4000;
 
-    private static readonly GlanceView Unreadable = new(GlanceStatus.Unreadable, [], false);
+    /// <summary>How long a running tool usually takes when it has fewer than <see cref="UsualRunsNeeded"/> earlier runs.</summary>
+    public const int FallbackUsualSeconds = 5 * 60;
+
+    /// <summary>The earlier runs of a command needed before their median is its usual time.</summary>
+    public const int UsualRunsNeeded = 3;
+
+    // The most earlier runs timed: enough for a steady median, and the read stops looking once it has them.
+    private const int UsualRunsLimit = 15;
+
+    private GlanceView Unreadable => new(GlanceStatus.Unreadable, [], false, QuietMinutes: options.QuietMinutes);
 
     /// <summary>
     /// The current turn in the transcript at <paramref name="path"/>, the path the session's own hook events sent;
@@ -61,7 +81,7 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         {
             // Claude Code is appending to it, and may move or delete it.
             using var handle = File.OpenHandle(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return readTurn(new BackwardLines(handle), folder);
+            return readTurn(new BackwardLines(handle), folder) is { } view ? view with { QuietMinutes = options.QuietMinutes } : Unreadable;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -88,8 +108,10 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         return full.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) && full.StartsWith(root, comparison) ? full : null;
     }
 
-    // Walks the lines newest first, gathering rows until the turn's opening prompt, the row limit or the window's start.
-    private static GlanceView readTurn(BackwardLines lines, string? folder)
+    // Walks the lines newest first, gathering rows until the turn's opening prompt, the row limit or the window's start;
+    // null when no line in the window is one Wren understands. While a tool is running, the walk carries on past the
+    // turn's start to time that command's earlier runs, gathering no more rows.
+    private static GlanceView? readTurn(BackwardLines lines, string? folder)
     {
         var items = new List<GlanceItem>(); // newest first
         bool? finished = null;
@@ -99,14 +121,21 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         var opened = false;
         var cut = false;
         var stopped = false;
+        var timing = new RunTiming();
+        DateTimeOffset? pendingQuietAt = null;
+        var interrupted = false;
 
-        foreach (var bytes in lines.Read())
+        using var walk = lines.Read().GetEnumerator();
+        while (walk.MoveNext())
         {
-            if (bytes is null || entryOf(bytes, folder) is not { } entry)
+            if (walk.Current is not { } bytes || entryOf(bytes, folder) is not { } entry)
                 continue;
             understood = true;
             if (entry.Kind == EntryKind.Ignored)
                 continue;
+            if (entry.Kind == EntryKind.Interrupt && finished is null)
+                interrupted = true;
+            timing.See(entry, finished != true && !interrupted);
 
             // A quiet prompt opens the turn only when what came just before it ended the last one: a finished reply, or
             // Mike interrupting the turn.
@@ -115,7 +144,7 @@ public sealed partial class TranscriptReader(GlanceOptions options)
                 pendingQuiet = false;
                 if ((entry.Kind == EntryKind.Assistant && entry.EndTurn) || entry.Kind == EntryKind.Interrupt)
                 {
-                    opened = add(items, new GlanceItem(GlanceItemKind.Prompt, Quiet: true), ref cut);
+                    opened = add(items, new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt), ref cut);
                     stopped = true;
                     break;
                 }
@@ -128,11 +157,11 @@ public sealed partial class TranscriptReader(GlanceOptions options)
                     // A line's blocks, newest first: the newest text of a finished turn is its reply.
                     foreach (var block in Enumerable.Reverse(entry.Blocks))
                     {
-                        var item = block;
-                        if (block.Kind == GlanceItemKind.Narration)
+                        var item = block.ToolId is { } id ? block.Item with { Done = timing.Answered(id) } : block.Item;
+                        if (item.Kind == GlanceItemKind.Narration)
                         {
                             if (finished == true && !replyTaken)
-                                item = block with { Kind = GlanceItemKind.Reply };
+                                item = item with { Kind = GlanceItemKind.Reply };
                             replyTaken = true;
                         }
                         if (!add(items, item, ref cut))
@@ -141,9 +170,10 @@ public sealed partial class TranscriptReader(GlanceOptions options)
                     break;
                 case EntryKind.Prompt when entry.Quiet:
                     pendingQuiet = true;
+                    pendingQuietAt = entry.At;
                     break;
                 case EntryKind.Prompt:
-                    opened = add(items, new GlanceItem(GlanceItemKind.Prompt, entry.Text), ref cut);
+                    opened = add(items, new GlanceItem(GlanceItemKind.Prompt, entry.Text, At: entry.At), ref cut);
                     stopped = true;
                     break;
             }
@@ -152,17 +182,78 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         }
 
         if (!understood)
-            return Unreadable;
+            return null;
         if (!stopped && !cut)
         {
             // Read to the window's start: a quiet prompt with nothing before it in the file opens the turn.
             if (pendingQuiet && lines.ReachedStart)
-                opened = add(items, new GlanceItem(GlanceItemKind.Prompt, Quiet: true), ref cut);
+                opened = add(items, new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt), ref cut);
             if (!opened && !lines.ReachedStart)
                 cut = true;
         }
+
+        // Past the turn's start, only the running command's earlier runs are wanted.
+        while (timing.WantsMore && walk.MoveNext())
+        {
+            if (walk.Current is { } bytes && entryOf(bytes, folder) is { } entry)
+                timing.See(entry, false);
+        }
         items.Reverse();
-        return new GlanceView(GlanceStatus.Ok, items, cut);
+        return new GlanceView(GlanceStatus.Ok, items, cut, timing.UsualSeconds());
+    }
+
+    /// <summary>
+    /// Times the running tool's command (#72), from lines given newest first: which tool_use ids have their result in and
+    /// when, the newest tool_use still waiting on one while the turn is live, and how long that command's earlier runs took.
+    /// </summary>
+    private sealed class RunTiming
+    {
+        private readonly Dictionary<string, DateTimeOffset?> _answeredAt = new(StringComparer.Ordinal);
+        private readonly List<double> _runs = [];
+        private string? _runningKey;
+        private bool _toolSeen;
+
+        /// <summary>A tool is running and fewer than the most runs wanted have been timed.</summary>
+        public bool WantsMore => _runningKey is not null && _runs.Count < UsualRunsLimit;
+
+        /// <summary>Whether the tool_use with this id has its result in a line seen so far (a newer line).</summary>
+        public bool Answered(string id) => _answeredAt.ContainsKey(id);
+
+        /// <summary>Takes in one line; <paramref name="live"/> while it is in a turn that hasn't finished.</summary>
+        public void See(Entry entry, bool live)
+        {
+            foreach (var id in entry.ResultIds)
+                _answeredAt.TryAdd(id, entry.At);
+            foreach (var block in Enumerable.Reverse(entry.Blocks))
+            {
+                if (block.ToolId is not { } id || block.Key is not { } key)
+                    continue;
+                if (!_toolSeen)
+                {
+                    // Only the newest tool_use can be running: one older still waiting was cut off.
+                    _toolSeen = true;
+                    if (live && !Answered(id))
+                        _runningKey = key;
+                    continue;
+                }
+                if (key == _runningKey && _runs.Count < UsualRunsLimit && entry.At is { } start
+                    && _answeredAt.GetValueOrDefault(id) is { } end && end >= start)
+                    _runs.Add((end - start).TotalSeconds);
+            }
+        }
+
+        /// <summary>The running command's median earlier run, or the fallback with too few; null when nothing runs.</summary>
+        public int? UsualSeconds()
+        {
+            if (_runningKey is null)
+                return null;
+            if (_runs.Count < UsualRunsNeeded)
+                return FallbackUsualSeconds;
+            var sorted = _runs.Order().ToList();
+            var middle = sorted.Count / 2;
+            var median = sorted.Count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+            return (int)Math.Round(median);
+        }
     }
 
     // Adds a row unless the limit is reached, which marks earlier rows cut.
@@ -191,12 +282,19 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         Prompt,
     }
 
-    // One transcript line Wren understands: an assistant line's rows in order, or a prompt.
-    private sealed record Entry(EntryKind Kind, IReadOnlyList<GlanceItem> Blocks, bool EndTurn = false, string? Text = null, bool Quiet = false);
+    // One transcript line Wren understands: an assistant line's rows in order, a prompt, or tool results by the ids of
+    // the tool_uses they answer; with when it was written.
+    private sealed record Entry(EntryKind Kind, IReadOnlyList<Block> Blocks, bool EndTurn = false, string? Text = null, bool Quiet = false)
+    {
+        public DateTimeOffset? At { get; init; }
+
+        public IReadOnlyList<string> ResultIds { get; init; } = [];
+    }
+
+    // One row of an assistant line; a tool row also has its tool_use id and the command it runs, for timing (#72).
+    private sealed record Block(GlanceItem Item, string? ToolId = null, string? Key = null);
 
     private static readonly Entry IgnoredEntry = new(EntryKind.Ignored, []);
-    private static readonly Entry ToolResultEntry = new(EntryKind.ToolResult, []);
-    private static readonly Entry InterruptEntry = new(EntryKind.Interrupt, []);
 
     // What Claude Code writes as a plain user line that isn't anything Mike typed: a local command's output and caveat, a
     // ! command's input and output. Their text is output, so it is never read into the feed.
@@ -222,7 +320,10 @@ public sealed partial class TranscriptReader(GlanceOptions options)
             if (root.TryGetProperty("isSidechain", out var side) && side.ValueKind == JsonValueKind.True)
                 return IgnoredEntry;
             var folder = stringOf(root, "cwd") is { Length: > 0 } cwd ? cwd : boardFolder;
-            return type == "assistant" ? assistantOf(message, folder) : userOf(root, message);
+            var entry = type == "assistant" ? assistantOf(message, folder) : userOf(root, message);
+            if (entry.Kind == EntryKind.Ignored || timeOf(root) is not { } at)
+                return entry;
+            return entry with { At = at, Blocks = [.. entry.Blocks.Select(block => block with { Item = block.Item with { At = at } })] };
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
@@ -231,9 +332,16 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         }
     }
 
+    // The line's "timestamp", when it has one Wren can read.
+    private static DateTimeOffset? timeOf(JsonElement root) =>
+        stringOf(root, "timestamp") is { } text
+        && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+            ? at
+            : null;
+
     private static Entry assistantOf(JsonElement message, string? folder)
     {
-        var blocks = new List<GlanceItem>();
+        var blocks = new List<Block>();
         if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
         {
             foreach (var block in content.EnumerateArray().Where(block => block.ValueKind == JsonValueKind.Object))
@@ -241,11 +349,14 @@ public sealed partial class TranscriptReader(GlanceOptions options)
                 switch (stringOf(block, "type"))
                 {
                     case "text" when clip(stringOf(block, "text"), TextLimit) is { } text:
-                        blocks.Add(new GlanceItem(GlanceItemKind.Narration, text));
+                        blocks.Add(new Block(new GlanceItem(GlanceItemKind.Narration, text)));
                         break;
                     case "tool_use" when stringOf(block, "name") is { Length: > 0 } name:
                         var input = block.TryGetProperty("input", out var value) ? value : default;
-                        blocks.Add(new GlanceItem(GlanceItemKind.Tool, Tool: name, Label: labelOf(name, input, folder)));
+                        blocks.Add(new Block(
+                            new GlanceItem(GlanceItemKind.Tool, Tool: name, Label: labelOf(name, input, folder)),
+                            stringOf(block, "id"),
+                            commandKey(name, input)));
                         break;
                 }
             }
@@ -269,7 +380,13 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         {
             var blocks = content.EnumerateArray().Where(block => block.ValueKind == JsonValueKind.Object).ToList();
             if (blocks.Any(block => stringOf(block, "type") == "tool_result"))
-                return ToolResultEntry;
+            {
+                // Only the ids of the tool_uses answered: a result's content is never read.
+                return new Entry(EntryKind.ToolResult, [])
+                {
+                    ResultIds = [.. blocks.Where(block => stringOf(block, "type") == "tool_result").Select(block => stringOf(block, "tool_use_id")).OfType<string>()],
+                };
+            }
             raw = string.Join("\n", blocks.Where(block => stringOf(block, "type") == "text").Select(block => stringOf(block, "text") ?? ""));
             image = blocks.Any(block => stringOf(block, "type") == "image");
         }
@@ -280,7 +397,7 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         if (OutputOpenings.Any(opening => text.StartsWith(opening, StringComparison.Ordinal)))
             return IgnoredEntry;
         if (text.StartsWith(InterruptMarker, StringComparison.Ordinal))
-            return InterruptEntry;
+            return new Entry(EntryKind.Interrupt, []);
         if (TurnPrompts.IsQuiet(text))
             return new Entry(EntryKind.Prompt, [], Quiet: true);
         if (root.TryGetProperty("isMeta", out var meta) && meta.ValueKind == JsonValueKind.True)
@@ -313,6 +430,15 @@ public sealed partial class TranscriptReader(GlanceOptions options)
 
     [GeneratedRegex(@"<command-args>(?<v>.*?)</command-args>", RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex CommandArgs();
+
+    // What makes two runs the same command, for its usual time: the tool, and a command's first two words.
+    private static string commandKey(string name, JsonElement input)
+    {
+        if (name is not ("Bash" or "PowerShell") || input.ValueKind != JsonValueKind.Object || stringOf(input, "command") is not { } command)
+            return name;
+        var words = command.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return $"{name} {string.Join(' ', words.Take(2))}";
+    }
 
     // A tool row's label: a command's description, else its first line; a file relative to the session's folder; a
     // search's pattern or query; a page's address; a subagent's description. Null for any other tool.

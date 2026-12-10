@@ -51,10 +51,27 @@ public enum GlanceItemKind
 /// A tool row's label: a command's description, else its first line; a file's path relative to the session's folder; a
 /// search's pattern; a page's address; a subagent's description. Null when the tool has none of these.
 /// </param>
-public sealed record GlanceItem(GlanceItemKind Kind, string? Text = null, bool Quiet = false, string? Tool = null, string? Label = null);
+/// <param name="At">When the transcript line the row came from was written; null when it says no time (#72).</param>
+/// <param name="Done">A tool row whose result is in: false while the tool still runs (#72, #75). False on other rows.</param>
+public sealed record GlanceItem(
+    GlanceItemKind Kind,
+    string? Text = null,
+    bool Quiet = false,
+    string? Tool = null,
+    string? Label = null,
+    DateTimeOffset? At = null,
+    bool Done = false);
 
 /// <summary>A session's glance feed: its current turn, read from the end of its own transcript (ADR 0004).</summary>
 /// <param name="Status">Whether the transcript could be read.</param>
 /// <param name="Items">The current turn's rows, oldest first: at most <c>100</c>; none when unreadable.</param>
 /// <param name="EarlierCut">The turn has earlier rows than these that weren't read: past 100 rows, or past the byte bound.</param>
-public sealed record GlanceView(GlanceStatus Status, IReadOnlyList<GlanceItem> Items, bool EarlierCut);
+/// <param name="UsualSeconds">
+/// How long the tool still running usually takes (#72): the median of the same command's earlier runs in the transcript
+/// (the tool and a command's first two words), or 5 minutes with fewer than 3. Null when no tool is running.
+/// </param>
+/// <param name="QuietMinutes">
+/// How long with no new rows, while the running tool is past its usual time, before the glance shows it stuck
+/// (<c>Wren:Ops:GlanceQuietMinutes</c>, 10 by default).
+/// </param>
+public sealed record GlanceView(GlanceStatus Status, IReadOnlyList<GlanceItem> Items, bool EarlierCut, int? UsualSeconds = null, int QuietMinutes = 0);

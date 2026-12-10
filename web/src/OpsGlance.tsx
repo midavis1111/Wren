@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRightIcon, CheckIcon, CrossIcon, FileIcon, GlobeIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowRightIcon, BranchIcon, CheckIcon, ChevronDownIcon, ChevronIcon, CrossIcon, FileIcon, GlobeIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
 import { readGlance, type GlanceFeed, type GlanceItem } from './opsApi';
 import { plainText, sessionTitle } from './opsModel';
 import { toolWords } from './asksModel';
@@ -13,12 +13,13 @@ type FeedState = 'loading' | GlanceFeed | 'gone' | 'failed';
  * A session's glance (#70, board 1 of Design's pick): what it is doing, over the whole Ops window in the open card's
  * frame. At the top its title, repo, branch, state and age; the Now band with the tool running and Claude's latest
  * narration; the task list on the left and the current turn's feed beside it. The headline comes from the board
- * stream; the feed is read once from Wren, by session id. It answers nothing. Closes on X or Esc; focus starts on Close.
+ * stream; the feed is read from Wren by session id, and read again whenever the session changes on the board (#72). It
+ * answers nothing. Closes on X or Esc; focus starts on Close.
  */
 export function Glance({ session, repo, now, onClose }: { session: SessionView; repo: string; now: Date; onClose: () => void }) {
   const card = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
-  const feed = useFeed(session.id);
+  const feed = useFeed(session);
   const title = sessionTitle(session);
 
   useEffect(() => close.current?.focus(), [session.id]);
@@ -33,8 +34,7 @@ export function Glance({ session, repo, now, onClose }: { session: SessionView; 
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const items = typeof feed === 'object' ? feed.items : [];
-  const said = [...items].reverse().find((item) => item.kind === 'narration' || item.kind === 'reply')?.text ?? null;
+  const read = typeof feed === 'object' ? feed : null;
 
   return (
     <div className="ops-open-cover">
@@ -56,12 +56,10 @@ export function Glance({ session, repo, now, onClose }: { session: SessionView; 
             <span className="ops-glance-branch">{session.branch || 'detached'}</span>
           </div>
         </header>
-        <NowBand session={session} said={said} now={now} />
+        <NowBand session={session} feed={read} now={now} />
         <div className="ops-glance-body">
           <TaskList session={session} />
-          <div className="ops-glance-feed" tabIndex={0} aria-label="Feed">
-            <Feed feed={feed} />
-          </div>
+          <FeedBox feed={feed} working={session.state === 'working'} sessionId={session.id} />
         </div>
       </section>
     </div>
@@ -72,36 +70,83 @@ function ageOf(since: string, now: Date): string {
   return formatAge(now.getTime() - new Date(since).getTime());
 }
 
-/** The session's feed, read once when the glance opens (live rereads come with #72). */
-function useFeed(sessionId: string): FeedState {
+/** The fewest milliseconds between two reads of one session's feed (#72). */
+export const REREAD_MS = 2000;
+
+/**
+ * The session's feed: read when the glance opens, then again whenever the session's entry on the board changes, at
+ * most once every 2 seconds (a change inside that waits for the 2 seconds to be up). Wren has no file watcher. A
+ * reread keeps the feed on screen until its answer comes; one that can't reach Wren keeps the last feed.
+ */
+function useFeed(session: SessionView): FeedState {
   const [feed, setFeed] = useState<FeedState>('loading');
+  const version = JSON.stringify(session);
+  const lastRead = useRef(0);
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const current = useRef(session.id);
+  current.current = session.id;
+
   useEffect(() => {
-    let current = true;
+    lastRead.current = 0;
     setFeed('loading');
-    void readGlance(sessionId).then((read) => {
-      if (current) setFeed(read ?? 'failed');
-    });
     return () => {
-      current = false;
+      if (pending.current) clearTimeout(pending.current);
+      pending.current = null;
     };
-  }, [sessionId]);
+  }, [session.id]);
+
+  useEffect(() => {
+    const id = session.id;
+    const read = () => {
+      pending.current = null;
+      lastRead.current = Date.now();
+      void readGlance(id).then((answer) => {
+        if (current.current !== id) return;
+        setFeed((shown) => (answer === null && typeof shown === 'object' ? shown : (answer ?? 'failed')));
+      });
+    };
+    if (pending.current) return;
+    const wait = lastRead.current + REREAD_MS - Date.now();
+    if (wait <= 0) read();
+    else pending.current = setTimeout(read, wait);
+    // The pending read is cleared only when the session itself changes (above), so a burst of changes still reads once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version]);
+
   return feed;
 }
 
-/** Now: the tool running and for how long, else what the session's state means; under it, Claude's latest words. */
-function NowBand({ session, said, now }: { session: SessionView; said: string | null; now: Date }) {
-  const doing = session.state === 'working' ? session.doing : null;
+/**
+ * Now: the tool running and for how long, else what the session's state means; under it, how long that tool usually
+ * takes, and Claude's latest words with how long ago. Stuck (#72, Design's pick): past its usual time AND no new rows for
+ * the quiet minutes, the band's clock, its line and its border turn amber.
+ */
+function NowBand({ session, feed, now }: { session: SessionView; feed: GlanceFeed | null; now: Date }) {
+  const doing = session.state === 'working' ? (session.doing ?? null) : null;
+  const items = feed?.items ?? [];
+  const said = [...items].reverse().find((item) => item.kind === 'narration' || item.kind === 'reply') ?? null;
+  const usual = doing && feed?.usualSeconds != null ? feed.usualSeconds : null;
+  const newest = Math.max(...items.map((item) => (item.at ? new Date(item.at).getTime() : -Infinity)));
+  const quietMs = Number.isFinite(newest) ? now.getTime() - newest : null;
+  const stuck =
+    doing !== null && usual !== null && quietMs !== null && now.getTime() - new Date(doing.since).getTime() > usual * 1000 && quietMs >= feed!.quietMinutes * 60_000;
+  const usualWords = usual === null ? null : `usually about ${minutesOf(usual * 1000, true)}`;
   return (
-    <div className="ops-glance-now" role="group" aria-label="Now">
+    <div className="ops-glance-now" role="group" aria-label="Now" data-stuck={stuck || undefined}>
       <div className="ops-glance-now-line">
         <span className="ops-glance-now-label">Now</span>
         {doing ? (
           <>
             <ToolIcon tool={doing.tool} size={19} />
             <span className="ops-glance-now-what">{doingWords(doing)}</span>
-            <span className="ops-glance-now-clock">
-              <RunningIcon size={17} />
-              {ageOf(doing.since, now)}
+            <span className="ops-glance-now-time">
+              <span className="ops-glance-now-clock">
+                <RunningIcon size={17} />
+                {ageOf(doing.since, now)}
+              </span>
+              {usualWords && (
+                <span className="ops-glance-now-usual">{stuck ? `${usualWords} · no new rows for ${minutesOf(quietMs!, false)}` : `running · ${usualWords}`}</span>
+              )}
             </span>
           </>
         ) : (
@@ -110,14 +155,20 @@ function NowBand({ session, said, now }: { session: SessionView; said: string | 
           </span>
         )}
       </div>
-      {said && (
+      {said?.text && (
         <div className="ops-glance-said">
-          <span className="ops-glance-said-label">Said</span>
-          <span className="ops-glance-said-text">“{plainText(said)}”</span>
+          <span className="ops-glance-said-label">{said.at ? `Said ${minutesOf(now.getTime() - new Date(said.at).getTime(), false)} ago` : 'Said'}</span>
+          <span className="ops-glance-said-text">“{plainText(said.text)}”</span>
         </div>
       )}
     </div>
   );
+}
+
+/** Whole minutes: "2 min"; rounded for a usual time, else counted down, and never under 1 for a usual time. */
+function minutesOf(milliseconds: number, round: boolean): string {
+  const minutes = round ? Math.max(1, Math.round(milliseconds / 60_000)) : Math.max(0, Math.floor(milliseconds / 60_000));
+  return `${minutes} min`;
 }
 
 function doingWords(doing: SessionDoing): string {
@@ -169,12 +220,109 @@ function TaskList({ session }: { session: SessionView }) {
   );
 }
 
-function Feed({ feed }: { feed: FeedState }) {
+/** A stretch of the feed: one row, or a run of tool rows between two narration lines, folded into one line (#72). */
+type Block = { kind: 'row'; item: GlanceItem; index: number } | { kind: 'run'; items: GlanceItem[]; index: number };
+
+/** The feed's rows in order, each run of consecutive tool rows as one block. */
+export function feedBlocks(items: GlanceItem[]): Block[] {
+  const blocks: Block[] = [];
+  items.forEach((item, index) => {
+    const last = blocks.at(-1);
+    if (item.kind !== 'tool') blocks.push({ kind: 'row', item, index });
+    else if (last?.kind === 'run') last.items.push(item);
+    else blocks.push({ kind: 'run', items: [item], index });
+  });
+  return blocks;
+}
+
+const RUN_WORDS: [ToolKind, string, string, string][] = [
+  ['read', 'read', 'file', 'files'],
+  ['edit', 'edited', 'file', 'files'],
+  ['search', 'searched', 'pattern', 'patterns'],
+  ['page', 'opened', 'page', 'pages'],
+  ['command', 'ran', 'command', 'commands'],
+  ['agent', 'started', 'subagent', 'subagents'],
+  ['other', 'used', 'tool', 'tools'],
+];
+
+/** A run's folded line: counts by kind, "Read 2 files, ran 1 command". */
+export function runWords(items: GlanceItem[]): string {
+  const words = RUN_WORDS.flatMap(([kind, verb, one, many]) => {
+    const count = items.filter((item) => toolKind(item.tool ?? '') === kind).length;
+    return count === 0 ? [] : [`${verb} ${count} ${count === 1 ? one : many}`];
+  }).join(', ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * The feed, in its own scrolling box. New rows show at the bottom; scrolled up, the box holds still and a "New
+ * activity" pill says how many came, scrolling down on a click (#72).
+ */
+function FeedBox({ feed, working, sessionId }: { feed: FeedState; working: boolean; sessionId: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const shown = useRef<GlanceItem[] | null>(null);
+  const [fresh, setFresh] = useState(0);
+  const items = typeof feed === 'object' && feed.status === 'ok' ? feed.items : null;
+
+  useEffect(() => {
+    atBottom.current = true;
+    shown.current = null;
+    setFresh(0);
+  }, [sessionId]);
+
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element || !items) return;
+    const before = shown.current;
+    shown.current = items;
+    if (before !== null && JSON.stringify(before) === JSON.stringify(items)) return;
+    if (before === null || atBottom.current) element.scrollTop = element.scrollHeight;
+    else setFresh((count) => count + Math.max(1, items.length - before.length));
+  }, [items]);
+
+  const toBottom = () => {
+    const element = box.current;
+    if (element) element.scrollTop = element.scrollHeight;
+    atBottom.current = true;
+    setFresh(0);
+  };
+
+  return (
+    <div className="ops-glance-feed-wrap">
+      <div
+        ref={box}
+        className="ops-glance-feed"
+        role="region"
+        tabIndex={0}
+        aria-label="Feed"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+          if (atBottom.current) setFresh(0);
+        }}
+      >
+        <Feed feed={feed} working={working} />
+      </div>
+      {fresh > 0 && (
+        <button type="button" className="ops-glance-pill" onClick={toBottom}>
+          New activity ↓ {fresh} {fresh === 1 ? 'row' : 'rows'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Feed({ feed, working }: { feed: FeedState; working: boolean }) {
+  // Runs Mike opened or closed by hand, by where they start; any other is open only when it is the newest while Working.
+  const [toggled, setToggled] = useState<Map<number, boolean>>(new Map());
   if (feed === 'loading') return <p className="ops-glance-none">Reading the transcript…</p>;
   if (feed === 'failed') return <p className="ops-glance-none">Couldn’t reach Wren to read this turn.</p>;
   if (feed === 'gone') return <p className="ops-glance-none">This session has left the board.</p>;
   if (feed.status === 'unreadable')
     return <p className="ops-glance-cant">Can’t read this session’s transcript, so its turn can’t show here.</p>;
+  const blocks = feedBlocks(feed.items);
+  const newestRun = [...blocks].reverse().find((block) => block.kind === 'run')?.index;
   return (
     <>
       {feed.earlierCut && <p className="ops-glance-earlier">Earlier rows not shown</p>}
@@ -182,13 +330,44 @@ function Feed({ feed }: { feed: FeedState }) {
         <p className="ops-glance-none">Nothing in this turn yet.</p>
       ) : (
         <ul className="ops-glance-rows" aria-label="This turn">
-          {feed.items.map((item, index) => (
+          {blocks.map((block) =>
             // Rows have no ids, and the feed is read whole each time: each keys on its place.
-            <FeedRow key={index} item={item} />
-          ))}
+            block.kind === 'row' ? (
+              <FeedRow key={block.index} item={block.item} />
+            ) : (
+              <RunBlock
+                key={block.index}
+                items={block.items}
+                open={toggled.get(block.index) ?? (working && block.index === newestRun)}
+                onToggle={(open) => setToggled((current) => new Map(current).set(block.index, open))}
+                working={working}
+              />
+            ),
+          )}
         </ul>
       )}
     </>
+  );
+}
+
+/** A run of tool rows: one grey line with its counts, opening to each row. */
+function RunBlock({ items, open, onToggle, working }: { items: GlanceItem[]; open: boolean; onToggle: (open: boolean) => void; working: boolean }) {
+  const words = runWords(items);
+  return (
+    <li className="ops-glance-run" data-open={open || undefined}>
+      <button type="button" className="ops-glance-run-line" aria-expanded={open} onClick={() => onToggle(!open)}>
+        {open ? <ChevronDownIcon size={17} /> : <ChevronIcon size={17} />}
+        <span className="ops-glance-run-words">{words}</span>
+        <span className="ops-glance-run-count">{`${items.length} ${items.length === 1 ? 'row' : 'rows'}`}</span>
+      </button>
+      {open && (
+        <ul className="ops-glance-run-rows" aria-label={words}>
+          {items.map((item, index) => (
+            <ToolRow key={index} item={item} running={working && !item.done} />
+          ))}
+        </ul>
+      )}
+    </li>
   );
 }
 
@@ -214,17 +393,27 @@ function FeedRow({ item }: { item: GlanceItem }) {
         </li>
       );
     case 'tool':
-      return (
-        <li className="ops-glance-row" data-kind="tool" data-tool={item.tool ?? undefined}>
-          <ToolIcon tool={item.tool ?? ''} size={17} />
-          <span className="visually-hidden">{`${toolVerb(item.tool ?? '')} `}</span>
-          <span className="ops-glance-tool-label">{item.label ?? toolWords(item.tool)}</span>
-        </li>
-      );
+      return <ToolRow item={item} running={false} />;
   }
 }
 
-type ToolKind = 'command' | 'read' | 'edit' | 'search' | 'page' | 'other';
+/** One tool row: its icon, then its label; spinning while it runs. */
+function ToolRow({ item, running }: { item: GlanceItem; running: boolean }) {
+  return (
+    <li className="ops-glance-row" data-kind="tool" data-tool={item.tool ?? undefined} data-running={running || undefined}>
+      <ToolIcon tool={item.tool ?? ''} size={17} />
+      <span className="visually-hidden">{`${toolVerb(item.tool ?? '')} `}</span>
+      <span className="ops-glance-tool-label">{item.label ?? toolWords(item.tool)}</span>
+      {running && (
+        <span className="ops-glance-tool-running" aria-label="running">
+          <RunningIcon size={15} />
+        </span>
+      )}
+    </li>
+  );
+}
+
+type ToolKind = 'command' | 'read' | 'edit' | 'search' | 'page' | 'agent' | 'other';
 
 function toolKind(tool: string): ToolKind {
   if (tool === 'Bash' || tool === 'PowerShell') return 'command';
@@ -232,6 +421,7 @@ function toolKind(tool: string): ToolKind {
   if (tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' || tool === 'NotebookEdit') return 'edit';
   if (tool === 'Grep' || tool === 'Glob' || tool === 'WebSearch') return 'search';
   if (tool === 'WebFetch' || tool.endsWith('__navigate') || tool.endsWith('preview_start')) return 'page';
+  if (tool === 'Agent' || tool === 'Task') return 'agent';
   return 'other';
 }
 
@@ -248,6 +438,8 @@ function toolVerb(tool: string): string {
       return 'Searched';
     case 'page':
       return 'Opened';
+    case 'agent':
+      return 'Started';
     case 'other':
       return 'Used';
   }
@@ -265,6 +457,8 @@ function ToolIcon({ tool, size }: { tool: string; size: number }): ReactNode {
       return <SearchIcon size={size} />;
     case 'page':
       return <GlobeIcon size={size} />;
+    case 'agent':
+      return <BranchIcon size={size} />;
     case 'other':
       return <ArrowRightIcon size={size} />;
   }

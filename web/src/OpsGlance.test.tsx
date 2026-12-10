@@ -71,7 +71,8 @@ function boardWith(sessions: SessionView[], asks: AskView[] = []): Board {
   return { repos: [{ repo: 'acme/inventory', sessions, asks }], failures: [], source: { status: 'ok', since: null } };
 }
 
-const item = (kind: GlanceItem['kind'], fields: Partial<GlanceItem> = {}): GlanceItem => ({ kind, text: null, quiet: false, tool: null, label: null, ...fields });
+const item = (kind: GlanceItem['kind'], fields: Partial<GlanceItem> = {}): GlanceItem => ({ kind, text: null, quiet: false, tool: null, label: null, at: null, done: true, ...fields });
+const timing = { usualSeconds: null, quietMinutes: 10 };
 
 const workingFeed: GlanceFeed = {
   status: 'ok',
@@ -84,6 +85,7 @@ const workingFeed: GlanceFeed = {
     item('tool', { tool: 'Bash', label: 'Run the report tests' }),
   ],
   earlierCut: false,
+  ...timing,
 };
 
 /** Answers each glance URL from the table; anything else is a 404. Records every URL asked for. */
@@ -130,14 +132,14 @@ test('the feed shows the prompt, narration and labeled tool rows in order', asyn
   const glance = openGlance('Low-stock report: fix paging order');
   const feed = await within(glance).findByRole('list', { name: 'This turn' });
 
-  const rows = within(feed).getAllByRole('listitem').map((row) => row.textContent);
+  // Each run of tool rows is one line; the newest is open while Working (#72).
+  const rows = [...feed.children].map((row) => row.textContent);
   expect(rows).toEqual([
     'You: /implement 142',
     'Starting with the report itself.',
-    'Read src/Reports/LowStockQuery.cs',
-    'Searched OrderBy',
+    'Read 1 file, searched 1 pattern2 rows',
     'Moving the sort ahead of paging.',
-    'Ran Run the report tests',
+    'Ran 1 command1 rowRan Run the report tests',
   ]);
 });
 
@@ -175,6 +177,7 @@ test('a Your turn session ends with its final reply', async () => {
       status: 'ok',
       items: [item('prompt', { text: 'Build the report' }), item('tool', { tool: 'Edit', label: 'src/Report.cs' }), item('reply', { text: '14 tests pass. Commit it?' })],
       earlierCut: false,
+      ...timing,
     },
   });
   show(boardWith([finished]));
@@ -217,7 +220,7 @@ test('a quiet prompt is named as a message from another session, never shown raw
 });
 
 test('a transcript Wren can’t read says so, and the headline still shows', async () => {
-  stubFetch({ [glanceUrl('s-1')]: { status: 'unreadable', items: [], earlierCut: false } });
+  stubFetch({ [glanceUrl('s-1')]: { status: 'unreadable', items: [], earlierCut: false, ...timing } });
   show(boardWith([working]));
 
   const glance = openGlance('Low-stock report: fix paging order');
