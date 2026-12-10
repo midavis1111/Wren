@@ -79,7 +79,8 @@ test('T1: "Edge: working" matches board 2: a column per repo, its sessions, then
     for (const part of ['.edge-task', '.edge-branch', '.edge-doing-words', '.edge-doing-time']) await expect(session.locator(part)).not.toBeEmpty();
   }
   const inventory = page.getByRole('region', { name: 'laurens-hope/laurens-hope-inventory' });
-  await expect(inventory.locator('.edge-doing')).toHaveText(['Running dotnet test LaurensHope.Inventory.slnx3 min', /^Thinkingstep 2 of 5 · 1 subagent$/]);
+  // #60: within a state, the one that entered it last comes first; the dotnet test session has been working longer.
+  await expect(inventory.locator('.edge-doing')).toHaveText([/^Thinkingstep 2 of 5 · 1 subagent$/, 'Running dotnet test LaurensHope.Inventory.slnx3 min']);
   await expect(page.getByRole('region', { name: 'laurens-hope/laurens-hope-site' }).locator('.edge-doing-words')).toHaveText('Editing Checkout/GiftCard.cs');
 
   // Sessions come first; the runs sit at the bottom of the column. Wren has no runs, so no runs section.
@@ -112,6 +113,31 @@ test('T1: "Edge: working" matches board 2: a column per repo, its sessions, then
   await expect(page.locator('.edge-line').first()).toHaveCSS('box-shadow', /rgb\(224, 138, 79\).* inset|inset.*rgb\(224, 138, 79\)/);
 
   expect(await sizeProblems(page)).toEqual([]);
+});
+
+test('a column with more sessions than fit scrolls them with the wheel; its runs stay pinned at the bottom (#60)', async ({ page, request }) => {
+  await play(request, 'edge-working');
+  await edge(page);
+  // Short enough that the inventory column's two sessions and its runs don't all fit.
+  await page.setViewportSize({ width: 2560, height: 330 });
+
+  const inventory = page.getByRole('region', { name: 'laurens-hope/laurens-hope-inventory' });
+  const runs = inventory.getByRole('region', { name: 'Runs and walks' });
+  const claude = inventory.getByRole('region', { name: 'Claude sessions' });
+  // How far the last session's bottom edge sits below what the sessions section shows, in pixels.
+  const hidden = () =>
+    claude.evaluate((section) => {
+      const cards = section.querySelectorAll('.edge-session');
+      return Math.round(cards[cards.length - 1].getBoundingClientRect().bottom - section.getBoundingClientRect().bottom);
+    });
+  await expect(runs).toBeInViewport({ ratio: 1 });
+  expect(await hidden()).toBeGreaterThan(0);
+
+  await inventory.locator('.edge-session').first().hover();
+  await page.mouse.wheel(0, 2000);
+
+  await expect.poll(hidden).toBeLessThanOrEqual(0);
+  await expect(runs).toBeInViewport({ ratio: 1 });
 });
 
 test('T2: "Edge: failed and waiting" matches board 7: a failed line and an approval, each opening its page, nothing approving', async ({ page, request }) => {

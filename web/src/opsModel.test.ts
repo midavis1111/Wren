@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { lastPromptLine, plainText, planOps, sessionTitle } from './opsModel';
+import { lastPromptLine, plainText, planOps, sessionTitle, shownSessions } from './opsModel';
 import type { Board, SessionState, SessionView } from './sessionBoard';
 
 const plain: SessionView = { id: 's', branch: 'main', issue: null, state: 'working', stateSince: '2026-12-01T20:00:00.000Z', lastEventAt: '2026-12-01T20:00:00.000Z', lastKnown: false, lastPrompt: null, lastMessage: null, request: null, tasks: null, subagents: 0 };
@@ -23,6 +23,23 @@ test('the last line is what Mike typed; another session’s message is named, ne
   // A side session Mike never typed to: another session's brief started it.
   expect(lastPromptLine({ ...plain, parent: { id: 'p', title: 'Wren Coordinator' } })).toEqual({ kind: 'peer' });
   expect(lastPromptLine({ ...plain, parent: { id: 'p', title: 'Wren Coordinator' }, lastPrompt: 'Yes, strip them' })).toEqual({ kind: 'you', text: 'Yes, strip them' });
+});
+
+test('within a state the session that entered it last comes first, whatever it did since; states still rank first (#60)', () => {
+  // Each one's latest event runs the other way, so a tool call never reorders the cards.
+  const session = (id: string, state: SessionState, minute: number): SessionView => ({
+    ...plain,
+    id,
+    state,
+    stateSince: `2026-12-01T20:0${minute}:00.000Z`,
+    lastEventAt: `2026-12-01T21:0${9 - minute}:00.000Z`,
+  });
+  const row = {
+    repo: 'r/repo',
+    sessions: [session('old-working', 'working', 0), session('old-turn', 'yourTurn', 1), session('new-working', 'working', 5), session('new-turn', 'yourTurn', 3), session('mid-working', 'working', 2)],
+  };
+
+  expect(shownSessions(row, []).map((item) => item.session.id)).toEqual(['new-turn', 'old-turn', 'new-working', 'mid-working', 'old-working']);
 });
 
 test('walk item 9: markdown marks come off, their text stays', () => {

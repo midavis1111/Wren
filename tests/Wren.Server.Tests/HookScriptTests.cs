@@ -172,6 +172,8 @@ public sealed class HookScriptTests : IAsyncLifetime
             ["tool_input"] = new { command = "dotnet test" },
         });
 
+        // A tool never puts a session on the board (#60): its prompt does.
+        Assert.Equal(0, (await HookRunner.RunAsync(payload("hook-pre", repo), _server.Port)).ExitCode);
         var run = await HookRunner.RunAsync(preToolUse, _server.Port);
 
         Assert.Equal(0, run.ExitCode);

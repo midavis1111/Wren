@@ -65,7 +65,8 @@ export function shownSessions(row: RepoRow, failures: FailureView[]): ShownSessi
       const shown: ShownState = failure && session.state === 'yourTurn' ? 'failed' : session.state;
       return { session, shown, failure: shown === 'failed' ? failure : null };
     })
-    .sort((a, b) => RANK[a.shown] - RANK[b.shown]);
+    // Within a state, the one that entered it last first (#60): steady, as a tool call never moves a card.
+    .sort((a, b) => RANK[a.shown] - RANK[b.shown] || Date.parse(shownSince(b)) - Date.parse(shownSince(a)));
 }
 
 /**

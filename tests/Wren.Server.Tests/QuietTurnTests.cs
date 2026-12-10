@@ -235,6 +235,56 @@ public sealed class QuietTurnTests : IAsyncLifetime
         Assert.Equal("git push", session.GetProperty("request").GetProperty("detail").GetString());
     }
 
+    /// <summary>
+    /// #60: a session Mike only clicked sends tools on its own thread with no turn running. Neither they, nor subagents,
+    /// nor a compact put a session the board doesn't know on it.
+    /// </summary>
+    [Fact]
+    public async Task Tools_subagents_and_a_compact_never_add_a_session()
+    {
+        var server = await startAsync();
+
+        await postEventAsync(server, tool("PreToolUse", "s-7"));
+        await postEventAsync(server, tool("PostToolUse", "s-7"));
+        await postEventAsync(server, tool("PostToolUseFailure", "s-7"));
+        await postEventAsync(server, SessionEvents.Event("SubagentStart", "s-7", fields: new { agent_id = "a-1", agent_type = "Explore" }));
+        await postEventAsync(server, SessionEvents.Event("SubagentStop", "s-7", fields: new { agent_id = "a-1", agent_type = "Explore" }));
+        await postEventAsync(server, SessionEvents.Event("SessionStart", "s-7", fields: new { source = "compact" }));
+
+        Assert.Empty(BoardStream.Sessions(await currentBoardAsync(server)));
+    }
+
+    /// <summary>#60: a session the board doesn't know still comes on when it asks Mike something: a permission or a question.</summary>
+    [Theory]
+    [InlineData("Bash")]
+    [InlineData("AskUserQuestion")]
+    public async Task An_unknown_session_asking_shows_needs_you(string toolName)
+    {
+        var server = await startAsync();
+        await postEventAsync(server, tool("PreToolUse", "s-7"));
+
+        await postEventAsync(server, SessionEvents.Event("PermissionRequest", "s-7", fields: new { tool_name = toolName, tool_input = new { command = "git push" } }));
+
+        Assert.Equal("needsYou", (await sessionAsync(server, "s-7")).GetProperty("state").GetString());
+    }
+
+    /// <summary>#60: a session the board knows still shows what it runs, and a tool with no prompt leaves its state as it was.</summary>
+    [Fact]
+    public async Task A_known_sessions_tool_with_no_prompt_keeps_its_state()
+    {
+        var server = await startAsync();
+        await postEventAsync(server, prompt("s-1", "Implement issue 60"));
+        await postEventAsync(server, stop("s-1", "Built it."));
+        _clock.Advance(TimeSpan.FromMinutes(5));
+
+        await postEventAsync(server, tool("PreToolUse", "s-1"));
+        await postEventAsync(server, tool("PostToolUse", "s-1"));
+
+        var session = await sessionAsync(server, "s-1");
+        Assert.Equal("yourTurn", session.GetProperty("state").GetString());
+        Assert.Equal(Start, session.GetProperty("stateSince").GetDateTimeOffset());
+    }
+
     /// <summary>Test 5: Mike's prompt behind the same reminders shows Working, then Your turn, and its last prompt has no reminder in it.</summary>
     [Fact]
     public async Task A_typed_prompt_behind_reminders_shows_as_usual_without_them()
@@ -377,19 +427,50 @@ public sealed class QuietTurnTests : IAsyncLifetime
         Assert.Equal("Bash", session.GetProperty("doing").GetProperty("tool").GetString());
     }
 
-    /// <summary>Test 12: a session Mike left Working stays Working through a quiet turn's Stop.</summary>
-    [Fact]
-    public async Task A_working_session_stays_working_through_a_quiet_stop()
+    /// <summary>
+    /// #60 (was test 12): a background task's notice or another session's message delivered while Mike's turn is still
+    /// running is part of that turn. It changes nothing itself, and the rest of the turn (its task list, its Stop) shows
+    /// as ever, instead of the card sticking at Working with the turn's first plan.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(QuietPrompts))]
+    public async Task A_quiet_prompt_inside_mikes_turn_hides_nothing_after_it(string quietPrompt)
     {
         var server = await startAsync();
-        await postEventAsync(server, prompt("s-1", "Implement issue 50"));
+        await postEventAsync(server, prompt("s-1", "Implement issue 60"));
+        await postEventAsync(server, plan("s-1", new { items = new[] { new { content = "One", status = "in_progress" }, new { content = "Two", status = "pending" } } }));
         _clock.Advance(TimeSpan.FromMinutes(5));
 
-        await postEventAsync(server, prompt("s-1", ChildReport));
-        await postEventAsync(server, stop("s-1", "The child is done."));
+        await postEventAsync(server, prompt("s-1", quietPrompt));
+        var during = await sessionAsync(server, "s-1");
+        Assert.Equal("Implement issue 60", during.GetProperty("lastPrompt").GetString());
+        Assert.False(during.GetProperty("lastTurnPeer").GetBoolean());
+
+        await postEventAsync(server, plan("s-1", new { advance = true }));
+        await postEventAsync(server, stop("s-1", "Built it."));
 
         var session = await sessionAsync(server, "s-1");
-        Assert.Equal("working", session.GetProperty("state").GetString());
+        Assert.Equal("yourTurn", session.GetProperty("state").GetString());
+        Assert.Equal("Built it.", session.GetProperty("lastMessage").GetString());
+        Assert.Equal(["completed", "in_progress"], session.GetProperty("tasks").EnumerateArray().Select(step => step.GetProperty("status").GetString()));
+    }
+
+    /// <summary>#60: once Mike's turn has ended, the next quiet prompt opens a quiet turn as before.</summary>
+    [Fact]
+    public async Task A_quiet_prompt_after_mikes_turn_ended_is_still_quiet()
+    {
+        var server = await startAsync();
+        await postEventAsync(server, prompt("s-1", "Implement issue 60"));
+        await postEventAsync(server, prompt("s-1", "<task-notification>\n<task-id>b1</task-id>\n</task-notification>"));
+        await postEventAsync(server, stop("s-1", "Built it."));
+        _clock.Advance(TimeSpan.FromMinutes(5));
+
+        await postEventAsync(server, prompt("s-1", "<task-notification>\n<task-id>b2</task-id>\n</task-notification>"));
+        await postEventAsync(server, stop("s-1", "Noted the task."));
+
+        var session = await sessionAsync(server, "s-1");
+        Assert.Equal("yourTurn", session.GetProperty("state").GetString());
+        Assert.Equal("Built it.", session.GetProperty("lastMessage").GetString());
         Assert.Equal(Start, session.GetProperty("stateSince").GetDateTimeOffset());
     }
 
@@ -433,6 +514,9 @@ public sealed class QuietTurnTests : IAsyncLifetime
         payload["stop_hook_active"] = false;
         return payload;
     }
+
+    private static Dictionary<string, object?> plan(string sessionId, object input) =>
+        SessionEvents.Event("PostToolUse", sessionId, fields: new { tool_name = "mcp__ccd_turn__update_plan", tool_input = input });
 
     private static Dictionary<string, object?> tool(string hookEventName, string sessionId) =>
         SessionEvents.Event(hookEventName, sessionId, fields: new { tool_name = "Bash", tool_input = new { command = "dotnet test" } });
