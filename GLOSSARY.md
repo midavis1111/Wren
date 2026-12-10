@@ -112,6 +112,22 @@ The desktop app's own `idle` or `busy` for a session, read from its session file
 idle for a minute becomes Your turn, or leaves the board if it never had a prompt.
 _Avoid_: Liveness, activity
 
+**Glance**:
+What opens over Ops when Mike clicks a session's card, so he can tell at a look whether it is on track and whether he
+needs to go back to it: its state, its task list by name and what it is doing now, then the current turn's narration
+and tool rows under the prompt that started it.
+_Avoid_: Pop-up, open card, session view, detail view
+
+**Narration**:
+The sentences Claude writes to Mike between its tool calls while it works ("Found the pattern. Checking how the front
+end orders sessions."), as opposed to its final reply.
+_Avoid_: Thinking, thoughts, log
+
+**Tool row**:
+One line in a glance for something Claude ran: a command by its description, a file it read or changed, a search, a
+page it opened.
+_Avoid_: Step, event, action
+
 ## Session states
 
 **Working**:
