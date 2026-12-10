@@ -71,7 +71,9 @@ public sealed class IdleNestedTests : IAsyncLifetime
     {
         _liveness.Report = LivenessReport.From([new LiveSession("stray", IdleStatus.Idle, Start, null), new LiveSession("kept", IdleStatus.Idle, Start, null)]);
         var server = await startAsync();
-        await post(server, SessionEvents.Event("SubagentStart", "stray", fields: new { agent_id = "a1", agent_type = "Explore" }));
+        // A permission prompt answered in the session: Working, with no prompt or message (#60: a tool alone adds nothing).
+        await post(server, SessionEvents.Event("Notification", "stray", fields: new { notification_type = "permission_prompt", message = "Claude needs your permission to use Bash" }));
+        await post(server, SessionEvents.Event("PostToolUse", "stray", fields: new { tool_name = "Bash", tool_input = new { command = "dotnet test" } }));
         await post(server, SessionEvents.Event("UserPromptSubmit", "kept", fields: new { prompt = "Build it" }));
         await using var stream = await BoardStream.OpenAsync(server);
         Assert.Equal("working", stateOf(await stream.NextBoardAsync(), "stray"));

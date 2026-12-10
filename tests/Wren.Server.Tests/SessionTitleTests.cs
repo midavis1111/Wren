@@ -97,6 +97,29 @@ public sealed class SessionTitleTests : IAsyncLifetime
         Assert.Equal("Ops session titles", titleOf(await boardAsync(server), "s1"));
     }
 
+    /// <summary>
+    /// #60: a card that leaves the board (its process restarting when Mike clicks it) and comes back is headed by the title
+    /// Wren last read, at once, even while the record won't read: never "Untitled" or its first prompt in between.
+    /// </summary>
+    [Fact]
+    public async Task A_card_added_back_keeps_its_title()
+    {
+        record(Host, "🟡 IP 2/7 - Wren Coordinator");
+        _liveness.Report = LivenessReport.From([new LiveSession("s1", IdleStatus.Busy, Start, Host)]);
+        var server = await startAsync();
+        await post(server, SessionEvents.Event("UserPromptSubmit", "s1", fields: new { prompt = "Go" }));
+        await using var stream = await BoardStream.OpenAsync(server);
+        await stream.BoardWhereAsync(b => titleOf(b, "s1") == "Wren Coordinator");
+
+        _liveness.Report = LivenessReport.From([]);
+        await stream.BoardWhereAsync(b => BoardStream.Session(b, "s1") is null);
+        write(Host, "{ \"title\": ");
+        _liveness.Report = LivenessReport.From([new LiveSession("s1", IdleStatus.Busy, Start, Host)]);
+        await post(server, SessionEvents.Event("UserPromptSubmit", "s1", fields: new { prompt = "Next step" }));
+
+        Assert.Equal("Wren Coordinator", titleOf(await boardAsync(server), "s1"));
+    }
+
     /// <summary>With no record, the title is Mike's first prompt cut to one sentence, and a later prompt never changes it.</summary>
     [Theory]
     [InlineData("Fix the walk card. It shows the whole ref.", "Fix the walk card.")]
@@ -135,8 +158,8 @@ public sealed class SessionTitleTests : IAsyncLifetime
     public async Task A_quiet_first_turn_sets_no_title()
     {
         var server = await startAsync();
-        // On the board, by a tool of its own, before any prompt.
-        await post(server, SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Bash" }));
+        // On the board, by a turn ending, before any prompt Wren saw.
+        await post(server, SessionEvents.Stop("s1", "midavis1111/Wren", "main"));
         await post(server, SessionEvents.Event("UserPromptSubmit", "s1", fields: new { prompt = "<cross-session-message from=\"local_1\" from-name=\"Coordinator\">\nDone.\n</cross-session-message>" }));
         Assert.Equal(JsonValueKind.Null, BoardStream.Session(await boardAsync(server), "s1")!.Value.GetProperty("title").ValueKind);
 
@@ -201,7 +224,7 @@ public sealed class SessionTitleTests : IAsyncLifetime
     {
         var folder = RunningServer.NewDataFolder();
         var first = await startAsync(folder, keep: true);
-        await post(first, SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Read" }));
+        await post(first, SessionEvents.Stop("s1", "midavis1111/Wren", "main"));
         await post(first, SessionEvents.Event("UserPromptSubmit", "s1", fields: new { prompt = "Another Claude session sent a message:\n" + PeerMessage }));
 
         var side = BoardStream.Session(await boardAsync(first), "s1")!.Value;

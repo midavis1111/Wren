@@ -166,6 +166,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task A_whole_task_list_shows_on_the_session()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(planCall(new { items = new[] { step("Read the code", "completed"), step("Write tests", "in_progress"), step("Build it", "pending") } }));
 
         Assert.Equal(["completed:Read the code", "in_progress:Write tests", "pending:Build it"], await tasksAsync());
@@ -175,6 +177,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task Advance_completes_the_current_step_and_starts_the_next()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(planCall(new { items = new[] { step("One", "in_progress"), step("Two", "pending"), step("Three", "pending") } }));
         await post(planCall(new { advance = true }));
 
@@ -185,6 +189,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task Done_and_start_move_the_steps_they_name()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(planCall(new { items = new[] { step("One", "completed"), step("Two", "in_progress"), step("Three", "pending"), step("Four", "pending") } }));
         await post(planCall(new { done = new[] { 2 }, start = 4 }));
 
@@ -195,6 +201,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task A_new_whole_list_replaces_the_old_one()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(planCall(new { items = new[] { step("Old", "in_progress") } }));
         await post(planCall(new { items = new[] { step("New one", "in_progress"), step("New two", "pending") }, scope = "continuation" }));
 
@@ -205,6 +213,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task A_subagents_task_list_is_ignored()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(planCall(new { items = new[] { step("Mine", "in_progress") } }));
         var fromSubagent = planCall(new { items = new[] { step("Theirs", "in_progress") } });
         fromSubagent["agent_id"] = "agent-1";
@@ -217,6 +227,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task Todo_write_shows_its_list()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(SessionEvents.Event("PostToolUse", "s1", fields: new
         {
             tool_name = "TodoWrite",
@@ -280,6 +292,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task A_file_tools_target_is_relative_to_the_folder_and_a_long_command_is_cut()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Edit", tool_input = new { file_path = @"D:\Development\Repos\x\Reports\LowStockReport.cs", old_string = "a", new_string = "b" } }));
         Assert.Equal("Reports/LowStockReport.cs", (await onlySessionAsync()).GetProperty("doing").GetProperty("target").GetString());
 
@@ -297,6 +311,8 @@ public sealed class SessionDetailTests : IAsyncLifetime
     [Fact]
     public async Task A_subagents_tool_leaves_the_sessions_doing_alone_and_the_turn_ending_clears_it()
     {
+        // A tool never puts a session on the board (#60): its prompt does.
+        await post(SessionEvents.Event("UserPromptSubmit", "s1"));
         await post(SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Task", tool_input = new { prompt = "Look around" } }));
         var fromSubagent = SessionEvents.Event("PreToolUse", "s1", fields: new { tool_name = "Read", tool_input = new { file_path = @"D:\Development\Repos\x\a.cs" } });
         fromSubagent["agent_id"] = "agent-1";

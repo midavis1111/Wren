@@ -274,6 +274,7 @@ public sealed partial class SessionBoard
 
     // Each session's title in the desktop app (#53), read again every sweep, as Mike's stage renames change it; a read
     // that finds none keeps the last. In memory only: a session with none, or none yet, is headed by its first prompt.
+    // A card that leaves keeps its title as long as its recent events (#60), so one added back isn't untitled till a sweep.
     private readonly Dictionary<string, string> _titleOf = new(StringComparer.Ordinal);
 
     // Each session's last hook events, newest first (#51). In memory only, and never saved.
@@ -635,6 +636,8 @@ public sealed partial class SessionBoard
             }
             foreach (var id in _recent.Where(entry => !_sessions.ContainsKey(entry.Key) && now - entry.Value[0].At >= RecentEventsMemory).Select(entry => entry.Key).ToList())
                 _recent.Remove(id);
+            foreach (var id in _titleOf.Keys.Where(id => !_sessions.ContainsKey(id) && !_recent.ContainsKey(id)).ToList())
+                _titleOf.Remove(id);
 
             foreach (var held in _openAsks.Values.Where(held => now - held.View.OpenedAt >= LimitOf(held.View.Kind)).ToList())
             {
@@ -733,6 +736,10 @@ public sealed partial class SessionBoard
         // A card's headline is what Mike typed, not the system reminders the desktop app put in front of it.
         if (sessionEvent.HookEventName == "UserPromptSubmit")
             sessionEvent = sessionEvent with { Prompt = TurnPrompts.WithoutReminders(sessionEvent.Prompt) };
+        // A background task's notice or another session's message delivered while Mike's own turn still runs is part of
+        // that turn (#60): it changes nothing itself, and never hides the rest of his turn, its task list and its Stop.
+        if (sessionEvent.HookEventName == "UserPromptSubmit" && TurnPrompts.IsQuiet(sessionEvent.Prompt) && insideMikesTurn(id))
+            return (changed, false);
         // A quiet turn leaves the session, and its Asks held or timed out, as they were; a card only its SessionStart put
         // there goes, as that session has never been Mike's.
         if (inQuietTurn(sessionEvent))
@@ -784,6 +791,10 @@ public sealed partial class SessionBoard
         return (changed, next is not null && !(sessionEvent.HookEventName == "PreToolUse" && known is not null));
     }
 
+    // Whether a session is in the middle of a turn Mike started: on the board Working or Needs you, outside a quiet turn.
+    private bool insideMikesTurn(string id) =>
+        !_quiet.Contains(id) && _sessions.TryGetValue(id, out var session) && session.State is SessionState.Working or SessionState.NeedsYou;
+
     // Keeps one event in its session's recent events, newest first: its name, time and kind, never what it carried.
     private void remember(SessionEvent sessionEvent, DateTimeOffset at)
     {
@@ -808,7 +819,7 @@ public sealed partial class SessionBoard
         _quietAgents.RemoveWhere(agent => agent.Session == id);
         _startedOnly.Remove(id);
         _parentOf.Remove(id);
-        _titleOf.Remove(id);
+        // Its title stays as long as its recent events do (#60), so a card that comes back is headed by it at once.
         return releaseAsks(id, _ => true) | forgetTimedOut(id);
     }
 
@@ -958,9 +969,21 @@ public sealed partial class SessionBoard
             _wrapUpAsks[id] = ask;
     }
 
+    // Whether an event may put a session the board doesn't know on it (#60). A session Mike only clicked in the desktop app
+    // sends tools on its own thread with no turn running, so its tools, its subagents and a compact (which only happens
+    // mid-turn) update a card that is there and never add one. A turn ending, a prompt, an ask or a new session does.
+    private static bool addsSession(SessionEvent sessionEvent) => sessionEvent.HookEventName switch
+    {
+        "PreToolUse" or "PostToolUse" or "PostToolUseFailure" or "SubagentStart" or "SubagentStop" => false,
+        "SessionStart" => sessionEvent.Source != "compact",
+        _ => true,
+    };
+
     // What one event does to a session; null when it doesn't touch the board.
     private static SessionView? nextView(SessionView? known, SessionEvent sessionEvent, DateTimeOffset now, bool stillAsking = false)
     {
+        if (known is null && !addsSession(sessionEvent))
+            return null;
         var current = known ?? new SessionView(sessionEvent.SessionId!, "", null, SessionState.YourTurn, now, now, false, null, null, null, null, 0);
         SessionView next;
         switch (sessionEvent.HookEventName)

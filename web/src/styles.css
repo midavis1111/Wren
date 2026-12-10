@@ -3241,6 +3241,16 @@ kbd {
   box-shadow: inset 0 5px 0 var(--waiting);
 }
 
+/*
+ * #60: a column is as tall as the strip and clips what overflows, so more sessions than fit scroll inside their own
+ * section; the head, asks and the runs at the bottom keep their size and stay in view.
+ */
+.edge-claude {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
 .edge-head {
   display: flex;
   align-items: baseline;

@@ -235,7 +235,7 @@ function Column({ column, name, board, now, width }: { column: EdgeColumn; name:
         </span>
       </header>
       <AskStack asks={asks} repo={repo} now={now} />
-      <section className="edge-section" aria-label="Claude sessions">
+      <section className="edge-section edge-claude" aria-label="Claude sessions">
         <h4 className="edge-label">Claude</h4>
         {sessions.length === 0 ? (
           <p className="edge-none">No Claude sessions</p>

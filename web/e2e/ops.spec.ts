@@ -185,6 +185,8 @@ test('a session shows its task list progress and running subagents', async ({ pa
   const repo = uniqueRepo('tasks');
   const plan = (input: object) => ({ tool_name: 'mcp__ccd_turn__update_plan', tool_input: input });
 
+  // #60: a tool never puts a session on the board; a turn ending with no prompt Wren saw does, untitled.
+  await postEvent(request, 'Stop', `${repo}-s`, repo, 'main', { last_assistant_message: 'Done.', stop_hook_active: false });
   await postEvent(request, 'PostToolUse', `${repo}-s`, repo, 'main', plan({ items: [{ content: 'Read', status: 'in_progress' }, { content: 'Build', status: 'pending' }, { content: 'Test', status: 'pending' }] }));
   await postEvent(request, 'PostToolUse', `${repo}-s`, repo, 'main', plan({ advance: true }));
   await postEvent(request, 'SubagentStart', `${repo}-s`, repo, 'main', { agent_id: 'a1', agent_type: 'Explore' });

@@ -814,8 +814,9 @@ test('a nested session sits right after its parent, from its title, and one whos
       {
         repo: 'midavis1111/Wren',
         sessions: [
-          session({ id: 'a-coordinator', lastPrompt: 'Run the board', state: 'yourTurn', stateSince: minutesAgo(5) }),
-          session({ id: 'b-mine', lastPrompt: 'My own work', state: 'yourTurn', stateSince: minutesAgo(4) }),
+          // #60: within a state, the one that entered it last comes first.
+          session({ id: 'a-coordinator', lastPrompt: 'Run the board', state: 'yourTurn', stateSince: minutesAgo(4) }),
+          session({ id: 'b-mine', lastPrompt: 'My own work', state: 'yourTurn', stateSince: minutesAgo(5) }),
           session({ id: 'c-review', lastPrompt: 'Review #50', parent: { id: 'a-coordinator', title: 'Wren Coordinator' } }),
           session({ id: 'd-orphan', lastPrompt: 'Side work', parent: { id: 'gone', title: 'Old coordinator' } }),
           session({ id: 'e-side', lastPrompt: 'Side session', parent: { id: 'a-coordinator', title: 'Wren Coordinator' } }),
