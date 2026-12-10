@@ -179,3 +179,39 @@ test('no other website can turn test mode on or fire an event', async ({ request
   const state = await request.get('/api/test', { headers: SAME_ORIGIN });
   expect((await state.json()).testMode).toBe(false);
 });
+
+// #70: a simulated session's glance opens from its board card over the whole window, shows the sample turn, and
+// closes on Esc. Nothing loads from outside Wren.
+test('a simulated session’s glance opens from its board card with the sample turn, and closes on Esc', async ({ page, request }) => {
+  const repo = 'laurens-hope/laurens-hope-inventory';
+  const fire = async (id: string) => expect((await request.post('/api/test/events', { headers: SAME_ORIGIN, data: { id } })).status()).toBe(204);
+  await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } });
+  await fire('session-start');
+  await fire('session-working');
+  const outside: string[] = [];
+  page.on('request', (sent) => {
+    const url = new URL(sent.url());
+    if (url.protocol !== 'data:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') outside.push(sent.url());
+  });
+
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/ops');
+  const row = page.getByRole('region', { name: repo }).getByRole('button', { name: /^Glance at / });
+  await expect(row).toBeVisible();
+  await row.click();
+
+  const glance = page.getByRole('dialog', { name: /^Glance: / });
+  await expect(glance).toBeVisible();
+  await expect(glance.getByRole('button', { name: 'Close the glance' })).toBeFocused();
+  const feed = glance.getByRole('list', { name: 'This turn' });
+  await expect(feed.getByRole('listitem').first()).toContainText('Add the low-stock report to the admin dashboard');
+  await expect(feed).toContainText('Found the report.');
+  await expect(feed).toContainText('src/Reports/LowStockReport.cs');
+  // Over the whole window, not one repo's column.
+  const box = (await glance.boundingBox())!;
+  expect(box.width).toBeGreaterThan(1000);
+
+  await page.keyboard.press('Escape');
+  await expect(glance).toHaveCount(0);
+  expect(outside).toEqual([]);
+});

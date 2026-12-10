@@ -3591,3 +3591,350 @@ kbd {
   flex-direction: column;
   gap: 10px;
 }
+
+/*
+ * The glance (#70, board 1 of Design's pick "A"): a session's title, state and age, its repo and branch; the Now band;
+ * the task list on the left and the turn's feed beside it. In the open card's frame, over the whole Ops window.
+ */
+.ops-glance {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-width: 1380px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px 26px;
+  box-sizing: border-box;
+  color: var(--text);
+  background: var(--raised);
+  border: 2px solid var(--line);
+  border-radius: 20px;
+  box-shadow: 0 30px 80px rgb(0 0 0 / 70%);
+}
+
+.ops-glance-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-glance-title-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ops-glance-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.ops-glance-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+  color: var(--text);
+  background: rgb(233 235 241 / 14%);
+  box-shadow: inset 0 0 0 1.5px rgb(233 235 241 / 55%);
+}
+
+.ops-glance-state[data-state='needsYou'] {
+  color: var(--bg);
+  background: var(--waiting);
+  box-shadow: none;
+}
+
+.ops-glance-state[data-state='ended'] {
+  color: var(--muted);
+  background: var(--track);
+  box-shadow: none;
+}
+
+.ops-glance .ops-close {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  border-width: 1.5px;
+}
+
+.ops-glance-where {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.ops-glance-repo {
+  font-weight: 700;
+}
+
+.ops-glance-branch {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  color: var(--faint);
+}
+
+.ops-glance-now {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1.5px solid var(--line);
+}
+
+.ops-glance-now-line,
+.ops-glance-said {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ops-glance-now-label,
+.ops-glance-said-label {
+  width: 60px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.ops-glance-said-label {
+  color: var(--faint);
+}
+
+.ops-glance-now-what {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ops-glance-now-what[data-idle] {
+  font-family: var(--font-sans);
+  color: var(--muted);
+}
+
+.ops-glance-now-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 20px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.ops-glance-said-text {
+  min-width: 0;
+  font-size: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops-glance-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 18px;
+}
+
+.ops-glance-tasks {
+  width: 330px;
+  flex-shrink: 0;
+  padding-right: 18px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.ops-glance-tasks-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.ops-glance-tasks-count {
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--faint);
+}
+
+.ops-glance-tasks ul,
+.ops-glance-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-glance-task {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--faint);
+}
+
+.ops-glance-task[data-status='completed'] {
+  color: var(--muted);
+}
+
+.ops-glance-task[data-status='completed'] .icon {
+  color: var(--status-ok);
+}
+
+.ops-glance-task[data-status='in_progress'] {
+  font-weight: 800;
+  color: var(--text);
+  background: var(--track);
+}
+
+.ops-glance-task-dot {
+  width: 11px;
+  height: 11px;
+  margin: 3px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--faint);
+}
+
+.ops-glance-feed {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ops-glance-feed:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.ops-glance-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ops-glance-row {
+  font-size: 16px;
+  line-height: 1.45;
+  max-width: 1180px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ops-glance-row[data-kind='prompt'] {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+}
+
+.ops-glance-row[data-kind='prompt'][data-quiet] {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.ops-glance-you {
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.ops-glance-row[data-kind='tool'] {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-left: 20px;
+  padding: 2px 0 2px 16px;
+  border-left: 2px solid var(--line);
+  white-space: normal;
+}
+
+.ops-glance-row[data-kind='tool'] .icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ops-glance-tool-label {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.ops-glance-row[data-kind='reply'] {
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1.5px solid var(--text);
+}
+
+.ops-glance-earlier {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--muted);
+  text-align: center;
+}
+
+.ops-glance-none,
+.ops-glance-cant {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+.ops-glance-cant {
+  color: var(--text);
+}
+
+.ops-session[data-opens] {
+  cursor: pointer;
+}
+
+.ops-session[data-opens] .ops-session-line:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  border-radius: 8px;
+}

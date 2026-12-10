@@ -80,6 +80,9 @@ public static class WrenApp
         builder.Services.AddHostedService<LocalGitReader>();
         // Show the diff (#47): a session's changed files, read with the same read-only git.
         builder.Services.AddSingleton<SessionDiffs>();
+        // The glance (#70): a session's current turn, read only from a transcript inside Claude Code's projects folder.
+        builder.Services.TryAddSingleton(GlanceOptions.From(builder.Configuration));
+        builder.Services.AddSingleton<TranscriptReader>();
         builder.Services.AddHostedService<GitHubReader>();
         builder.Services.AddHostedService<AwsPipelineReader>();
 

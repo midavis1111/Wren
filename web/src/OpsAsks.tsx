@@ -17,7 +17,8 @@ import {
 import { askLabel, askTitle, isUserQuestion, nextOnStack, stackOf, toolWords } from './asksModel';
 import { EdgeLine } from './EdgeLine';
 import { columnNames, runLines } from './edgeModel';
-import type { Board } from './sessionBoard';
+import type { Board, SessionView } from './sessionBoard';
+import { Glance } from './OpsGlance';
 import { NOT_CONNECTED, type OpsFeeds } from './opsModel';
 
 // How long a refused card stays after its Ask has left the board, so the words on it are read.
@@ -85,6 +86,8 @@ type Refusal = AskState | 'unknown' | 'gone';
 /** What a stack card reaches: opening an Ask over the board, and which repo's Ask has popped up. */
 interface AskOverlay {
   open: (ask: AskView, repo: string) => void;
+  /** Opens a session's glance (#70) over the whole window, in the open card's place. */
+  openGlance: (sessionId: string, repo: string) => void;
   popupRepo: string | null;
   /** How long its cards hold still before they arm. */
   armAfterMs: number;
@@ -100,6 +103,11 @@ const AskOverlayContext = createContext<AskOverlay | null>(null);
 /** The repo whose Ask has popped up, so its column shows amber; null with none, or outside Ops. */
 export function usePopupRepo(): string | null {
   return useContext(AskOverlayContext)?.popupRepo ?? null;
+}
+
+/** How a session row opens its glance (#70); null outside Ops's overlays. */
+export function useOpenGlance(): ((sessionId: string, repo: string) => void) | null {
+  return useContext(AskOverlayContext)?.openGlance ?? null;
 }
 
 /**
@@ -641,6 +649,8 @@ export function AskOverlays({
   const seen = useRef<Set<string> | null>(null);
   const [popup, setPopup] = useState<{ ask: AskView; repo: string } | null>(null);
   const [opened, setOpened] = useState<{ ask: AskView; repo: string } | null>(null);
+  // A session's glance (#70): the session as last seen, so it stays readable if the session leaves the board.
+  const [glanced, setGlanced] = useState<{ session: SessionView; repo: string } | null>(null);
   const [uncovered, setUncovered] = useState(0);
   const covered = useRef(false);
   // The Ask whose pop-up is held, and why: its answer on its way, or it couldn't go.
@@ -658,6 +668,9 @@ export function AskOverlays({
       seen.current = new Set(all.map(({ ask }) => ask.id));
       return;
     }
+    // A glance may be left up for a long while over the whole window: what arrives meanwhile isn't seen yet, so the
+    // newest pops up once it closes.
+    if (glanced !== null) return;
     const known = seen.current;
     const arrived = all.filter(({ ask }) => !known.has(ask.id));
     for (const { ask } of arrived) known.add(ask.id);
@@ -667,14 +680,14 @@ export function AskOverlays({
     // (it closes itself).
     const held = heldPopup.current?.id;
     setPopup((current) =>
-      fresh.length > 0 && opened === null && (current === null || current.ask.id !== held)
+      fresh.length > 0 && opened === null && glanced === null && (current === null || current.ask.id !== held)
         ? fresh[fresh.length - 1]
         : current && { ...current, ask: all.find(({ ask }) => ask.id === current.ask.id)?.ask ?? current.ask },
     );
-  }, [board, opened]);
+  }, [board, opened, glanced]);
 
   // Before the frame an overlay goes in: the cards it uncovers arm again from scratch.
-  const covering = opened !== null || popup !== null;
+  const covering = opened !== null || popup !== null || glanced !== null;
   useLayoutEffect(() => {
     if (covered.current && !covering) setUncovered((count) => count + 1);
     covered.current = covering;
@@ -685,8 +698,20 @@ export function AskOverlays({
   const open = (ask: AskView, repo: string) => {
     if (heldPopup.current?.state === 'sending') return;
     setPopup(null);
+    setGlanced(null);
     setOpened({ ask, repo });
   };
+  // Only one of the glance and the open card shows at a time.
+  const openGlance = (sessionId: string, repo: string) => {
+    if (heldPopup.current?.state === 'sending') return;
+    const session = board?.repos.find((row) => row.repo === repo)?.sessions.find((candidate) => candidate.id === sessionId);
+    if (!session) return;
+    setPopup(null);
+    setOpened(null);
+    setGlanced({ session, repo });
+  };
+  // The glance follows its session on the board while it is there.
+  const glancedLive = glanced ? (board?.repos.find((row) => row.repo === glanced.repo)?.sessions.find((session) => session.id === glanced.session.id) ?? null) : null;
   // Closed by id: an answer that lands late closes its own card or pop-up, never one opened since.
   const close = (id: string) => setOpened((current) => (current?.ask.id === id ? null : current));
   const closePopup = (id: string) => setPopup((current) => (current?.ask.id === id ? null : current));
@@ -698,11 +723,24 @@ export function AskOverlays({
   const poppedOpen = poppedLive?.state === 'open';
 
   return (
-    <AskOverlayContext.Provider value={{ open, popupRepo: popup && poppedOpen && !opened ? popup.repo : null, armAfterMs, uncovered }}>
-      {/* Behind the open card nothing can be reached, by Tab either. */}
-      <div className="ops-overlaid" inert={opened !== null}>
+    <AskOverlayContext.Provider value={{ open, openGlance, popupRepo: popup && poppedOpen && !opened && !glanced ? popup.repo : null, armAfterMs, uncovered }}>
+      {/* Behind the open card or a glance nothing can be reached, by Tab either. */}
+      <div className="ops-overlaid" inert={opened !== null || glanced !== null}>
         {children}
       </div>
+      {glanced && (
+        <Glance
+          session={glancedLive ?? glanced.session}
+          repo={names.get(glanced.repo) ?? glanced.repo}
+          now={now}
+          onClose={() => {
+            const id = glanced.session.id;
+            setGlanced((current) => (current?.session.id === id ? null : current));
+            // Back to the row it opened from, once the board is reachable again.
+            requestAnimationFrame(() => document.getElementById(`session-${id}`)?.querySelector<HTMLElement>('.ops-session-line')?.focus());
+          }}
+        />
+      )}
       {opened && openAsk && (
         <OpenCard
           ask={openAsk}
@@ -718,7 +756,7 @@ export function AskOverlays({
           onOpen={(next) => open(next, opened.repo)}
         />
       )}
-      {popup && !opened && (
+      {popup && !opened && !glanced && (
         <AskPopup
           key={popup.ask.id}
           ask={popup.ask}

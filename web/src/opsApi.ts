@@ -226,6 +226,48 @@ export async function readDiffFile(sessionId: string, path: string): Promise<Dif
   }
 }
 
+/**
+ * A session's glance (#70), by session id only: the page never names a path. Wren reads the end of the transcript the
+ * session's own hook events named, only when it is a .jsonl inside Claude Code's projects folder (ADR 0004).
+ *   GET /api/ops/glance?session=<id>       → 200 GlanceFeed; 404: a session Wren doesn't know.
+ * A simulated session (test mode) gets the sample turn.
+ */
+export interface GlanceFeed {
+  /** unreadable: the transcript couldn't be read. Never an empty feed in its place. */
+  status: 'ok' | 'unreadable';
+  /** The current turn's rows, oldest first, at most 100. */
+  items: GlanceItem[];
+  /** Earlier rows of the turn weren't read: "Earlier rows not shown". */
+  earlierCut: boolean;
+}
+
+/** One row of the feed. A tool's result is never sent. */
+export interface GlanceItem {
+  kind: 'prompt' | 'narration' | 'tool' | 'reply';
+  /** A prompt's, narration's or reply's words; null on a tool row and on a quiet prompt. */
+  text: string | null;
+  /** A prompt from another session, a background task or the desktop app: shown as such, never raw. */
+  quiet: boolean;
+  /** A tool row's tool, as Claude Code names it (Bash, Read, Grep, mcp__…); null on other rows. */
+  tool: string | null;
+  /** A tool row's description, first line, relative path, pattern or address; null when it has none. */
+  label: string | null;
+}
+
+/** Where a page reads a session's glance. */
+export const glanceUrl = (sessionId: string) => `/api/ops/glance?session=${encodeURIComponent(sessionId)}`;
+
+/** A session's glance feed; 'gone' for a session Wren doesn't know, null when Wren couldn't be reached. Never throws. */
+export async function readGlance(sessionId: string): Promise<GlanceFeed | 'gone' | null> {
+  try {
+    const response = await fetch(glanceUrl(sessionId));
+    if (response.status === 404) return 'gone';
+    return response.ok ? ((await response.json()) as GlanceFeed) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Where a walk stands: Workbench taking shots, Design reviewing, Mike deciding, Code fixing, or signed off. */
 export type WalkStage = 'walking' | 'review' | 'decide' | 'fixing' | 'signed-off';
 

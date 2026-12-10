@@ -48,6 +48,12 @@ public static class OpsEndpoints
     /// </summary>
     public const string RecentPath = "/api/ops/recent";
 
+    /// <summary>
+    /// Where a page reads a session's glance (#70), by session id only (<c>?session=</c>), never a path: its current turn,
+    /// from the transcript its own hook events named. A data API under the same-origin guard.
+    /// </summary>
+    public const string GlancePath = "/api/ops/glance";
+
     /// <summary>Maps the Ops API.</summary>
     public static void MapOps(this IEndpointRouteBuilder app)
     {
@@ -59,6 +65,19 @@ public static class OpsEndpoints
         app.MapGet(DiffPath, diffAsync);
         app.MapGet(DiffFilePath, diffFileAsync);
         app.MapGet(RecentPath, recentEvents);
+        app.MapGet(GlancePath, glance);
+    }
+
+    // A session's glance, read from the transcript its own hook events named: the page names the session, never a path.
+    // A session on the real board has its transcript read; one on test mode's board gets the sample turn. Unknown: 404.
+    private static IResult glance(string? session, HttpContext context, TestMode mode, TranscriptReader transcripts)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (string.IsNullOrEmpty(session))
+            return Results.NotFound();
+        if (mode.BoardFor(false).TranscriptOf(session) is { Known: true } real)
+            return Results.Ok(transcripts.Read(real.Path, real.Folder));
+        return mode.SimulatedBoard.FolderOf(session).Known ? Results.Ok(SimulatedGlance.Sample) : Results.NotFound();
     }
 
     // A session's recent events, from the real board, else test mode's; 404 for a session neither has heard from.

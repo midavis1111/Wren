@@ -80,8 +80,11 @@ function sessionDetail(item: ShownSession, now: Date): string {
   return session.lastKnown ? `Last known, ${ageSince(session.lastEventAt, now)} ago · ${said}` : said;
 }
 
-/** One session: its state, what it's called, its detail line, and on the right its age, steps and subagents. */
-export function SessionRow({ item, now, children }: { item: ShownSession; now: Date; children?: ReactNode }) {
+/**
+ * One session: its state, what it's called, its detail line, and on the right its age, steps and subagents. With
+ * `onOpen`, a click anywhere on it (or Enter or Space on its line) opens its glance (#70).
+ */
+export function SessionRow({ item, now, onOpen, children }: { item: ShownSession; now: Date; onOpen?: () => void; children?: ReactNode }) {
   const { session, shown } = item;
   const progress = taskProgress(session.tasks);
   const title = sessionTitle(session);
@@ -93,9 +96,32 @@ export function SessionRow({ item, now, children }: { item: ShownSession; now: D
       className={session.parent ? 'ops-session ops-session-nested' : 'ops-session'}
       data-state={shown}
       data-last-known={session.lastKnown || undefined}
+      data-opens={onOpen ? true : undefined}
       tabIndex={-1}
+      onClick={
+        onOpen &&
+        ((event) => {
+          // A link or button of its own does its own thing.
+          if ((event.target as HTMLElement).closest('a, button, input, textarea')) return;
+          onOpen();
+        })
+      }
     >
-      <div className="ops-session-line">
+      <div
+        className="ops-session-line"
+        role={onOpen ? 'button' : undefined}
+        tabIndex={onOpen ? 0 : undefined}
+        aria-label={onOpen ? `Glance at ${title}` : undefined}
+        onKeyDown={
+          onOpen &&
+          ((event) => {
+            if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              onOpen();
+            }
+          })
+        }
+      >
         <StateBadge shown={shown} />
         <div className="ops-session-text">
           <span className="ops-session-title" title={title}>
