@@ -68,7 +68,12 @@ public sealed class AwsPipelinesTests : SettingsTestKit
     private static JsonElement? Deploy(JsonElement pipeline) =>
         pipeline.TryGetProperty("deploy", out var deploy) && deploy.ValueKind == JsonValueKind.Object ? deploy : null;
 
-    private int BeanstalkCalls() => Aws.Calls.Count(call => call.Contains("elasticbeanstalk:"));
+    // A deploy's reads: its events and instances. The one DescribeEnvironments a tick, which finds config updates, isn't one.
+    private int BeanstalkCalls() => Aws.Calls.Count(call => call.Contains("elasticbeanstalk:") && !call.Contains("elasticbeanstalk:DescribeEnvironments"));
+
+    private int EnvironmentCalls() => Aws.Calls.Count(call => call.Contains("elasticbeanstalk:DescribeEnvironments"));
+
+    private static bool ConfigUpdate(JsonElement pipeline) => pipeline.TryGetProperty("configUpdate", out var flag) && flag.GetBoolean();
 
     private static AwsBeanstalkEvent Event(DateTimeOffset at, string message) => new(at, "INFO", message);
 
@@ -275,10 +280,14 @@ public sealed class AwsPipelinesTests : SettingsTestKit
             Event(deployStarted.AddSeconds(90), "Test instance passed health checks. Launching remaining new instances."),
         ];
         Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "InProgress", deployStarted)];
+        Aws.BeanstalkStatuses[StagingEnvironment] = "Updating";
 
         var deploying = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
             RepoIn(candidate, Repo) is { } found && Deploy(Named(found, "repo-001-staging")) is { } progress && progress.GetProperty("step").GetInt32() == 2), Repo)!.Value, "repo-001-staging");
         var deploy = Deploy(deploying)!.Value;
+        // The pipeline's own deploy is what updates the environment: its run, not a config update.
+        Assert.False(ConfigUpdate(deploying));
+        Assert.Equal("Merge pull request #12", deploying.GetProperty("title").GetString());
         Assert.Equal(StagingEnvironment, deploy.GetProperty("environment").GetString());
         Assert.Equal("Remaining servers", deploy.GetProperty("stepName").GetString());
         Assert.Equal(5, deploy.GetProperty("steps").GetInt32());
@@ -298,6 +307,7 @@ public sealed class AwsPipelinesTests : SettingsTestKit
         ];
         Aws.Executions["repo-001-staging"] = [new FakeExecution("st-3", "Succeeded", Now.AddMinutes(-10), Now)];
         Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "Succeeded", Now)];
+        Aws.BeanstalkStatuses[StagingEnvironment] = "Ready";
 
         var finished = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
             RepoIn(candidate, Repo) is { } found && Named(found, "repo-001-staging").GetProperty("status").GetString() == "succeeded"), Repo)!.Value, "repo-001-staging");
@@ -318,8 +328,117 @@ public sealed class AwsPipelinesTests : SettingsTestKit
         var staging = Named(RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length > 0), Repo)!.Value, "repo-001-staging");
 
         await Task.Delay(800);
-        Assert.Equal(0, BeanstalkCalls());
+        Assert.DoesNotContain(Aws.Calls, call => call.Contains("elasticbeanstalk:"));
         Assert.Null(Deploy(staging));
+    }
+
+    // Staging deployed yesterday; Beanstalk's own update (a config change in the Console) started 3 minutes ago.
+    private void stagingDeployedYesterday()
+    {
+        _stagingBeanstalk = StagingBeanstalk;
+        Aws.Executions["repo-001-staging"] = [new FakeExecution("st-2", "Succeeded", Now.AddDays(-1), Now.AddDays(-1).AddMinutes(30))];
+        Aws.States["repo-001-staging"] = [new("Source", "st-2", "Succeeded"), new("Build", "st-2", "Succeeded"), new("Deploy", "st-2", "Succeeded", Now.AddDays(-1).AddMinutes(30))];
+        Aws.Executions["repo-001-production"] = [Execution("pr-4", "Succeeded", 120)];
+        Aws.States["repo-001-production"] = [new("Source", "pr-4", "Succeeded"), new("Build", "pr-4", "Succeeded"), new("Approval", "pr-4", "Succeeded"), new("Deploy", "pr-4", "Succeeded")];
+    }
+
+    /// <summary>
+    /// A config change made outside the pipeline (the Console, the EB CLI) shows on its environment's pipeline while it
+    /// runs: a "config update" run with the deploy progress line. When it ends, the pipeline shows its last real run again.
+    /// </summary>
+    [Fact]
+    public async Task A_config_update_outside_the_pipeline_shows_on_its_pipeline_while_it_runs()
+    {
+        stagingDeployedYesterday();
+        var updateStarted = Now.AddMinutes(-3);
+        Aws.BeanstalkEvents[StagingEnvironment] =
+        [
+            Event(Now.AddDays(-1).AddMinutes(5), "Environment update is starting."),
+            Event(Now.AddDays(-1).AddMinutes(29), "Environment update completed successfully."),
+            Event(updateStarted, "Environment update is starting."),
+            Event(updateStarted.AddSeconds(30), "Immutable deployment policy enabled. Launching one instance with the new settings to verify health."),
+            Event(updateStarted.AddSeconds(90), "Test instance passed health checks. Launching remaining new instances."),
+        ];
+        Aws.BeanstalkStatuses[StagingEnvironment] = "Updating";
+        await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+
+        var updating = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } found && ConfigUpdate(Named(found, "repo-001-staging"))), Repo)!.Value, "repo-001-staging");
+        Assert.Equal("running", updating.GetProperty("status").GetString());
+        Assert.Equal("staging", updating.GetProperty("branch").GetString());
+        Assert.Equal(updateStarted, updating.GetProperty("startedAt").GetDateTimeOffset());
+        var deploy = Deploy(updating)!.Value;
+        Assert.Equal(StagingEnvironment, deploy.GetProperty("environment").GetString());
+        Assert.Equal(2, deploy.GetProperty("step").GetInt32());
+        Assert.Equal("Remaining servers", deploy.GetProperty("stepName").GetString());
+
+        // It ends: back to yesterday's deploy.
+        Aws.BeanstalkEvents[StagingEnvironment] = [.. Aws.BeanstalkEvents[StagingEnvironment], Event(Now, "Environment update completed successfully.")];
+        Aws.BeanstalkStatuses[StagingEnvironment] = "Ready";
+        var after = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } found && !ConfigUpdate(Named(found, "repo-001-staging"))), Repo)!.Value, "repo-001-staging");
+        Assert.Equal("succeeded", after.GetProperty("status").GetString());
+    }
+
+    /// <summary>A config change that replaces no servers logs no update start: it shows as a config update with no steps.</summary>
+    [Fact]
+    public async Task A_config_update_without_steps_shows_without_the_progress_line()
+    {
+        stagingDeployedYesterday();
+        Aws.BeanstalkEvents[StagingEnvironment] = [Event(Now.AddSeconds(-20), "Updating environment Laurenshope-Staging-2025's configuration settings.")];
+        Aws.BeanstalkStatuses[StagingEnvironment] = "Updating";
+        await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+
+        var updating = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } found && ConfigUpdate(Named(found, "repo-001-staging"))), Repo)!.Value, "repo-001-staging");
+        Assert.Equal("running", updating.GetProperty("status").GetString());
+        Assert.Null(Deploy(updating));
+    }
+
+    /// <summary>
+    /// Between deploys, one DescribeEnvironments a tick for the account finds config updates; with every environment
+    /// Ready, nothing else of Beanstalk is read.
+    /// </summary>
+    [Fact]
+    public async Task Between_deploys_one_environment_read_a_tick_and_nothing_more()
+    {
+        stagingDeployedYesterday();
+        await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2);
+
+        var before = EnvironmentCalls();
+        await Task.Delay(800);
+        Assert.True(EnvironmentCalls() > before);
+        Assert.Contains($"{Profile} us-west-2 elasticbeanstalk:DescribeEnvironments {StagingEnvironment}", Aws.Calls);
+        // The finished run's last step was read once, at the start; nothing since.
+        var deployReads = BeanstalkCalls();
+        await Task.Delay(800);
+        Assert.Equal(deployReads, BeanstalkCalls());
+    }
+
+    /// <summary>A profile that may not read the environments shows the pipelines as before, and its account stays healthy.</summary>
+    [Fact]
+    public async Task A_denied_environment_read_breaks_nothing()
+    {
+        stagingDeployedYesterday();
+        Aws.BeanstalkStatuses[StagingEnvironment] = "Updating";
+        var work = await setUpAsync();
+        Aws.Accounts[Profile] = Aws.Accounts[Profile] with { DeniedAction = "elasticbeanstalk:DescribeEnvironments" };
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2);
+
+        await Task.Delay(800);
+        Assert.Contains(Aws.Calls, call => call.Contains("elasticbeanstalk:DescribeEnvironments"));
+        var repo = RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2), Repo)!.Value;
+        Assert.Equal("ok", repo.GetProperty("status").GetString());
+        var staging = Named(repo, "repo-001-staging");
+        Assert.Equal("succeeded", staging.GetProperty("status").GetString());
+        Assert.False(ConfigUpdate(staging));
+        var health = (await AccountsAsync()).Single(account => account.GetProperty("id").GetString() == work).GetProperty("health");
+        Assert.NotEqual("failing", health.GetProperty("state").GetString());
     }
 
     /// <summary>

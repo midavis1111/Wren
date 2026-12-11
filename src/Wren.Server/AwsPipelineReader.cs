@@ -26,10 +26,14 @@ public sealed record PipelineStageView(string Name, string State, int? Seconds);
 /// Where its Elastic Beanstalk deploy stands (#65), while its Beanstalk Deploy action runs and on the run it finished;
 /// null for a pipeline that deploys another way, before its deploy starts, or when Beanstalk can't be read.
 /// </param>
+/// <param name="ConfigUpdate">
+/// Not a pipeline run: Beanstalk updating the pipeline's environment by itself (a config change from the Console or the
+/// EB CLI), shown on the pipeline while it runs, with no stages or commit.
+/// </param>
 public sealed record PipelineRunView(
     string Name, string Branch, string Status, string? Title, string? Commit, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, int? StageNumber,
     IReadOnlyList<PipelineStageView> Stages, string? FailedStage, string? Error, IReadOnlyList<string>? LogLines, string Url,
-    BeanstalkDeployView? Deploy = null)
+    BeanstalkDeployView? Deploy = null, bool ConfigUpdate = false)
 {
     /// <summary>A pipeline's page in the AWS console.</summary>
     public static string PageOf(string pipeline, string region) =>
@@ -59,8 +63,9 @@ public sealed record AwsSource(IReadOnlyDictionary<string, AwsRepo> Repos, IRead
 /// as its AWS account's profile, and reports to <see cref="OpsSources"/>. A running pipeline's state is read every time; a
 /// finished one's state, and a failed build's log, are read once. A pipeline whose Deploy action is Elastic Beanstalk has
 /// its environment's events and instance health read too, only while that action runs, and once more for the finished run
-/// (#65, #67); its past events once per deploy, for the finish time (#69). A profile AWS turns away marks only its own repos broken,
-/// and its health in Settings.
+/// (#65, #67); its past events once per deploy, for the finish time (#69). Every tick, one DescribeEnvironments per
+/// account finds those environments updating with no pipeline run (a config change): such an update shows on its
+/// pipeline, read the same way, until it ends. A profile AWS turns away marks only its own repos broken, and its health in Settings.
 /// </summary>
 public sealed class AwsPipelineReader(
     RepoStore repos, AccountStore accounts, IAwsCredentials credentials, OpsSources sources, TimeProvider clock, OpsOptions options,
@@ -164,6 +169,7 @@ public sealed class AwsPipelineReader(
             if (reader is null)
                 return brokenAccount(account.Id, slot, watched, "Its profile isn’t on this PC", "profileNotFound");
 
+            var updating = await updatingAsync(reader, watched, account.Id, cancellationToken);
             var read = new Dictionary<string, AwsRepo>(StringComparer.OrdinalIgnoreCase);
             foreach (var repo in watched)
             {
@@ -174,7 +180,7 @@ public sealed class AwsPipelineReader(
                         continue;
                     try
                     {
-                        if (await readPipelineAsync(reader, pipeline, branch, aws.Region, cancellationToken) is { } run)
+                        if (await readPipelineAsync(reader, pipeline, branch, aws.Region, updating, cancellationToken) is { } run)
                             runs.Add(run);
                     }
                     catch (AwsReadException exception) when (exception.Kind == "notFound")
@@ -212,8 +218,80 @@ public sealed class AwsPipelineReader(
         return AccountResult.Read;
     }
 
+    // The Beanstalk environments the account's bound pipelines deploy to that are updating now, in one call a tick; none
+    // to ask about, no call. Wren may not read them (its policy not updated yet): none, and nothing else changes.
+    private async Task<IReadOnlyDictionary<string, AwsEnvironment>> updatingAsync(
+        IAwsReader reader, IReadOnlyList<StoredRepo> watched, string accountId, CancellationToken cancellationToken)
+    {
+        var environments = watched
+            .SelectMany(repo => repo.BoundPipelines())
+            .Select(bound => bound.Pipeline?.Beanstalk?.Environment)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        if (environments.Count == 0)
+            return new Dictionary<string, AwsEnvironment>();
+        try
+        {
+            return (await reader.DescribeEnvironmentsAsync(environments, cancellationToken))
+                .Where(environment => environment.Status == "Updating")
+                .ToDictionary(environment => environment.Name, StringComparer.Ordinal);
+        }
+        catch (AwsReadException exception) when (exception.Kind == "accessDenied")
+        {
+            logger.LogInformation("AWS: account {AccountId} can't read its Beanstalk environments: {Message}", accountId, exception.Message);
+            return new Dictionary<string, AwsEnvironment>();
+        }
+    }
+
+    // The pipeline's latest run, or, while Beanstalk updates its environment and the pipeline isn't running (a config
+    // change from the Console or the EB CLI), that update as a run of its own.
+    private async Task<PipelineRunView?> readPipelineAsync(
+        IAwsReader reader, StoredPipeline stored, string branch, string region, IReadOnlyDictionary<string, AwsEnvironment> updating, CancellationToken cancellationToken)
+    {
+        var run = await readRunAsync(reader, stored, branch, region, cancellationToken);
+        if (stored.Beanstalk is { } target && updating.TryGetValue(target.Environment, out var environment) && run?.Status is not ("running" or "waiting"))
+            return await configUpdateAsync(reader, stored, target, environment, branch, region, cancellationToken) ?? run;
+        return run;
+    }
+
+    /// <summary>How far back a config update's events are read for its start: longer than any Lauren's Hope update takes.</summary>
+    public static readonly TimeSpan ConfigLookback = TimeSpan.FromHours(2);
+
+    // A config update's run: started at its update's start, with the deploy progress line when it replaces servers.
+    // A change that replaces none logs no update start, so it shows with no line, from its own event or the
+    // environment's last change. Null when Wren may not read its events: the pipeline shows its own run.
+    private async Task<PipelineRunView?> configUpdateAsync(
+        IAwsReader reader, StoredPipeline stored, AwsBeanstalkTarget target, AwsEnvironment environment, string branch, string region, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var events = await reader.DescribeEventsAsync(target.Application, target.Environment, clock.GetUtcNow() - ConfigLookback, cancellationToken);
+            var ordered = events.OrderBy(item => item.At).ToList();
+            var startedAt = ordered.LastOrDefault(item => item.Message.Contains("configuration settings", StringComparison.Ordinal))?.At ?? environment.UpdatedAt;
+            BeanstalkDeployView? deploy = null;
+            if (ordered.LastOrDefault(BeanstalkSteps.IsUpdateStart) is { } start)
+            {
+                deploy = await beanstalkAsync(reader, target, ordered, start.At, true, cancellationToken);
+                // An update that already ended isn't this one.
+                if (deploy is { FinishedAt: not null })
+                    deploy = null;
+                else if (deploy is not null)
+                    startedAt = start.At;
+            }
+            return new PipelineRunView(
+                stored.Name, branch, "running", null, null, startedAt, null, null, [], null, null, null, PipelineRunView.PageOf(stored.Name, region), deploy, ConfigUpdate: true);
+        }
+        catch (AwsReadException exception) when (exception.Kind == "accessDenied")
+        {
+            logger.LogInformation("AWS: can't read Beanstalk environment {Environment}: {Message}", target.Environment, exception.Message);
+            return null;
+        }
+    }
+
     // The pipeline's latest execution: read every time while it runs, once when it has finished.
-    private async Task<PipelineRunView?> readPipelineAsync(IAwsReader reader, StoredPipeline stored, string branch, string region, CancellationToken cancellationToken)
+    private async Task<PipelineRunView?> readRunAsync(IAwsReader reader, StoredPipeline stored, string branch, string region, CancellationToken cancellationToken)
     {
         var pipeline = stored.Name;
         var executions = await reader.ListPipelineExecutionsAsync(pipeline, ExecutionsPerRead, cancellationToken);
@@ -263,31 +341,39 @@ public sealed class AwsPipelineReader(
         try
         {
             var events = await reader.DescribeEventsAsync(target.Application, target.Environment, after.Value - BeanstalkSteps.Grace, cancellationToken);
-            if (BeanstalkSteps.Read(target.Environment, events, after.Value, null) is not { StartedAt: { } startedAt })
-                return null;
-            var instances = await reader.DescribeInstancesHealthAsync(target.Environment, cancellationToken);
-
-            // What this deploy has learned so far: the servers it started with, then its history, both read once.
-            var memo = _deploys.TryGetValue(target.Environment, out var known) && known.StartedAt == startedAt ? known : new DeployMemo(startedAt, null, null);
-            var deploy = BeanstalkSteps.Read(target.Environment, events, after.Value, memo.Target, instances)!;
-            memo = memo with { Target = memo.Target ?? deploy.Target };
-            if (running && !deploy.Failed && deploy.FinishedAt is null)
-            {
-                if (memo.History is null)
-                {
-                    var past = await reader.DescribeEventsAsync(target.Application, target.Environment, startedAt - BeanstalkHistory.Window, cancellationToken);
-                    memo = memo with { History = BeanstalkHistory.From(past, startedAt) };
-                }
-                deploy = BeanstalkSteps.Read(target.Environment, events, after.Value, memo.Target, instances, memo.History, clock.GetUtcNow())!;
-            }
-            _deploys[target.Environment] = memo;
-            return deploy;
+            return await beanstalkAsync(reader, target, events, after.Value, running, cancellationToken);
         }
         catch (AwsReadException exception) when (exception.Kind == "accessDenied")
         {
             logger.LogInformation("AWS: can't read Beanstalk environment {Environment}: {Message}", target.Environment, exception.Message);
             return null;
         }
+    }
+
+    // Where the update that started at or after `after` stands, from its events and the environment's instances; null
+    // before Beanstalk logs its start.
+    private async Task<BeanstalkDeployView?> beanstalkAsync(
+        IAwsReader reader, AwsBeanstalkTarget target, IReadOnlyList<AwsBeanstalkEvent> events, DateTimeOffset after, bool running, CancellationToken cancellationToken)
+    {
+        if (BeanstalkSteps.Read(target.Environment, events, after, null) is not { StartedAt: { } startedAt })
+            return null;
+        var instances = await reader.DescribeInstancesHealthAsync(target.Environment, cancellationToken);
+
+        // What this deploy has learned so far: the servers it started with, then its history, both read once.
+        var memo = _deploys.TryGetValue(target.Environment, out var known) && known.StartedAt == startedAt ? known : new DeployMemo(startedAt, null, null);
+        var deploy = BeanstalkSteps.Read(target.Environment, events, after, memo.Target, instances)!;
+        memo = memo with { Target = memo.Target ?? deploy.Target };
+        if (running && !deploy.Failed && deploy.FinishedAt is null)
+        {
+            if (memo.History is null)
+            {
+                var past = await reader.DescribeEventsAsync(target.Application, target.Environment, startedAt - BeanstalkHistory.Window, cancellationToken);
+                memo = memo with { History = BeanstalkHistory.From(past, startedAt) };
+            }
+            deploy = BeanstalkSteps.Read(target.Environment, events, after, memo.Target, instances, memo.History, clock.GetUtcNow())!;
+        }
+        _deploys[target.Environment] = memo;
+        return deploy;
     }
 
     /// <summary>What one Beanstalk deploy has read that doesn't change while it runs, kept per environment.</summary>

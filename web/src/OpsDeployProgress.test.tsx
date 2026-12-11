@@ -222,3 +222,43 @@ test('Beanstalk’s error is cut to its first sentence, without the instance id 
   expect(shortDeployError('Failed to deploy application.')).toBe('Failed to deploy application.');
   expect(shortDeployError('No sentence end here [ErrorCode: 12]')).toBe('No sentence end here');
 });
+
+// A config update: Beanstalk updating the environment by itself (the Console, the EB CLI), shown on its pipeline.
+const configUpdate = (deploy: BeanstalkDeploy | null): PipelineRun => ({
+  name: 'laurens-hope-site-production',
+  branch: 'production',
+  status: 'running',
+  title: null,
+  commit: null,
+  startedAt: minutesAgo(6),
+  finishedAt: null,
+  stageNumber: null,
+  stages: [],
+  failedStage: null,
+  error: null,
+  logLines: null,
+  url: 'https://us-west-2.console.aws.amazon.com/codesuite/codepipeline/pipelines/laurens-hope-site-production/view?region=us-west-2',
+  deploy,
+  configUpdate: true,
+});
+
+test('on the Edge, a config update names itself and shows its progress line', () => {
+  const { head, progress } = edge(configUpdate(step2));
+  expect(head.querySelector('.edge-line-name')?.textContent).toBe('laurens-hope-site-production · Config update');
+  expect(head.textContent).toBe('laurens-hope-site-production · Config updatePipeline6 min');
+  expect(words(progress)).toEqual(['Step 2 of 5', 'Remaining servers', '1 of 3', 'done ~8:15 AM']);
+});
+
+test('on the Edge, a config update with no steps says Updating', () => {
+  const { item } = edge(configUpdate(null));
+  expect(item.querySelector('.deploy-line')).toBeNull();
+  expect(item.textContent).toBe('laurens-hope-site-production · Config updatePipelineUpdating6 min');
+});
+
+test('on the normal page, a config update says so in its header, with no stage boxes and its progress line', () => {
+  const { pipeline, progress } = normal(configUpdate(step2));
+  expect(pipeline.querySelector('.ops-pipeline-status')?.textContent).toBe(' · Config update');
+  expect(pipeline.querySelector('.ops-pipeline-meta')?.textContent).toBe('production · started 6 min ago');
+  expect(pipeline.querySelectorAll('.ops-stage')).toHaveLength(0);
+  expect(words(progress)).toEqual(['Step 2 of 5', 'Remaining servers', '1 of 3', 'done ~8:15 AM']);
+});
