@@ -384,7 +384,70 @@ export interface PipelineRun {
   logLines?: string[] | null;
   /** The pipeline's page in the AWS console. */
   url?: string;
+  /** Where its Elastic Beanstalk deploy stands; absent or null for a pipeline that deploys another way, or before it starts. */
+  deploy?: BeanstalkDeploy | null;
 }
+
+/** Where a pipeline's Elastic Beanstalk deploy stands (#65). */
+export interface BeanstalkDeploy {
+  /** The Beanstalk environment, "LaurensHope-Production-2025". */
+  environment: string;
+  /** The step it is on, counted from 1. */
+  step: number;
+  /** "Test server", "Remaining servers", "Switching over", "Live and cleaning up", "Complete"; "New server" on a single server. */
+  stepName: string;
+  /** 5, or 4 for a single-server environment. */
+  steps: number;
+  /** New servers healthy (#67); null when not known. */
+  healthy?: number | null;
+  /** How many servers served when the update started (#67); null when not known. */
+  target?: number | null;
+  /** Old servers shut down since step 4 started (#67); null before it. */
+  shutDown?: number | null;
+  /** The estimated finish (#69), ISO; null when there's too little history, or once failed or complete. */
+  finishAt?: string | null;
+  /** True when it failed at `step`; the old servers are still live (#71). */
+  failed?: boolean;
+  /** A failed deploy's first error, whole: the normal page shortens it and shows it all on hover. */
+  error?: string | null;
+  /** When Beanstalk logged the update starting, ISO. */
+  startedAt?: string | null;
+  /** When it completed or failed, ISO; null while it runs. */
+  finishedAt?: string | null;
+}
+
+/**
+ * Beanstalk's error as the normal page shows it (Design's board 4): the first sentence, without the "[Instance: …]" it
+ * starts with or the "[ErrorCode: …]" it ends with. The whole message goes on hover.
+ */
+export function shortDeployError(error: string): string {
+  const plain = error
+    .replace(/\[(Instance|ErrorCode):[^\]]*\]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,])/g, '$1')
+    .trim();
+  const end = plain.search(/[.!?](\s|$)/);
+  return end < 0 ? plain : plain.slice(0, end + 1);
+}
+
+/**
+ * Which servers a deploy's marks stand for (Design's boards 3 and 6), only on the two steps that work through several
+ * servers: step 2's new servers (up, the next one coming, the rest waiting) and step 4's old ones (gone, or still
+ * there). None on a single-server deploy, or before its counts are known.
+ */
+export function deployMarks(deploy: BeanstalkDeploy): ('up' | 'next' | 'waiting' | 'gone' | 'old')[] | null {
+  const target = deploy.target ?? 0;
+  if (deploy.failed || deploy.steps !== 5 || target < 2) return null;
+  const marks = Array.from({ length: target }, (_, index) => index);
+  if (deploy.step === 2 && deploy.healthy != null) {
+    return marks.map((index) => (index < deploy.healthy! ? 'up' : index === deploy.healthy ? 'next' : 'waiting'));
+  }
+  if (deploy.step === 4 && deploy.shutDown != null) return marks.map((index) => (index < deploy.shutDown! ? 'gone' : 'old'));
+  return null;
+}
+
+/** Whether a deploy has finished well: on its last step and not failed. */
+export const deployComplete = (deploy: BeanstalkDeploy) => !deploy.failed && deploy.step >= deploy.steps;
 
 /** A watched repo's bound pipelines, as the AWS source read them. */
 export interface PipelineData {

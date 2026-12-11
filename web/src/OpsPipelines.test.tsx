@@ -110,7 +110,7 @@ test('two pipelines running at once both show their stages, and the one at its a
   const [first, second] = [...pipelineSection().querySelectorAll('.ops-pipeline')];
   expect(first.textContent).toContain('inventory-staging · Stage 2 of 3');
   expect(first.textContent).toContain('staging · Bin transfer cleanup · a41c9e2 · started 3 min ago');
-  expect(stages(first)).toEqual(['SourceDone', 'BuildRunning, 2 min', 'DeployNot reached']);
+  expect(stages(first)).toEqual(['SourceDone', 'BuildRunning · 2 min', 'DeployNot reached']);
   expect(second.textContent).toContain('inventory-production · Waiting on approval');
   expect(stages(second)).toEqual(['SourceDone', 'BuildDone', 'ApprovalWaiting on you, 30 min', 'DeployNot reached']);
 });
@@ -210,6 +210,34 @@ test('a broken AWS source shows a red pill with its problem', () => {
 
   const pill = within(screen.getByRole('list', { name: 'Sources' })).getByText('AWS broken').closest('li')!;
   expect(pill.getAttribute('title')).toBe('Its AWS account can’t be read');
+});
+
+const beanstalk: PipelineRun = {
+  ...staging,
+  startedAt: minutesAgo(30),
+  stageNumber: 3,
+  stages: [
+    { name: 'Source', state: 'done', seconds: null },
+    { name: 'Build', state: 'done', seconds: null },
+    { name: 'Deploy', state: 'running', seconds: 20 * 60 },
+  ],
+  deploy: { environment: 'Laurenshope-Staging-2025', step: 2, stepName: 'Remaining servers', steps: 5 },
+};
+
+test('a Beanstalk deploy shows its step under the run, in the Pipeline section and on the strip; a run without one is unchanged', () => {
+  show(aws({ pipelines: [beanstalk, production] }));
+  const [deploying, waiting] = [...pipelineSection().querySelectorAll('.ops-pipeline')];
+  expect(deploying.querySelector('.deploy-line')?.textContent).toBe('Step 2 of 5Remaining servers');
+  expect(waiting.querySelector('.deploy-line')).toBeNull();
+  cleanup();
+
+  show(aws({ pipelines: [beanstalk] }), { layout: 'strip', opened: null, repos: [repo] });
+  const line = within(screen.getByRole('list', { name: `${repo} runs and walks` })).getByRole('listitem');
+  expect(line.querySelector('.deploy-line')?.textContent).toBe('Step 2 of 5Remaining servers');
+  cleanup();
+
+  show(aws({ pipelines: [staging] }), { layout: 'strip', opened: null, repos: [repo] });
+  expect(within(screen.getByRole('list', { name: `${repo} runs and walks` })).getByRole('listitem').querySelector('.deploy-line')).toBeNull();
 });
 
 test('on the strip, a pipeline is one line in its repo’s column: deploying with its stage, waiting on approval, or failed', () => {

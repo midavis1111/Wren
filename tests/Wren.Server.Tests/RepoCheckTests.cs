@@ -82,6 +82,24 @@ public sealed class RepoCheckTests : SettingsTestKit
         Assert.Equal(JsonValueKind.Null, repo.GetProperty("pipelineCheckFailed").ValueKind);
     }
 
+    /// <summary>
+    /// The check keeps a pipeline's Elastic Beanstalk deploy action (its stage, action, application and environment),
+    /// and nothing for a pipeline that deploys another way; it is still there after a restart (#65).
+    /// </summary>
+    [Fact]
+    public async Task The_check_stores_a_Beanstalk_deploy_actions_environment_and_nothing_for_other_providers()
+    {
+        await setUpAsync();
+        var production = new AwsBeanstalkTarget("Deploy", "Deploy-2025", "laurens_hope", "LaurensHope-Production-2025");
+        Aws.Pipelines[Profile] = [.. ThreePipelines.Select(pipeline => pipeline.Name == "repo-001-production" ? pipeline with { Beanstalk = production } : pipeline)];
+        await watchAsync(Repo);
+        await restartAsync();
+
+        var stored = Server.Services.GetRequiredService<RepoStore>().All().Single(repo => repo.FullName == Repo).Pipelines!;
+        Assert.Equal(production, stored.Single(pipeline => pipeline.Name == "repo-001-production").Beanstalk);
+        Assert.Null(stored.Single(pipeline => pipeline.Name == "repo-001-staging").Beanstalk);
+    }
+
     /// <summary>An AWS account Mike cleared (None) stays cleared: the next check does not link the repo again.</summary>
     [Fact]
     public async Task A_cleared_aws_account_is_not_linked_again_by_the_next_check()

@@ -7,6 +7,8 @@ using Amazon.CodeBuild;
 using Amazon.CodeBuild.Model;
 using Amazon.CodePipeline;
 using Amazon.CodePipeline.Model;
+using Amazon.ElasticBeanstalk;
+using Beanstalk = Amazon.ElasticBeanstalk.Model;
 using Amazon.Runtime;
 using Amazon.Runtime.CredentialManagement;
 using Amazon.SecurityToken;
@@ -91,7 +93,33 @@ public interface IAwsReader
 
     /// <summary>CodeBuild BatchGetBuilds, then CloudWatch Logs GetLogEvents: the last <paramref name="lines"/> lines of a build's log.</summary>
     Task<IReadOnlyList<string>> GetBuildLogTailAsync(string buildId, int lines, CancellationToken cancellationToken);
+
+    /// <summary>Elastic Beanstalk DescribeEvents, every page: one environment's events since a time, in the order AWS gives them.</summary>
+    Task<IReadOnlyList<AwsBeanstalkEvent>> DescribeEventsAsync(string application, string environment, DateTimeOffset since, CancellationToken cancellationToken);
+
+    /// <summary>Elastic Beanstalk DescribeInstancesHealth, every page: one environment's instances, old and new (#67).</summary>
+    Task<IReadOnlyList<AwsInstanceHealth>> DescribeInstancesHealthAsync(string environment, CancellationToken cancellationToken);
 }
+
+/// <summary>One Elastic Beanstalk event, as DescribeEvents gives it.</summary>
+/// <param name="At">When Beanstalk logged it.</param>
+/// <param name="Severity">TRACE, DEBUG, INFO, WARN, ERROR or FATAL.</param>
+/// <param name="Message">What it says.</param>
+public sealed record AwsBeanstalkEvent(DateTimeOffset At, string Severity, string Message);
+
+/// <summary>One instance of a Beanstalk environment, as DescribeInstancesHealth gives it (#67).</summary>
+/// <param name="Id">Its instance id.</param>
+/// <param name="HealthStatus">Its enhanced health: Ok, Warning, Degraded, Severe, Info, Pending, Unknown or NoData.</param>
+/// <param name="LaunchedAt">When it launched; null when AWS doesn't say.</param>
+/// <param name="VersionLabel">The application version deployed on it; null when none is yet.</param>
+public sealed record AwsInstanceHealth(string Id, string HealthStatus, DateTimeOffset? LaunchedAt, string? VersionLabel);
+
+/// <summary>A pipeline's Elastic Beanstalk deploy action, from GetPipeline (#65).</summary>
+/// <param name="Stage">The stage it is in, "Deploy".</param>
+/// <param name="Action">Its name in that stage, "Deploy-2025".</param>
+/// <param name="Application">The Beanstalk application it deploys, "laurens_hope".</param>
+/// <param name="Environment">The Beanstalk environment it deploys to, "LaurensHope-Production-2025".</param>
+public sealed record AwsBeanstalkTarget(string Stage, string Action, string Application, string Environment);
 
 /// <summary>One pipeline execution, as ListPipelineExecutions lists it.</summary>
 /// <param name="Id">Its execution id.</param>
@@ -123,7 +151,8 @@ public sealed record AwsActionState(string Name, string? Status, DateTimeOffset?
 /// <param name="Stages">How many stages it has.</param>
 /// <param name="Approval">One of its stages waits for a manual approval.</param>
 /// <param name="Sources">Where its source actions read from.</param>
-public sealed record AwsPipeline(string Name, int Stages, bool Approval, IReadOnlyList<AwsPipelineSource> Sources);
+/// <param name="Beanstalk">Its Elastic Beanstalk deploy action; null when it deploys another way.</param>
+public sealed record AwsPipeline(string Name, int Stages, bool Approval, IReadOnlyList<AwsPipelineSource> Sources, AwsBeanstalkTarget? Beanstalk = null);
 
 /// <summary>A pipeline source action's repo and branch.</summary>
 /// <param name="Repo">owner/name.</param>
@@ -223,7 +252,11 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
                 .OfType<AwsPipelineSource>()
                 .ToList();
             var approval = actions.Any(action => action.ActionTypeId?.Category == ActionCategory.Approval);
-            return new AwsPipeline(name, stages.Count, approval, sources);
+            var beanstalk = stages
+                .SelectMany(stage => (stage.Actions ?? []).Select(action => beanstalkTarget(stage.Name, action)))
+                .OfType<AwsBeanstalkTarget>()
+                .FirstOrDefault();
+            return new AwsPipeline(name, stages.Count, approval, sources, beanstalk);
         }, cancellationToken);
 
     /// <inheritdoc />
@@ -279,6 +312,68 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
                 new GetLogEventsRequest { LogGroupName = logs.GroupName, LogStreamName = logs.StreamName, StartFromHead = false, Limit = lines }, cancellationToken);
             return [.. (events.Events ?? []).Select(line => line.Message.TrimEnd('\r', '\n'))];
         }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AwsBeanstalkEvent>> DescribeEventsAsync(string application, string environment, DateTimeOffset since, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<AwsBeanstalkEvent>>("elasticbeanstalk:DescribeEvents", async () =>
+        {
+            using var beanstalk = new AmazonElasticBeanstalkClient(credentials, configure(new AmazonElasticBeanstalkConfig()));
+            var events = new List<AwsBeanstalkEvent>();
+            string? next = null;
+            do
+            {
+                var page = await beanstalk.DescribeEventsAsync(new Beanstalk.DescribeEventsRequest
+                {
+                    ApplicationName = application,
+                    EnvironmentName = environment,
+                    StartTime = since.UtcDateTime,
+                    MaxRecords = 1000,
+                    NextToken = next,
+                }, cancellationToken);
+                events.AddRange((page.Events ?? []).Select(item => new AwsBeanstalkEvent(
+                    item.EventDate is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : since,
+                    item.Severity?.Value ?? "",
+                    item.Message ?? "")));
+                next = page.NextToken;
+            }
+            while (!string.IsNullOrEmpty(next));
+            return events;
+        }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AwsInstanceHealth>> DescribeInstancesHealthAsync(string environment, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<AwsInstanceHealth>>("elasticbeanstalk:DescribeInstancesHealth", async () =>
+        {
+            using var beanstalk = new AmazonElasticBeanstalkClient(credentials, configure(new AmazonElasticBeanstalkConfig()));
+            var instances = new List<AwsInstanceHealth>();
+            string? next = null;
+            do
+            {
+                var page = await beanstalk.DescribeInstancesHealthAsync(new Beanstalk.DescribeInstancesHealthRequest
+                {
+                    EnvironmentName = environment,
+                    AttributeNames = ["HealthStatus", "LaunchedAt", "Deployment"],
+                    NextToken = next,
+                }, cancellationToken);
+                instances.AddRange((page.InstanceHealthList ?? []).Select(item => new AwsInstanceHealth(
+                    item.InstanceId ?? "",
+                    item.HealthStatus ?? "",
+                    item.LaunchedAt is { } launched ? new DateTimeOffset(DateTime.SpecifyKind(launched, DateTimeKind.Utc)) : null,
+                    string.IsNullOrEmpty(item.Deployment?.VersionLabel) ? null : item.Deployment.VersionLabel)));
+                next = page.NextToken;
+            }
+            while (!string.IsNullOrEmpty(next));
+            return instances;
+        }, cancellationToken);
+
+    // A deploy action whose provider is Elastic Beanstalk names its application and environment in its configuration.
+    private static AwsBeanstalkTarget? beanstalkTarget(string stage, ActionDeclaration action) =>
+        action.ActionTypeId is { Category: var category, Provider: "ElasticBeanstalk" } && category == ActionCategory.Deploy
+        && action.Configuration is { } configuration
+        && configuration.TryGetValue("ApplicationName", out var application)
+        && configuration.TryGetValue("EnvironmentName", out var environment)
+            ? new AwsBeanstalkTarget(stage, action.Name, application, environment)
+            : null;
 
     // CodePipeline's revision summary from a CodeStar connection is JSON with the commit message; older sources give the message itself.
     private static string? title(string? summary)

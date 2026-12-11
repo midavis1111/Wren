@@ -1,7 +1,7 @@
 # Making Wren's two AWS profiles
 
-Wren reads AWS as two IAM users made for it alone, each with a policy that only reads CodePipeline, CodeBuild and
-those builds' CloudWatch logs:
+Wren reads AWS as two IAM users made for it alone, each with a policy that only reads CodePipeline, CodeBuild,
+those builds' CloudWatch logs and, on Lauren's Hope, the Elastic Beanstalk deploys its pipelines run:
 
 | Profile | Account | Region |
 |---|---|---|
@@ -20,7 +20,7 @@ Signed in to the Lauren's Hope account (`083728616419`) in the Console:
 
 1. Open **IAM**, then **Policies** in the left menu, then press **Create policy**.
 2. Choose the **JSON** tab, delete what's there, and paste the policy below. Press **Next**.
-3. **Policy name:** `WrenReadPipelines`. **Description:** `Wren: read pipelines, builds and build logs`. Press
+3. **Policy name:** `WrenReadPipelines`. **Description:** `Wren: read pipelines, builds, logs and Beanstalk deploys`. Press
    **Create policy**. You should see "Policy WrenReadPipelines created".
 4. Open **Users** in the left menu, then press **Create user**.
 5. **User name:** `wren-laurenshope`. Leave **Provide user access to the AWS Management Console** unticked. Press
@@ -74,13 +74,41 @@ Signed in to the Lauren's Hope account (`083728616419`) in the Console:
         "arn:aws:logs:us-west-2:083728616419:log-group:/aws/codebuild/*",
         "arn:aws:logs:us-west-2:083728616419:log-group:/aws/codebuild/*:*"
       ]
+    },
+    {
+      "Sid": "ReadBeanstalkDeploys",
+      "Effect": "Allow",
+      "Action": [
+        "elasticbeanstalk:DescribeEvents",
+        "elasticbeanstalk:DescribeEnvironments",
+        "elasticbeanstalk:DescribeEnvironmentHealth",
+        "elasticbeanstalk:DescribeInstancesHealth"
+      ],
+      "Resource": "*"
     }
   ]
 }
 ```
 
-Every Lauren's Hope CodeBuild project logs to its default group, `/aws/codebuild/<project>`, so the last statement
-covers all of them. Who-am-I (STS GetCallerIdentity) needs no permission.
+Every Lauren's Hope CodeBuild project logs to its default group, `/aws/codebuild/<project>`, so the `ReadBuildLogs`
+statement covers all of them. Who-am-I (STS GetCallerIdentity) needs no permission.
+
+`ReadBeanstalkDeploys` lets Ops show where a pipeline's Beanstalk deploy stands (spec #62): its events, and how many
+servers are up (`DescribeEvents`, `DescribeInstancesHealth`; the past six weeks of events give its finish time). Not all of Beanstalk's describe actions can be limited to one environment, so it is `*`; the four
+actions only read. Without it, pipelines show as before, with no deploy progress.
+
+### Adding Beanstalk to a policy made before Dec 11, 2026
+
+The `WrenReadPipelines` policy made before then has no `ReadBeanstalkDeploys` statement. To add it, signed in to the
+Lauren's Hope account (`083728616419`) in the Console:
+
+1. Open **IAM**, then **Policies** in the left menu, and search for `WrenReadPipelines`. Open it.
+2. Press **Edit**, then choose the **JSON** tab.
+3. Delete what's there and paste the whole policy above. Press **Next**.
+4. Press **Save changes**. You should see "Policy WrenReadPipelines updated". (The description can't be changed on an
+   existing policy; the old one is fine.)
+
+Wren picks it up on its next read, within 15 seconds; no restart. The next deploy shows its step under the run.
 
 ## 2. The Morning Word user
 

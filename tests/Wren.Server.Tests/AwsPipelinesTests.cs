@@ -19,6 +19,11 @@ public sealed class AwsPipelinesTests : SettingsTestKit
     private const string OtherProfile = "wren-morningword";
     private static readonly DateTimeOffset InNinetyDays = DateTimeOffset.UtcNow.AddDays(90);
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
+    private const string StagingEnvironment = "Laurenshope-Staging-2025";
+    private static readonly AwsBeanstalkTarget StagingBeanstalk = new("Deploy", "Deploy", "laurens_hope", StagingEnvironment);
+
+    // The staging pipeline's Beanstalk deploy action, when a test gives it one.
+    private AwsBeanstalkTarget? _stagingBeanstalk;
 
     /// <inheritdoc />
     protected override void ConfigureHost(WebApplicationBuilder builder)
@@ -33,7 +38,7 @@ public sealed class AwsPipelinesTests : SettingsTestKit
         GitHub.Tokens[WorkToken] = new FakeToken("mdavis-lh", "laurenshope", 3, InNinetyDays);
         GitHub.Branches[Repo] = ["main", "production", "staging"];
         await AddGitHubAsync(WorkToken, "GitHub · work");
-        FakePipeline[] pipelines = [new("repo-001-staging", Repo, "staging", Stages: 3), new("repo-001-production", Repo, "production", Stages: 4, Approval: true), .. extra];
+        FakePipeline[] pipelines = [new("repo-001-staging", Repo, "staging", Stages: 3, Beanstalk: _stagingBeanstalk), new("repo-001-production", Repo, "production", Stages: 4, Approval: true), .. extra];
         Aws.Accounts[Profile] = new FakeAwsAccount("083728616419", "arn:aws:iam::083728616419:user/wren-laurenshope", pipelines.Length);
         Aws.Pipelines[Profile] = pipelines;
         var id = (await AddAwsAsync(Profile, "us-west-2")).GetProperty("account").GetProperty("id").GetString()!;
@@ -59,6 +64,13 @@ public sealed class AwsPipelinesTests : SettingsTestKit
 
     private static string[] StageStates(JsonElement pipeline) =>
         [.. pipeline.GetProperty("stages").EnumerateArray().Select(stage => $"{stage.GetProperty("name").GetString()}:{stage.GetProperty("state").GetString()}")];
+
+    private static JsonElement? Deploy(JsonElement pipeline) =>
+        pipeline.TryGetProperty("deploy", out var deploy) && deploy.ValueKind == JsonValueKind.Object ? deploy : null;
+
+    private int BeanstalkCalls() => Aws.Calls.Count(call => call.Contains("elasticbeanstalk:"));
+
+    private static AwsBeanstalkEvent Event(DateTimeOffset at, string message) => new(at, "INFO", message);
 
     private static FakeExecution Execution(string id, string status, int minutesAgo) =>
         new(id, status, Now.AddMinutes(-minutesAgo), status == "InProgress" ? Now : Now.AddMinutes(-minutesAgo + 3));
@@ -230,5 +242,170 @@ public sealed class AwsPipelinesTests : SettingsTestKit
         var health = (await AccountsAsync()).Single(account => account.GetProperty("id").GetString() == work).GetProperty("health");
         Assert.Equal("failing", health.GetProperty("state").GetString());
         Assert.Equal("accessDenied", health.GetProperty("reason").GetString());
+    }
+
+    /// <summary>
+    /// Beanstalk's events are read only while the pipeline's Beanstalk Deploy action runs, and the run shows its step;
+    /// the finished run's last step is read once and kept (#65).
+    /// </summary>
+    [Fact]
+    public async Task Beanstalk_is_read_only_while_the_deploy_action_runs_and_a_finished_run_once()
+    {
+        _stagingBeanstalk = StagingBeanstalk;
+        Aws.Executions["repo-001-staging"] = [Execution("st-3", "InProgress", 10)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "InProgress", Now.AddMinutes(-5)), new("Deploy", "st-2", "Succeeded")];
+        Aws.Executions["repo-001-production"] = [Execution("pr-4", "Succeeded", 120)];
+        Aws.States["repo-001-production"] = [new("Source", "pr-4", "Succeeded"), new("Build", "pr-4", "Succeeded"), new("Approval", "pr-4", "Succeeded"), new("Deploy", "pr-4", "Succeeded")];
+        await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var building = Named(RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length == 2), Repo)!.Value, "repo-001-staging");
+
+        // Building: no Beanstalk read, and no progress.
+        await Task.Delay(800);
+        Assert.Equal(0, BeanstalkCalls());
+        Assert.Null(Deploy(building));
+
+        // The Deploy action starts, and Beanstalk's update with it.
+        var deployStarted = Now.AddMinutes(-2);
+        Aws.BeanstalkEvents[StagingEnvironment] =
+        [
+            Event(Now.AddDays(-1), "Environment update completed successfully."),
+            Event(deployStarted.AddSeconds(4), "Environment update is starting."),
+            Event(deployStarted.AddSeconds(30), "Immutable deployment policy enabled. Launching one instance with the new settings to verify health."),
+            Event(deployStarted.AddSeconds(90), "Test instance passed health checks. Launching remaining new instances."),
+        ];
+        Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "InProgress", deployStarted)];
+
+        var deploying = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } found && Deploy(Named(found, "repo-001-staging")) is { } progress && progress.GetProperty("step").GetInt32() == 2), Repo)!.Value, "repo-001-staging");
+        var deploy = Deploy(deploying)!.Value;
+        Assert.Equal(StagingEnvironment, deploy.GetProperty("environment").GetString());
+        Assert.Equal("Remaining servers", deploy.GetProperty("stepName").GetString());
+        Assert.Equal(5, deploy.GetProperty("steps").GetInt32());
+        Assert.Contains($"{Profile} us-west-2 elasticbeanstalk:DescribeEvents {StagingEnvironment}", Aws.Calls);
+        // Read again on every interval while it runs.
+        var whileRunning = BeanstalkCalls();
+        await Task.Delay(800);
+        Assert.True(BeanstalkCalls() > whileRunning);
+
+        // It finishes: the last step is read once, and kept.
+        Aws.BeanstalkEvents[StagingEnvironment] =
+        [
+            .. Aws.BeanstalkEvents[StagingEnvironment],
+            Event(deployStarted.AddSeconds(100), "Detached new instance(s) from temporary auto scaling group awseb-e-kv6n2zqyap-immutable-stack."),
+            Event(deployStarted.AddSeconds(110), "Deployment succeeded. Terminating old instances and temporary Auto Scaling group."),
+            Event(deployStarted.AddSeconds(115), "Environment update completed successfully."),
+        ];
+        Aws.Executions["repo-001-staging"] = [new FakeExecution("st-3", "Succeeded", Now.AddMinutes(-10), Now)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "Succeeded", Now)];
+
+        var finished = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } found && Named(found, "repo-001-staging").GetProperty("status").GetString() == "succeeded"), Repo)!.Value, "repo-001-staging");
+        Assert.Equal("Complete", Deploy(finished)!.Value.GetProperty("stepName").GetString());
+        var once = BeanstalkCalls();
+        await Task.Delay(800);
+        Assert.Equal(once, BeanstalkCalls());
+    }
+
+    /// <summary>A pipeline whose Deploy action isn't Beanstalk makes no Beanstalk call, even while it deploys.</summary>
+    [Fact]
+    public async Task A_pipeline_without_a_Beanstalk_action_makes_no_Beanstalk_call()
+    {
+        Aws.Executions["repo-001-staging"] = [Execution("st-3", "InProgress", 10)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "InProgress", Now.AddMinutes(-2))];
+        await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+        var staging = Named(RepoIn(await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length > 0), Repo)!.Value, "repo-001-staging");
+
+        await Task.Delay(800);
+        Assert.Equal(0, BeanstalkCalls());
+        Assert.Null(Deploy(staging));
+    }
+
+    /// <summary>
+    /// While deploying, the run shows its new servers healthy out of those serving when the update started (#67), and an
+    /// estimated finish from the environment's past deploys (#69), whose events are read once for the deploy, not every tick.
+    /// </summary>
+    [Fact]
+    public async Task A_deploying_run_shows_its_server_counts_and_finish_and_reads_history_once()
+    {
+        _stagingBeanstalk = StagingBeanstalk;
+        var deployStarted = Now.AddMinutes(-5);
+        Aws.Executions["repo-001-staging"] = [Execution("st-3", "InProgress", 10)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "InProgress", deployStarted)];
+        // Three past deploys, each 10, 8, 2 and 5 minutes a step.
+        AwsBeanstalkEvent[] past(DateTimeOffset at) =>
+        [
+            Event(at, "Environment update is starting."),
+            Event(at.AddMinutes(10), "Test instance passed health checks. Launching remaining new instances."),
+            Event(at.AddMinutes(18), "Detached new instance(s) from temporary auto scaling group awseb-immutable-stack."),
+            Event(at.AddMinutes(20), "Deployment succeeded. Terminating old instances and temporary Auto Scaling group."),
+            Event(at.AddMinutes(25), "Environment update completed successfully."),
+        ];
+        Aws.BeanstalkEvents[StagingEnvironment] =
+        [
+            .. past(Now.AddDays(-21)), .. past(Now.AddDays(-14)), .. past(Now.AddDays(-7)),
+            Event(deployStarted.AddSeconds(4), "Environment update is starting."),
+            Event(deployStarted.AddSeconds(30), "Immutable deployment policy enabled. Launching one instance with the new settings to verify health."),
+            Event(deployStarted.AddSeconds(60), "Test instance passed health checks. Launching remaining new instances."),
+        ];
+        var oldLaunch = Now.AddDays(-7);
+        Aws.BeanstalkInstances[StagingEnvironment] =
+        [
+            new("i-old1", "Ok", oldLaunch, "v-old"), new("i-old2", "Ok", oldLaunch, "v-old"), new("i-old3", "Ok", oldLaunch, "v-old"),
+            new("i-test", "Ok", deployStarted.AddSeconds(40), "v-new"),
+            new("i-new2", "Pending", deployStarted.AddSeconds(70), "v-new"),
+        ];
+        await setUpAsync();
+        await using var stream = await BoardStream.OpenAsync(Server);
+
+        var deploying = Named(RepoIn(await stream.SourcesWhereAsync(candidate =>
+            RepoIn(candidate, Repo) is { } found && Deploy(Named(found, "repo-001-staging")) is { } progress && progress.GetProperty("step").GetInt32() == 2), Repo)!.Value, "repo-001-staging");
+        var deploy = Deploy(deploying)!.Value;
+        Assert.Equal(1, deploy.GetProperty("healthy").GetInt32());
+        Assert.Equal(3, deploy.GetProperty("target").GetInt32());
+        Assert.Equal(JsonValueKind.Null, deploy.GetProperty("shutDown").ValueKind);
+        Assert.False(deploy.GetProperty("failed").GetBoolean());
+        Assert.Equal(deployStarted.AddSeconds(4), deploy.GetProperty("startedAt").GetDateTimeOffset());
+        // Step 2 started 4 minutes ago: 4 of its 8 left, then 2 and 5.
+        var finishAt = deploy.GetProperty("finishAt").GetDateTimeOffset();
+        Assert.InRange(finishAt, Now.AddMinutes(11).AddSeconds(-1), Now.AddMinutes(11).AddSeconds(1));
+        Assert.Contains($"{Profile} us-west-2 elasticbeanstalk:DescribeInstancesHealth {StagingEnvironment}", Aws.Calls);
+
+        // Ticks go on reading the events since the update and the instances, but the history only the once.
+        var reads = Aws.BeanstalkEventReads.Count;
+        await Task.Delay(800);
+        Assert.True(Aws.BeanstalkEventReads.Count > reads);
+        Assert.Single(Aws.BeanstalkEventReads, read => read.Since < Now.AddDays(-1));
+    }
+
+    /// <summary>
+    /// A profile that may not read Beanstalk (any of its reads) shows the pipeline as before, without progress, and its
+    /// account stays healthy and its repo ok (#71).
+    /// </summary>
+    [Theory]
+    [InlineData("elasticbeanstalk:DescribeEvents")]
+    [InlineData("elasticbeanstalk:DescribeInstancesHealth")]
+    public async Task A_denied_Beanstalk_read_drops_the_progress_and_breaks_nothing(string denied)
+    {
+        _stagingBeanstalk = StagingBeanstalk;
+        Aws.Executions["repo-001-staging"] = [Execution("st-3", "InProgress", 10)];
+        Aws.States["repo-001-staging"] = [new("Source", "st-3", "Succeeded"), new("Build", "st-3", "Succeeded"), new("Deploy", "st-3", "InProgress", Now.AddMinutes(-2))];
+        Aws.BeanstalkEvents[StagingEnvironment] = [Event(Now.AddMinutes(-2), "Environment update is starting.")];
+        var work = await setUpAsync();
+        Aws.Accounts[Profile] = Aws.Accounts[Profile] with { DeniedAction = denied };
+        await using var stream = await BoardStream.OpenAsync(Server);
+        await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length > 0);
+
+        await Task.Delay(800);
+        Assert.Contains(Aws.Calls, call => call.Contains(denied));
+        var sources = await stream.SourcesWhereAsync(candidate => RepoIn(candidate, Repo) is { } found && Pipelines(found).Length > 0);
+        var repo = RepoIn(sources, Repo)!.Value;
+        Assert.Equal("ok", repo.GetProperty("status").GetString());
+        var staging = Named(repo, "repo-001-staging");
+        Assert.Equal("running", staging.GetProperty("status").GetString());
+        Assert.Null(Deploy(staging));
+        var health = (await AccountsAsync()).Single(account => account.GetProperty("id").GetString() == work).GetProperty("health");
+        Assert.NotEqual("failing", health.GetProperty("state").GetString());
     }
 }

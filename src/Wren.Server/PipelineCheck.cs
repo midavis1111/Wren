@@ -5,7 +5,8 @@ namespace Wren.Server;
 /// <param name="Branch">The branch its source action builds.</param>
 /// <param name="Stages">How many stages it has.</param>
 /// <param name="Approval">One of its stages waits for approval.</param>
-public sealed record StoredPipeline(string Name, string Branch, int Stages, bool Approval);
+/// <param name="Beanstalk">Its Elastic Beanstalk deploy action (#65); null when it deploys another way.</param>
+public sealed record StoredPipeline(string Name, string Branch, int Stages, bool Approval, AwsBeanstalkTarget? Beanstalk = null);
 
 /// <summary>Why the last pipeline check of a repo failed, and when.</summary>
 /// <param name="Reason">accessDenied, signedOut, unreachable or profileNotFound.</param>
@@ -78,7 +79,7 @@ public sealed class PipelineCheck(RepoStore repos, AccountStore accounts, IAwsCr
         [.. pipelines
             .Select(pipeline => (pipeline, source: pipeline.Sources.FirstOrDefault(source => source.Repo.Equals(fullName, StringComparison.OrdinalIgnoreCase))))
             .Where(entry => entry.source is not null)
-            .Select(entry => new StoredPipeline(entry.pipeline.Name, entry.source!.Branch, entry.pipeline.Stages, entry.pipeline.Approval))];
+            .Select(entry => new StoredPipeline(entry.pipeline.Name, entry.source!.Branch, entry.pipeline.Stages, entry.pipeline.Approval, entry.pipeline.Beanstalk))];
 
     private async Task<AccountRead> readAsync(StoredAccount account, CancellationToken cancellationToken)
     {
