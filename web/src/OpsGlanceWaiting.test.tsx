@@ -178,5 +178,5 @@ test('a glance whose session leaves the board closes with a short line saying so
   rerender(view(boardWith([])));
 
   await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Glance/ })).toBeNull());
-  expect(screen.getByRole('status').textContent).toContain('Low-stock report: coordinator left the board, so its glance closed.');
+  expect(screen.getByText('Low-stock report: coordinator left the board, so its glance closed.').getAttribute('aria-live')).toBe('polite');
 });

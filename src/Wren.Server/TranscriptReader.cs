@@ -209,12 +209,14 @@ public sealed partial class TranscriptReader(GlanceOptions options)
     private sealed class RunTiming
     {
         private readonly Dictionary<string, DateTimeOffset?> _answeredAt = new(StringComparer.Ordinal);
-        private readonly List<double> _runs = [];
+        // Every finished run seen, newest first, by its command: which one counts is known only once the running one is.
+        private readonly List<(string Key, double Seconds)> _timed = [];
         private string? _runningKey;
-        private bool _toolSeen;
+
+        private IEnumerable<double> runs => _timed.Where(run => run.Key == _runningKey).Select(run => run.Seconds).Take(UsualRunsLimit);
 
         /// <summary>A tool is running and fewer than the most runs wanted have been timed.</summary>
-        public bool WantsMore => _runningKey is not null && _runs.Count < UsualRunsLimit;
+        public bool WantsMore => _runningKey is not null && runs.Count() < UsualRunsLimit;
 
         /// <summary>Whether the tool_use with this id has its result in a line seen so far (a newer line).</summary>
         public bool Answered(string id) => _answeredAt.ContainsKey(id);
@@ -228,17 +230,15 @@ public sealed partial class TranscriptReader(GlanceOptions options)
             {
                 if (block.ToolId is not { } id || block.Key is not { } key)
                     continue;
-                if (!_toolSeen)
+                // The running tool: the newest one still waiting on its result while the turn is live. Tools run side by
+                // side, so a newer one may already be done (review finding 3).
+                if (_runningKey is null && live && !Answered(id))
                 {
-                    // Only the newest tool_use can be running: one older still waiting was cut off.
-                    _toolSeen = true;
-                    if (live && !Answered(id))
-                        _runningKey = key;
+                    _runningKey = key;
                     continue;
                 }
-                if (key == _runningKey && _runs.Count < UsualRunsLimit && entry.At is { } start
-                    && _answeredAt.GetValueOrDefault(id) is { } end && end >= start)
-                    _runs.Add((end - start).TotalSeconds);
+                if (entry.At is { } start && _answeredAt.GetValueOrDefault(id) is { } end && end >= start)
+                    _timed.Add((key, (end - start).TotalSeconds));
             }
         }
 
@@ -247,9 +247,9 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         {
             if (_runningKey is null)
                 return null;
-            if (_runs.Count < UsualRunsNeeded)
+            var sorted = runs.Order().ToList();
+            if (sorted.Count < UsualRunsNeeded)
                 return FallbackUsualSeconds;
-            var sorted = _runs.Order().ToList();
             var middle = sorted.Count / 2;
             var median = sorted.Count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
             return (int)Math.Round(median);
@@ -464,11 +464,12 @@ public sealed partial class TranscriptReader(GlanceOptions options)
     private static string? stringOf(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
+    // Masked before it is cut (review finding 5): a secret the cut runs into would no longer look like one.
     private static string? clip(string? text, int limit)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
-        var trimmed = text.Trim();
+        var trimmed = SecretMask.Apply(text.Trim())!;
         return trimmed.Length <= limit ? trimmed : string.Concat(trimmed.AsSpan(0, limit - 1), "…");
     }
 

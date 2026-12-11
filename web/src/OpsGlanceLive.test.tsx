@@ -271,3 +271,23 @@ test('the quiet-minutes setting changes the 10', async () => {
   await waitFor(() => expect(band.textContent).toContain('running · usually about 2 min'));
   expect(band.getAttribute('data-stuck')).toBeNull();
 });
+
+test('a tool finishing while scrolled up is no new activity: the pill counts only new rows', async () => {
+  const before = feedOf([item('narration', { text: 'Running it.', at: ago(3) }), item('tool', { tool: 'Bash', label: 'Run it', at: ago(2), done: false })]);
+  const finished = feedOf([item('narration', { text: 'Running it.', at: ago(3) }), item('tool', { tool: 'Bash', label: 'Run it', at: ago(2), done: true })]);
+  const grown = feedOf([...finished.items, item('narration', { text: 'It passed.', at: ago(0.5) })]);
+  stubFetch({ [glanceUrl('s-1')]: [before, finished, grown] });
+  const { rerender } = render(view(boardWith([working])));
+  const glance = openGlance('Low-stock report: fix paging order');
+  await within(glance).findByText('Running it.');
+  sizeFeed(within(glance).getByRole('region', { name: 'Feed' }), 100);
+
+  rerender(view(boardWith([{ ...working, lastEventAt: ago(0.9) }])));
+  await waitFor(() => expect(within(glance).queryByText('Run it')).toBeTruthy(), { timeout: 3000 });
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  expect(within(glance).queryByRole('button', { name: /New activity/ })).toBeNull();
+
+  rerender(view(boardWith([{ ...working, lastEventAt: ago(0.8) }])));
+  const pill = await within(glance).findByRole('button', { name: /New activity/ }, { timeout: 3000 });
+  expect(pill.textContent).toContain('1 row');
+});

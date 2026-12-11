@@ -4316,3 +4316,10 @@ kbd {
   width: auto;
   max-width: 220px;
 }
+
+/* Empty until a glance closes itself: nothing shows, but the live region stays in place. */
+.ops-glance-left:empty {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}

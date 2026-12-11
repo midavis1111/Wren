@@ -19,7 +19,15 @@ public static partial class SecretMask
         var masked = GitHubToken().Replace(text, "${keep}" + Dots);
         masked = AwsAccessKey().Replace(masked, "${keep}" + Dots);
         masked = BearerToken().Replace(masked, "${keep}" + Dots);
-        return SecretPair().Replace(masked, "${keep}" + Dots);
+        masked = QuotedSecretPair().Replace(masked, match => keepName(match) + match.Groups["q"].Value + match.Groups["v"].Value + Dots);
+        return SecretPair().Replace(masked, match => keepName(match) + match.Groups["v"].Value + Dots);
+    }
+
+    // The match up to its value: the name and its = or :, as written.
+    private static string keepName(Match match)
+    {
+        var value = match.Groups["q"].Success ? match.Groups["q"] : match.Groups["v"];
+        return match.Value[..(value.Index - match.Index)];
     }
 
     /// <summary>A glance with every string it carries masked.</summary>
@@ -40,9 +48,19 @@ public static partial class SecretMask
     [GeneratedRegex(@"\b(?<keep>[Bb]earer\s+[A-Za-z0-9\-._~+/]{2})[A-Za-z0-9\-._~+/]{6,}=*", RegexOptions.CultureInvariant)]
     private static partial Regex BearerToken();
 
-    // password=, pwd:, secret=, api_key=, client_secret= and the like, with the value's first two characters kept.
+    // The names a secret's value follows: password, pwd, secret, api_key, access_key, auth_token, and any of those with a
+    // prefix (DB_PASSWORD, PGPASSWORD, OPENAI_API_KEY, AWS_SECRET_ACCESS_KEY); a bare "token" only with a prefix
+    // (GITHUB_TOKEN). A JSON key's closing quote may come before the = or :.
+    private const string SecretName =
+        @"(?<![A-Za-z0-9])(?:[A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token)|[A-Za-z0-9]+[_-]token)[""']?\s*[=:]\s*";
+
+    // A quoted value, masked to its closing quote: password="correct horse battery".
+    [GeneratedRegex(SecretName + @"(?<q>[""'])(?<v>[^""'\r\n]{0,2})[^""'\r\n]*(?=\k<q>)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex QuotedSecretPair();
+
+    // An unquoted value, masked to the next space or separator, its first two characters kept.
     [GeneratedRegex(
-        @"(?<keep>\b(?:password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\s*[""']?[^\s""'&;,•]{2})[^\s""'&;,]*",
+        SecretName + @"(?<v>[^\s""'&;,•]{2})[^\s""'&;,]*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecretPair();
 }

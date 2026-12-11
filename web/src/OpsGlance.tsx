@@ -165,6 +165,9 @@ function useFeed(session: SessionView): FeedState {
   const version = JSON.stringify(session);
   const lastRead = useRef(0);
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Each read's number: an answer older than one already shown is dropped (review finding 7).
+  const sent = useRef(0);
+  const shown = useRef(0);
   const current = useRef(session.id);
   current.current = session.id;
 
@@ -182,8 +185,10 @@ function useFeed(session: SessionView): FeedState {
     const read = () => {
       pending.current = null;
       lastRead.current = Date.now();
+      const number = ++sent.current;
       void readGlance(id).then((answer) => {
-        if (current.current !== id) return;
+        if (current.current !== id || number < shown.current) return;
+        shown.current = number;
         setFeed((shown) => (answer === null && typeof shown === 'object' ? shown : (answer ?? 'failed')));
       });
     };
@@ -393,7 +398,14 @@ function FeedBox({ feed, working, sessionId }: { feed: FeedState; working: boole
     shown.current = items;
     if (before !== null && JSON.stringify(before) === JSON.stringify(items)) return;
     if (before === null || atBottom.current) element.scrollTop = element.scrollHeight;
-    else setFresh((count) => count + Math.max(1, items.length - before.length));
+    else {
+      // Only rows written after the newest one shown are new: a tool finishing isn't (review finding 6).
+      const newest = Math.max(...before.map((item) => (item.at ? Date.parse(item.at) : -Infinity)));
+      const added = Number.isFinite(newest)
+        ? items.filter((item) => item.at !== null && Date.parse(item.at) > newest).length
+        : Math.max(0, items.length - before.length);
+      if (added > 0) setFresh((count) => count + added);
+    }
   }, [items]);
 
   const toBottom = () => {
@@ -429,8 +441,9 @@ function FeedBox({ feed, working, sessionId }: { feed: FeedState; working: boole
 }
 
 function Feed({ feed, working }: { feed: FeedState; working: boolean }) {
-  // Runs Mike opened or closed by hand, by where they start; any other is open only when it is the newest while Working.
-  const [toggled, setToggled] = useState<Map<number, boolean>>(new Map());
+  // Runs Mike opened or closed by hand, by their first row (stable across rereads and the 100-row cut); any other is open
+  // only when it is the newest while Working.
+  const [toggled, setToggled] = useState<Map<string, boolean>>(new Map());
   if (feed === 'loading') return <p className="ops-glance-none">Reading the transcript…</p>;
   if (feed === 'failed') return <p className="ops-glance-none">Couldn’t reach Wren to read this turn.</p>;
   if (feed === 'gone') return <p className="ops-glance-none">This session has left the board.</p>;
@@ -453,8 +466,8 @@ function Feed({ feed, working }: { feed: FeedState; working: boolean }) {
               <RunBlock
                 key={block.index}
                 items={block.items}
-                open={toggled.get(block.index) ?? (working && block.index === newestRun)}
-                onToggle={(open) => setToggled((current) => new Map(current).set(block.index, open))}
+                open={toggled.get(runKey(block.items)) ?? (working && block.index === newestRun)}
+                onToggle={(open) => setToggled((current) => new Map(current).set(runKey(block.items), open))}
                 working={working}
               />
             ),
@@ -463,6 +476,12 @@ function Feed({ feed, working }: { feed: FeedState; working: boolean }) {
       )}
     </>
   );
+}
+
+/** What names a run across rereads: its first row's time, tool and label. */
+function runKey(items: GlanceItem[]): string {
+  const first = items[0];
+  return `${first.at ?? ''}|${first.tool ?? ''}|${first.label ?? ''}`;
 }
 
 /** A run of tool rows: one grey line with its counts, opening to each row. */
@@ -520,8 +539,9 @@ function ToolRow({ item, running }: { item: GlanceItem; running: boolean }) {
       <span className="visually-hidden">{`${toolVerb(item.tool ?? '')} `}</span>
       <span className="ops-glance-tool-label">{item.label ?? toolWords(item.tool)}</span>
       {running && (
-        <span className="ops-glance-tool-running" aria-label="running">
+        <span className="ops-glance-tool-running">
           <RunningIcon size={15} />
+          <span className="visually-hidden"> running</span>
         </span>
       )}
     </li>

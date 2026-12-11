@@ -753,6 +753,8 @@ export function AskOverlays({
       </div>
       {glanced && (
         <Glance
+          // A new session's glance starts afresh: no runs opened by hand, no strip fit carried over (review finding 4).
+          key={glanced.session.id}
           session={glancedLive ?? glanced.session}
           repo={names.get(glanced.repo) ?? glanced.repo}
           now={now}
@@ -769,11 +771,10 @@ export function AskOverlays({
           }}
         />
       )}
-      {left && (
-        <p className="ops-glance-left" role="status">
-          {left}
-        </p>
-      )}
+      {/* Always there, so a screen reader hears the line when it is set (review finding 8). */}
+      <p className="ops-glance-left" aria-live="polite">
+        {left}
+      </p>
       {opened && openAsk && (
         <OpenCard
           ask={openAsk}

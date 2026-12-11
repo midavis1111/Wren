@@ -572,6 +572,62 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.DoesNotContain("PROMPT-MARKER", body);
     }
 
+    /// <summary>
+    /// Review findings 1, 2 and 5: prefixed names (DB_PASSWORD, OPENAI_API_KEY), JSON keys, quoted values with spaces,
+    /// and a token the 200-character label limit cuts are all masked.
+    /// </summary>
+    [Theory]
+    [InlineData("DB_PASSWORD=hunter2hunter", "hunter2hunter")]
+    [InlineData("PGPASSWORD=hunter2hunter", "hunter2hunter")]
+    [InlineData("OPENAI_API_KEY=sk-abcdefghijklmnop", "abcdefghijklmnop")]
+    [InlineData("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENG", "alrXUtnFEMIK7MDENG")]
+    [InlineData("GITHUB_TOKEN=abcdef0123456789", "cdef0123456789")]
+    [InlineData("{\"password\": \"hunter2hunter\"}", "hunter2hunter")]
+    [InlineData("\"api_key\":\"abc123abc123\"", "c123abc123")]
+    [InlineData("password=\"correct horse battery\"", "horse battery")]
+    public async Task Prefixed_json_and_quoted_secrets_are_masked(string secret, string hidden)
+    {
+        await sessionAsync("s-1", transcriptOf([userPrompt("Go."), assistantText($"Using {secret} now.", "end_turn")]));
+
+        using var response = await getAsync("/api/ops/glance?session=s-1");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain(hidden, body);
+        Assert.Contains("••••••••", body);
+    }
+
+    [Fact]
+    public async Task A_token_cut_by_the_label_limit_is_still_masked()
+    {
+        // The 199 characters kept before the "…" end 8 characters into the token.
+        var command = new string('x', 186) + " ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        await sessionAsync("s-1", transcriptOf([userPrompt("Go."), toolUse("Bash", new { command })]));
+
+        using var response = await getAsync("/api/ops/glance?session=s-1");
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain("cdefgh", body);
+    }
+
+    /// <summary>Review finding 3: a long command running beside a quicker tool that has finished is still the one running.</summary>
+    [Fact]
+    public async Task A_command_running_beside_a_finished_tool_still_has_its_usual_time()
+    {
+        var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
+        var lines = new List<string> { userPrompt("Run them.") };
+        lines.AddRange(commandRun("npm test --prefix web", start, 60));
+        lines.AddRange(commandRun("npm test --prefix web", start.AddMinutes(2), 60));
+        lines.AddRange(commandRun("npm test --prefix web", start.AddMinutes(4), 60));
+        lines.Add(toolUse("Bash", new { command = "npm test --prefix web" }, "toolu_long", start.AddMinutes(6)));
+        lines.Add(toolUse("Read", new { file_path = $@"{Cwd}\a.cs" }, "toolu_read", start.AddMinutes(6)));
+        lines.Add(toolResult(ToolResultMarker, "toolu_read", start.AddMinutes(6)));
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.Equal(60, glance.GetProperty("usualSeconds").GetInt32());
+    }
+
     [Fact]
     public async Task A_simulated_session_in_test_mode_gets_the_sample_turn()
     {
