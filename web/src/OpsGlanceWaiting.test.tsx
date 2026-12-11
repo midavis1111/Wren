@@ -180,3 +180,19 @@ test('a glance whose session leaves the board closes with a short line saying so
   await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Glance/ })).toBeNull());
   expect(screen.getByText('Low-stock report: coordinator left the board, so its glance closed.').getAttribute('aria-live')).toBe('polite');
 });
+
+test('the banner masks a secret in the command, which the open card still shows whole', () => {
+  const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+  stubFetch({ [glanceUrl('s-w')]: feedOf([]) });
+  render(view(boardWith([waiting], [{ ...permission, text: `curl -H "Authorization: token ${token}" -d '{"password": "hunter2 hunter"}' https://api.example.com` }])));
+
+  const glance = openGlance('Write the tests for this branch');
+  const banner = within(glance).getByRole('group', { name: 'Waiting on you' });
+  expect(banner.textContent).not.toContain(token.slice(6));
+  expect(banner.textContent).not.toContain('hunter');
+  expect(banner.textContent).toContain('ghp_ab••••••••');
+  expect(banner.textContent).toContain('"password": "hu••••••••"');
+
+  fireEvent.click(within(banner).getByRole('button', { name: 'Open to answer' }));
+  expect(screen.getByRole('dialog', { name: /in acme\/inventory$/ }).textContent).toContain(token);
+});

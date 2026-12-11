@@ -5,6 +5,7 @@ import { plainText, sessionTitle } from './opsModel';
 import { toolWords } from './asksModel';
 import { STATE_LABELS, taskProgress, type SessionDoing, type SessionView } from './sessionBoard';
 import { formatAge } from './time';
+import { maskSecrets } from './secretMask';
 import type { Layout } from './layout';
 
 /** What the feed is while open: being read, read, unknown to Wren, or Wren couldn't be reached. */
@@ -120,7 +121,8 @@ function AskBanner({ ask, now, onOpen }: { ask: AskView; now: Date; onOpen: () =
           <ArrowRightIcon size={18} />
         </button>
       </div>
-      <p className="ops-glance-ask-text">{ask.kind === 'permission' ? ask.text : plainText(ask.text)}</p>
+      {/* Masked here, as the feed is: the open card shows the command whole, beside Allow. */}
+      <p className="ops-glance-ask-text">{maskSecrets(ask.kind === 'permission' ? ask.text : plainText(ask.text))}</p>
       <p className="ops-glance-ask-note">Allow and Deny are on the Ask card. Nothing here answers it.</p>
     </div>
   );
