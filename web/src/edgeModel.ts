@@ -89,11 +89,13 @@ function pipelineLine(run: PipelineRun, now: Date): RunLine | null {
   const base = {
     kind: 'pipeline' as const,
     key: `pipeline:${run.name}`,
-    name: run.name,
+    name: run.configUpdate ? `${run.name} · Config update` : run.name,
     url: run.url ?? null,
     since: run.startedAt,
   };
   if (run.deploy) return deployLine(base, run, run.deploy, now);
+  // A config update that replaces no servers has no steps to show.
+  if (run.configUpdate) return { ...base, state: 'running', word: 'Updating', time: formatAge(elapsedMs(run.startedAt, now)), finishedAt: null };
   switch (run.status) {
     case 'running': {
       const stage = run.stageNumber ? run.stages[run.stageNumber - 1]?.name : undefined;
