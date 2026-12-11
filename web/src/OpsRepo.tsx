@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { AskStack, usePopupRepo } from './OpsAsks';
+import { AskStack, useOpenGlance, usePopupRepo } from './OpsAsks';
 import { AreaIcon, BackIcon, CheckIcon, CrossIcon, RunningIcon } from './icons';
 import { taskProgress, type Board, type TaskStep } from './sessionBoard';
 import type { Layout } from './layout';
@@ -84,6 +84,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
   const sessions = row ? shownSessions(row, board.failures) : [];
   const groups = byBranch(sessions);
   const popup = usePopupRepo() === repo;
+  const openGlance = useOpenGlance();
 
   const sessionsSection = (
     <section className="ops-section" aria-label="Claude sessions">
@@ -99,7 +100,7 @@ export function RepoPage({ board, repo, layout, now, streamDown, lostSince, feed
           <WorkLinks repo={repo} work={{ branch: group.branch, issue: group.issue, airtable: null }} />
           <ul className="ops-sessions" data-detail="true">
             {nestedOrder(group.sessions).map((item) => (
-              <SessionRow key={item.session.id} item={item} now={now}>
+              <SessionRow key={item.session.id} item={item} now={now} onOpen={openGlance ? () => openGlance(item.session.id, repo) : undefined}>
                 <SessionExtra item={item} />
               </SessionRow>
             ))}

@@ -18,6 +18,7 @@ import { askLabel, askTitle, isUserQuestion, nextOnStack, stackOf, toolWords } f
 import { EdgeLine } from './EdgeLine';
 import { columnNames, runLines } from './edgeModel';
 import type { Board, SessionView } from './sessionBoard';
+import type { Layout } from './layout';
 import { Glance } from './OpsGlance';
 import { NOT_CONNECTED, sessionTitle, type OpsFeeds } from './opsModel';
 
@@ -641,12 +642,15 @@ export function AskOverlays({
   feeds = NOT_CONNECTED,
   now,
   armAfterMs = ARM_MS,
+  layout = 'normal',
   children,
 }: {
   board: Board | null;
   feeds?: OpsFeeds;
   now: Date;
   armAfterMs?: number;
+  /** Which layout Ops is in: the glance fits itself to the strip's height (#76). */
+  layout?: Layout;
   children: ReactNode;
 }) {
   const seen = useRef<Set<string> | null>(null);
@@ -752,6 +756,7 @@ export function AskOverlays({
           session={glancedLive ?? glanced.session}
           repo={names.get(glanced.repo) ?? glanced.repo}
           now={now}
+          layout={layout}
           ask={glancedAsk}
           nested={glancedNested}
           onOpenAsk={(ask) => open(ask, glanced.repo)}
@@ -760,7 +765,7 @@ export function AskOverlays({
             const id = glanced.session.id;
             setGlanced((current) => (current?.session.id === id ? null : current));
             // Back to the row it opened from, once the board is reachable again.
-            requestAnimationFrame(() => document.getElementById(`session-${id}`)?.querySelector<HTMLElement>('.ops-session-line')?.focus());
+            requestAnimationFrame(() => document.getElementById(`session-${id}`)?.querySelector<HTMLElement>('[data-glance-opener]')?.focus());
           }}
         />
       )}

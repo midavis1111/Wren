@@ -109,6 +109,7 @@ export function SessionRow({ item, now, onOpen, children }: { item: ShownSession
     >
       <div
         className="ops-session-line"
+        data-glance-opener={onOpen ? true : undefined}
         role={onOpen ? 'button' : undefined}
         tabIndex={onOpen ? 0 : undefined}
         aria-label={onOpen ? `Glance at ${title}` : undefined}

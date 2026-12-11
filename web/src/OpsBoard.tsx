@@ -120,7 +120,7 @@ export interface OpsViewProps {
  */
 export function OpsView({ testMode = false, onLeaveTestMode, armAfterMs, ...screen }: OpsViewProps) {
   const overlays = (body: ReactNode) => (
-    <AskOverlays board={screen.board} feeds={screen.feeds} now={screen.now} armAfterMs={armAfterMs}>
+    <AskOverlays board={screen.board} feeds={screen.feeds} now={screen.now} layout={screen.layout} armAfterMs={armAfterMs}>
       {body}
     </AskOverlays>
   );

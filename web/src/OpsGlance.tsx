@@ -5,6 +5,7 @@ import { plainText, sessionTitle } from './opsModel';
 import { toolWords } from './asksModel';
 import { STATE_LABELS, taskProgress, type SessionDoing, type SessionView } from './sessionBoard';
 import { formatAge } from './time';
+import type { Layout } from './layout';
 
 /** What the feed is while open: being read, read, unknown to Wren, or Wren couldn't be reached. */
 type FeedState = 'loading' | GlanceFeed | 'gone' | 'failed';
@@ -20,6 +21,7 @@ export function Glance({
   session,
   repo,
   now,
+  layout = 'normal',
   ask = null,
   nested = [],
   onOpenAsk,
@@ -29,6 +31,8 @@ export function Glance({
   session: SessionView;
   repo: string;
   now: Date;
+  /** On the strip the glance fits itself to the height (#76). */
+  layout?: Layout;
   /** The session's open Ask (#75): a banner pointing to its open card. The glance answers nothing itself. */
   ask?: AskView | null;
   /** The sessions it started, each with its repo (#75). */
@@ -55,10 +59,18 @@ export function Glance({
   }, [onClose]);
 
   const read = typeof feed === 'object' ? feed : null;
+  const compact = useStripFit(card, layout, feed);
 
   return (
     <div className="ops-open-cover">
-      <section ref={card} className="ops-glance" role="dialog" aria-modal="true" aria-label={`Glance: ${title}`} data-state={session.state}>
+      <section ref={card} className="ops-glance"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Glance: ${title}`}
+        data-state={session.state}
+        data-layout={layout}
+        data-compact={layout === 'strip' ? compact : undefined}
+      >
         <header className="ops-glance-head">
           <div className="ops-glance-title-row">
             <h2 className="ops-glance-title">{title}</h2>
@@ -77,10 +89,10 @@ export function Glance({
           </div>
         </header>
         {ask && ask.state === 'open' && <AskBanner ask={ask} now={now} onOpen={() => onOpenAsk?.(ask)} />}
-        <NowBand session={session} feed={read} now={now} />
+        <NowBand session={session} feed={read} now={now} showSaid={compact < 1} />
         <div className="ops-glance-body">
           <div className="ops-glance-side">
-            <TaskList session={session} />
+            {compact < 2 ? <TaskList session={session} /> : <TaskPill session={session} />}
             {nested.length > 0 && <NestedList nested={nested} now={now} onGlance={onGlance} />}
           </div>
           <FeedBox feed={feed} working={session.state === 'working'} sessionId={session.id} />
@@ -191,7 +203,7 @@ function useFeed(session: SessionView): FeedState {
  * takes, and Claude's latest words with how long ago. Stuck (#72, Design's pick): past its usual time AND no new rows for
  * the quiet minutes, the band's clock, its line and its border turn amber.
  */
-function NowBand({ session, feed, now }: { session: SessionView; feed: GlanceFeed | null; now: Date }) {
+function NowBand({ session, feed, now, showSaid }: { session: SessionView; feed: GlanceFeed | null; now: Date; showSaid: boolean }) {
   const doing = session.state === 'working' ? (session.doing ?? null) : null;
   const items = feed?.items ?? [];
   const said = [...items].reverse().find((item) => item.kind === 'narration' || item.kind === 'reply') ?? null;
@@ -225,7 +237,7 @@ function NowBand({ session, feed, now }: { session: SessionView; feed: GlanceFee
           </span>
         )}
       </div>
-      {said?.text && (
+      {showSaid && said?.text && (
         <div className="ops-glance-said">
           <span className="ops-glance-said-label">{said.at ? `Said ${minutesOf(now.getTime() - new Date(said.at).getTime(), false)} ago` : 'Said'}</span>
           <span className="ops-glance-said-text">“{plainText(said.text)}”</span>
@@ -256,6 +268,39 @@ function idleWords(session: SessionView): string {
     case 'ended':
       return 'Ended';
   }
+}
+
+/** The task list folded to one pill on a short strip (#76): "Task 4 of 7"; nothing when it keeps none. */
+function TaskPill({ session }: { session: SessionView }) {
+  const progress = taskProgress(session.tasks);
+  if (!progress) return null;
+  return <span className="ops-glance-task-pill">{`Task ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`}</span>;
+}
+
+/** The feed needs at least this many pixels to be a readable stretch on the strip. */
+export const STRIP_FEED_MIN = 320;
+
+/**
+ * How far the glance has to give way on a short strip (#76): 0, all of it; 1, no "Said" line; 2, the task list folded
+ * to a pill too. Each step is taken only while the feed box is under {@link STRIP_FEED_MIN}; a resize starts again.
+ */
+function useStripFit(card: React.RefObject<HTMLElement | null>, layout: Layout, feed: FeedState): number {
+  const [level, setLevel] = useState(0);
+  const [size, setSize] = useState(0);
+  useEffect(() => {
+    const onResize = () => {
+      setLevel(0);
+      setSize((count) => count + 1);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  useLayoutEffect(() => {
+    if (layout !== 'strip' || level >= 2) return;
+    const box = card.current?.querySelector<HTMLElement>('.ops-glance-feed');
+    if (box && box.clientHeight < STRIP_FEED_MIN) setLevel(level + 1);
+  }, [card, layout, level, size, feed]);
+  return layout === 'strip' ? level : 0;
 }
 
 /** The task list by name, done steps ticked and the current one marked; or a line saying it keeps none. */

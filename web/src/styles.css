@@ -4233,3 +4233,86 @@ kbd {
   border: 1.5px solid var(--line);
   box-shadow: 0 10px 30px rgb(0 0 0 / 60%);
 }
+
+/* An Edge session box opens its glance on a tap (#76). */
+.edge-session-open {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.edge-session[data-opens] {
+  cursor: pointer;
+}
+
+.edge-session-open:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+/*
+ * The glance on the strip (#76): the limit is height. Tighter padding and type, 48px tap targets; the task list stays
+ * beside the feed, narrower. Too short still: "Said" goes first (compact 1), then the task list folds to a pill (2).
+ */
+.ops-glance[data-layout='strip'] {
+  max-width: none;
+  gap: 10px;
+  padding: 12px 18px;
+  border-radius: 14px;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-head {
+  flex-direction: row;
+  align-items: center;
+  gap: 18px;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-title-row {
+  flex: 1;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-title {
+  font-size: 22px;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-where {
+  order: -1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-now {
+  padding: 10px 14px;
+  gap: 4px;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-side {
+  width: 300px;
+}
+
+.ops-glance[data-layout='strip'] .ops-glance-run-line,
+.ops-glance[data-layout='strip'] .ops-glance-pill {
+  min-height: 48px;
+}
+
+.ops-glance-task-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+  background: var(--track);
+}
+
+.ops-glance[data-compact='2'] .ops-glance-side {
+  width: auto;
+  max-width: 220px;
+}
