@@ -19,7 +19,10 @@ import { EdgeLine } from './EdgeLine';
 import { columnNames, runLines } from './edgeModel';
 import type { Board, SessionView } from './sessionBoard';
 import { Glance } from './OpsGlance';
-import { NOT_CONNECTED, type OpsFeeds } from './opsModel';
+import { NOT_CONNECTED, sessionTitle, type OpsFeeds } from './opsModel';
+
+// How long the line saying a glance's session left the board stays.
+const LEFT_LINE_MS = 6000;
 
 // How long a refused card stays after its Ask has left the board, so the words on it are read.
 const REFUSED_STAYS_MS = 6_000;
@@ -712,6 +715,22 @@ export function AskOverlays({
   };
   // The glance follows its session on the board while it is there.
   const glancedLive = glanced ? (board?.repos.find((row) => row.repo === glanced.repo)?.sessions.find((session) => session.id === glanced.session.id) ?? null) : null;
+  // A glance whose session leaves the board closes itself, and says so (#75).
+  const [left, setLeft] = useState<string | null>(null);
+  useEffect(() => {
+    if (!glanced || !board || glancedLive) return;
+    setLeft(`${sessionTitle(glanced.session)} left the board, so its glance closed.`);
+    setGlanced(null);
+  }, [board, glanced, glancedLive]);
+  useEffect(() => {
+    if (left === null) return;
+    const timer = setTimeout(() => setLeft(null), LEFT_LINE_MS);
+    return () => clearTimeout(timer);
+  }, [left]);
+  const glancedAsk = glanced ? (entries.find(({ ask }) => ask.sessionId === glanced.session.id && ask.state === 'open')?.ask ?? null) : null;
+  const glancedNested = glanced
+    ? (board?.repos.flatMap((row) => row.sessions.filter((session) => session.parent?.id === glanced.session.id).map((session) => ({ session, repo: row.repo }))) ?? [])
+    : [];
   // Closed by id: an answer that lands late closes its own card or pop-up, never one opened since.
   const close = (id: string) => setOpened((current) => (current?.ask.id === id ? null : current));
   const closePopup = (id: string) => setPopup((current) => (current?.ask.id === id ? null : current));
@@ -733,6 +752,10 @@ export function AskOverlays({
           session={glancedLive ?? glanced.session}
           repo={names.get(glanced.repo) ?? glanced.repo}
           now={now}
+          ask={glancedAsk}
+          nested={glancedNested}
+          onOpenAsk={(ask) => open(ask, glanced.repo)}
+          onGlance={openGlance}
           onClose={() => {
             const id = glanced.session.id;
             setGlanced((current) => (current?.session.id === id ? null : current));
@@ -740,6 +763,11 @@ export function AskOverlays({
             requestAnimationFrame(() => document.getElementById(`session-${id}`)?.querySelector<HTMLElement>('.ops-session-line')?.focus());
           }}
         />
+      )}
+      {left && (
+        <p className="ops-glance-left" role="status">
+          {left}
+        </p>
       )}
       {opened && openAsk && (
         <OpenCard

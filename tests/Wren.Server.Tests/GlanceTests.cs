@@ -536,6 +536,42 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.Equal("ok", (await glanceAsync("sim-0002")).GetProperty("status").GetString());
     }
 
+    /// <summary>
+    /// A subagent (#75) is one tool row with its description: not done while it runs, done once its result is in. Its own
+    /// lines (a sidechain) never show.
+    /// </summary>
+    [Fact]
+    public async Task A_subagent_is_one_row_with_its_description_not_done_while_it_runs()
+    {
+        var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
+        var sidechain = line(new
+        {
+            isSidechain = true,
+            type = "assistant",
+            message = new { id = "msg_s", type = "message", role = "assistant", content = new object[] { new { type = "text", text = "SIDECHAIN-MARKER" } }, stop_reason = "tool_use" },
+            cwd = Cwd,
+        });
+        var lines = new List<string>
+        {
+            userPrompt("Coordinate the work."),
+            toolUse("Agent", new { description = "Review the glance diff", prompt = "PROMPT-MARKER", subagent_type = "general-purpose" }, "toolu_review", start),
+            toolResult(ToolResultMarker, "toolu_review", start.AddMinutes(3)),
+            toolUse("Agent", new { description = "Draw Q1 pop-up prototypes", prompt = "PROMPT-MARKER" }, "toolu_draw", start.AddMinutes(4)),
+            sidechain,
+        };
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        using var response = await getAsync("/api/ops/glance?session=s-1");
+        var body = await response.Content.ReadAsStringAsync();
+        var glance = JsonSerializer.Deserialize<JsonElement>(body);
+
+        Assert.Equal(["prompt: Coordinate the work.", "tool Agent: Review the glance diff", "tool Agent: Draw Q1 pop-up prototypes"], describe(glance));
+        var rows = glance.GetProperty("items").EnumerateArray().Skip(1).Select(item => item.GetProperty("done").GetBoolean()).ToArray();
+        Assert.Equal([true, false], rows);
+        Assert.DoesNotContain("SIDECHAIN-MARKER", body);
+        Assert.DoesNotContain("PROMPT-MARKER", body);
+    }
+
     [Fact]
     public async Task A_simulated_session_in_test_mode_gets_the_sample_turn()
     {

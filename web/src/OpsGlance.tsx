@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowRightIcon, BranchIcon, CheckIcon, ChevronDownIcon, ChevronIcon, CrossIcon, FileIcon, GlobeIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
-import { readGlance, type GlanceFeed, type GlanceItem } from './opsApi';
+import { ArrowRightIcon, BranchIcon, CheckIcon, ChevronDownIcon, ChevronIcon, CrossIcon, FileIcon, GlobeIcon, HandIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
+import { readGlance, type AskView, type GlanceFeed, type GlanceItem } from './opsApi';
 import { plainText, sessionTitle } from './opsModel';
 import { toolWords } from './asksModel';
 import { STATE_LABELS, taskProgress, type SessionDoing, type SessionView } from './sessionBoard';
@@ -16,7 +16,27 @@ type FeedState = 'loading' | GlanceFeed | 'gone' | 'failed';
  * stream; the feed is read from Wren by session id, and read again whenever the session changes on the board (#72). It
  * answers nothing. Closes on X or Esc; focus starts on Close.
  */
-export function Glance({ session, repo, now, onClose }: { session: SessionView; repo: string; now: Date; onClose: () => void }) {
+export function Glance({
+  session,
+  repo,
+  now,
+  ask = null,
+  nested = [],
+  onOpenAsk,
+  onGlance,
+  onClose,
+}: {
+  session: SessionView;
+  repo: string;
+  now: Date;
+  /** The session's open Ask (#75): a banner pointing to its open card. The glance answers nothing itself. */
+  ask?: AskView | null;
+  /** The sessions it started, each with its repo (#75). */
+  nested?: { session: SessionView; repo: string }[];
+  onOpenAsk?: (ask: AskView) => void;
+  onGlance?: (sessionId: string, repo: string) => void;
+  onClose: () => void;
+}) {
   const card = useRef<HTMLElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const feed = useFeed(session);
@@ -56,13 +76,63 @@ export function Glance({ session, repo, now, onClose }: { session: SessionView; 
             <span className="ops-glance-branch">{session.branch || 'detached'}</span>
           </div>
         </header>
+        {ask && ask.state === 'open' && <AskBanner ask={ask} now={now} onOpen={() => onOpenAsk?.(ask)} />}
         <NowBand session={session} feed={read} now={now} />
         <div className="ops-glance-body">
-          <TaskList session={session} />
+          <div className="ops-glance-side">
+            <TaskList session={session} />
+            {nested.length > 0 && <NestedList nested={nested} now={now} onGlance={onGlance} />}
+          </div>
           <FeedBox feed={feed} working={session.state === 'working'} sessionId={session.id} />
         </div>
       </section>
     </div>
+  );
+}
+
+/**
+ * A waiting session's open Ask (#75, board 7): what it wants and for how long, with one button to its open card. Allow
+ * and Deny stay on the card, beside the whole command.
+ */
+function AskBanner({ ask, now, onOpen }: { ask: AskView; now: Date; onOpen: () => void }) {
+  const wants = ask.kind === 'permission' ? toolWords(ask.tool).replace(/^Wants/, 'wants') : 'asks you a question';
+  return (
+    <div className="ops-glance-ask" role="group" aria-label="Waiting on you">
+      <div className="ops-glance-ask-line">
+        <HandIcon size={20} />
+        <span className="ops-glance-ask-what">{`Waiting on you: ${wants}`}</span>
+        <span className="ops-glance-ask-age">{`for ${ageOf(ask.openedAt, now)}`}</span>
+        <span className="spacer" />
+        <button type="button" className="ops-glance-ask-open" onClick={onOpen}>
+          Open to answer
+          <ArrowRightIcon size={18} />
+        </button>
+      </div>
+      <p className="ops-glance-ask-text">{ask.kind === 'permission' ? ask.text : plainText(ask.text)}</p>
+      <p className="ops-glance-ask-note">Allow and Deny are on the Ask card. Nothing here answers it.</p>
+    </div>
+  );
+}
+
+/** A coordinator's nested sessions (#75, board 10): title and state, each opening its own glance. */
+function NestedList({ nested, now, onGlance }: { nested: { session: SessionView; repo: string }[]; now: Date; onGlance?: (sessionId: string, repo: string) => void }) {
+  return (
+    <section className="ops-glance-nested" aria-label="Nested sessions">
+      <h3 className="ops-glance-tasks-head">
+        Sessions it started
+        <span className="ops-glance-tasks-count">{`${nested.length} · tap one for its glance`}</span>
+      </h3>
+      <ul aria-label="Sessions it started">
+        {nested.map(({ session, repo }) => (
+          <li key={session.id}>
+            <button type="button" className="ops-glance-nested-row" data-state={session.state} onClick={() => onGlance?.(session.id, repo)}>
+              <span className="ops-glance-nested-title">{sessionTitle(session)}</span>
+              <span className="ops-glance-nested-state">{`${STATE_LABELS[session.state]} · ${ageOf(session.stateSince, now)}`}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
