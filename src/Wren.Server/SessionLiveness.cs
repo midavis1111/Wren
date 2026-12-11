@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -189,6 +190,11 @@ public sealed class ClaudeSessionFiles : ISessionLiveness
         }
         catch (InvalidOperationException)
         {
+            return false;
+        }
+        catch (Win32Exception)
+        {
+            // Claude sessions run as Mike, so a process Wren may not open has a reused pid and isn't one of them.
             return false;
         }
     }
