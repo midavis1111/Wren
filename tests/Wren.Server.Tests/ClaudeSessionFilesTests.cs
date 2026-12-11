@@ -28,6 +28,22 @@ public sealed class ClaudeSessionFilesTests : IDisposable
         Assert.Equal(["live"], report.Alive);
     }
 
+    /// <summary>
+    /// A stale file whose pid Windows has reused for a process Wren may not open isn't a live session. Pid 4 is Windows'
+    /// own System process, which refuses to be opened.
+    /// </summary>
+    [Fact]
+    public void A_process_that_cant_be_opened_is_not_alive()
+    {
+        write(_live, $$"""{"pid":{{_live}},"sessionId":"live"}""");
+        write(4, """{"pid":4,"sessionId":"reused"}""");
+
+        var report = new ClaudeSessionFiles(_folder).Check();
+
+        Assert.Equal(LivenessStatus.Checked, report.Status);
+        Assert.Equal(["live"], report.Alive);
+    }
+
     /// <summary>A file padded with NULs after a rewrite still reads.</summary>
     [Fact]
     public void A_file_padded_with_nuls_still_reads()
