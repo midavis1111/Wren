@@ -113,8 +113,8 @@ public static class BeanstalkSteps
     /// <param name="events">Its events.</param>
     /// <param name="after">When this run's Deploy action started.</param>
     /// <param name="servers">
-    /// How many servers served when the update started, when known; null works it out from <paramref name="instances"/>,
-    /// and failing that reads single-server from the events.
+    /// How many servers served when the update started, when known; <paramref name="instances"/> counting more wins. Null
+    /// works it out from <paramref name="instances"/>, and failing that reads single-server from the events.
     /// </param>
     /// <param name="instances">The environment's instances now, for the server counts; null when not read.</param>
     /// <param name="history">Its past deploys, for the finish time; null for none.</param>
@@ -131,12 +131,15 @@ public static class BeanstalkSteps
 
         // New servers launched after the update started; the old ones before it, and those shut down since were old too.
         int? healthy = instances?.Count(instance => instance.LaunchedAt >= deploy.StartedAt && instance.HealthStatus == "Ok");
+        // A known count can have read too low: an old server leaves the instance list before its removal is logged. The
+        // larger of the two wins, so it grows back as the removals come in.
         var target = servers;
-        if (target is null && instances is not null && instances.Count(instance => instance.LaunchedAt < deploy.StartedAt) + (deploy.ShutDown ?? 0) is > 0 and var counted)
-            target = counted;
+        if (instances is not null && instances.Count(instance => instance.LaunchedAt < deploy.StartedAt) + (deploy.ShutDown ?? 0) is > 0 and var counted)
+            target = Math.Max(target ?? 0, counted);
 
-        // Unknown count: a deploy that switched over without a test server passing had only the one server.
-        var single = target == 1 || (target is null && deploy.Step >= 3 && deploy.Starts[1] is null);
+        // A test server passing means there were remaining servers, whatever the count says. Unknown count: a deploy
+        // that switched over without a test server passing had only the one server.
+        var single = deploy.Starts[1] is null && (target == 1 || (target is null && deploy.Step >= 3));
         var finishAt = finish(deploy, single, history, now);
         var view = new BeanstalkDeployView(
             environment, deploy.Step, Names[deploy.Step - 1], Names.Length, healthy, target, deploy.ShutDown, finishAt,
