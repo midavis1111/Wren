@@ -359,10 +359,11 @@ public sealed class AwsPipelineReader(
             return null;
         var instances = await reader.DescribeInstancesHealthAsync(target.Environment, cancellationToken);
 
-        // What this deploy has learned so far: the servers it started with, then its history, both read once.
+        // What this deploy has learned so far: the servers it started with, then its history, read once.
         var memo = _deploys.TryGetValue(target.Environment, out var known) && known.StartedAt == startedAt ? known : new DeployMemo(startedAt, null, null);
         var deploy = BeanstalkSteps.Read(target.Environment, events, after, memo.Target, instances)!;
-        memo = memo with { Target = memo.Target ?? deploy.Target };
+        // The read never counts fewer than the memo, so its count replaces the memo's (one read too low grows back).
+        memo = memo with { Target = deploy.Target ?? memo.Target };
         if (running && !deploy.Failed && deploy.FinishedAt is null)
         {
             if (memo.History is null)
@@ -378,7 +379,7 @@ public sealed class AwsPipelineReader(
 
     /// <summary>What one Beanstalk deploy has read that doesn't change while it runs, kept per environment.</summary>
     /// <param name="StartedAt">When its update started: a new one replaces this.</param>
-    /// <param name="Target">The servers serving when it started, from its first instance read (#67).</param>
+    /// <param name="Target">The servers serving when it started, from its first instance read (#67), raised when a later read counts more.</param>
     /// <param name="History">Its environment's past deploys, read once (#69).</param>
     private sealed record DeployMemo(DateTimeOffset StartedAt, int? Target, BeanstalkHistory? History);
 

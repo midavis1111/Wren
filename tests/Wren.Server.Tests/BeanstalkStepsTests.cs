@@ -212,6 +212,34 @@ public sealed class BeanstalkStepsTests
     public void A_known_server_count_is_the_target() =>
         Assert.Equal(3, ReadAt(ProductionDeploy, Production, ProductionDeployAction, "2026-12-10T14:11:09Z", [], servers: 3).Target);
 
+    /// <summary>
+    /// Admin, 2026-12-11: Wren started while the old servers were being terminated, when one had already left the
+    /// instance list but no "Removed instance" was logged yet, so it counted one server. A test server passed, so there
+    /// were remaining servers: it is never single-server.
+    /// </summary>
+    [Fact]
+    public void A_deploy_whose_test_server_passed_is_never_single_server()
+    {
+        var deploy = ReadAt(ProductionDeploy, Production, ProductionDeployAction, "2026-12-10T14:07:00Z",
+        [
+            Old("i-025c8d34a34247c27"),
+            Instance("i-0f20c98e71e14db09", "Ok", "2026-12-10T13:28:43Z"),
+            Instance("i-017562d3e5c92a32a", "Ok", "2026-12-10T13:47:42Z"),
+            Instance("i-066529f605a6693cf", "Ok", "2026-12-10T13:47:42Z"),
+        ]);
+        Assert.Equal("4 of 5 Live and cleaning up", $"{deploy.Step} of {deploy.Steps} {deploy.StepName}");
+    }
+
+    /// <summary>A remembered count that read too low grows as the old servers' removals are logged.</summary>
+    [Fact]
+    public void A_remembered_count_too_low_grows_with_the_removals() =>
+        Assert.Equal(3, ReadAt(ProductionDeploy, Production, ProductionDeployAction, "2026-12-10T14:14:09Z",
+        [
+            Instance("i-0f20c98e71e14db09", "Ok", "2026-12-10T13:28:43Z"),
+            Instance("i-017562d3e5c92a32a", "Ok", "2026-12-10T13:47:42Z"),
+            Instance("i-066529f605a6693cf", "Ok", "2026-12-10T13:47:42Z"),
+        ], servers: 1).Target);
+
     /// <summary>Without instance health, the counts aren't known.</summary>
     [Fact]
     public void Without_instance_health_the_counts_are_unknown()
