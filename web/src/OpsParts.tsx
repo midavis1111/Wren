@@ -543,6 +543,7 @@ function runStatus(run: PipelineRun, now: Date): string | null {
   const total = run.stages.length;
   switch (run.status) {
     case 'running':
+      if (run.configUpdate) return 'Config update';
       // A run with the deploy progress line says Deploying: "Stage 5 of 5" above "Step 2 of 5" would be two counts (walk #62, 10).
       if (run.deploy) return 'Deploying';
       return run.stageNumber ? `Stage ${run.stageNumber} of ${total}` : 'Running';

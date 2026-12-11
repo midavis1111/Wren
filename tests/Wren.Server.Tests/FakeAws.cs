@@ -71,6 +71,9 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
     /// <summary>Each Beanstalk environment's instances, as DescribeInstancesHealth gives them, by environment name (#67).</summary>
     public ConcurrentDictionary<string, AwsInstanceHealth[]> BeanstalkInstances { get; } = new();
 
+    /// <summary>Each Beanstalk environment's status, as DescribeEnvironments gives it, by environment name; Ready when not here.</summary>
+    public ConcurrentDictionary<string, string> BeanstalkStatuses { get; } = new();
+
     /// <summary>Every DescribeEvents call's environment and start time, in order: a history read reaches weeks back (#69).</summary>
     public ConcurrentQueue<(string Environment, DateTimeOffset Since)> BeanstalkEventReads { get; } = new();
 
@@ -146,6 +149,13 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
         {
             answer("elasticbeanstalk:DescribeInstancesHealth", environment);
             return Task.FromResult<IReadOnlyList<AwsInstanceHealth>>(aws.BeanstalkInstances.TryGetValue(environment, out var instances) ? instances : []);
+        }
+
+        public Task<IReadOnlyList<AwsEnvironment>> DescribeEnvironmentsAsync(IReadOnlyList<string> environments, CancellationToken cancellationToken)
+        {
+            answer("elasticbeanstalk:DescribeEnvironments", string.Join(",", environments));
+            return Task.FromResult<IReadOnlyList<AwsEnvironment>>([.. environments.Select(name =>
+                new AwsEnvironment(name, aws.BeanstalkStatuses.TryGetValue(name, out var status) ? status : "Ready", DateTimeOffset.UtcNow))]);
         }
 
         private IReadOnlyList<FakePipeline> definitions() => aws.Pipelines.TryGetValue(profile, out var found) ? found : [];

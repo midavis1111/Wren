@@ -386,6 +386,11 @@ export interface PipelineRun {
   url?: string;
   /** Where its Elastic Beanstalk deploy stands; absent or null for a pipeline that deploys another way, or before it starts. */
   deploy?: BeanstalkDeploy | null;
+  /**
+   * Not a pipeline run: Beanstalk updating the pipeline's environment by itself (a config change from the Console or
+   * the EB CLI), shown on the pipeline while it runs, with no stages or commit.
+   */
+  configUpdate?: boolean;
 }
 
 /** Where a pipeline's Elastic Beanstalk deploy stands (#65). */

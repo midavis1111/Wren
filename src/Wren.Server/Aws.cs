@@ -99,7 +99,16 @@ public interface IAwsReader
 
     /// <summary>Elastic Beanstalk DescribeInstancesHealth, every page: one environment's instances, old and new (#67).</summary>
     Task<IReadOnlyList<AwsInstanceHealth>> DescribeInstancesHealthAsync(string environment, CancellationToken cancellationToken);
+
+    /// <summary>Elastic Beanstalk DescribeEnvironments: the named environments' status, in one call, to find config updates.</summary>
+    Task<IReadOnlyList<AwsEnvironment>> DescribeEnvironmentsAsync(IReadOnlyList<string> environments, CancellationToken cancellationToken);
 }
+
+/// <summary>A Beanstalk environment, as DescribeEnvironments gives it.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Status">Launching, Updating, Ready, Terminating, Terminated, Aborting, LinkingFrom or LinkingTo.</param>
+/// <param name="UpdatedAt">When it last changed.</param>
+public sealed record AwsEnvironment(string Name, string Status, DateTimeOffset UpdatedAt);
 
 /// <summary>One Elastic Beanstalk event, as DescribeEvents gives it.</summary>
 /// <param name="At">When Beanstalk logged it.</param>
@@ -364,6 +373,22 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
             }
             while (!string.IsNullOrEmpty(next));
             return instances;
+        }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AwsEnvironment>> DescribeEnvironmentsAsync(IReadOnlyList<string> environments, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<AwsEnvironment>>("elasticbeanstalk:DescribeEnvironments", async () =>
+        {
+            using var beanstalk = new AmazonElasticBeanstalkClient(credentials, configure(new AmazonElasticBeanstalkConfig()));
+            var answer = await beanstalk.DescribeEnvironmentsAsync(new Beanstalk.DescribeEnvironmentsRequest
+            {
+                EnvironmentNames = [.. environments],
+                IncludeDeleted = false,
+            }, cancellationToken);
+            return [.. (answer.Environments ?? []).Select(item => new AwsEnvironment(
+                item.EnvironmentName ?? "",
+                item.Status?.Value ?? "",
+                item.DateUpdated is { } updated ? new DateTimeOffset(DateTime.SpecifyKind(updated, DateTimeKind.Utc)) : DateTimeOffset.UtcNow))];
         }, cancellationToken);
 
     // A deploy action whose provider is Elastic Beanstalk names its application and environment in its configuration.
