@@ -82,8 +82,8 @@ public static class OpsEndpoints
         if (!mode.SimulatedBoard.FolderOf(session).Known)
             return Results.NotFound();
         return Results.Ok(simulator.GlanceUnreadable(session)
-            ? new GlanceView(GlanceStatus.Unreadable, [], false, QuietMinutes: options.QuietMinutes)
-            : SecretMask.Apply(SimulatedGlance.At(clock.GetUtcNow(), options.QuietMinutes)));
+            ? new GlanceView(GlanceStatus.Unreadable, [], false, QuietSeconds: options.QuietSeconds)
+            : SecretMask.Apply(SimulatedGlance.At(clock.GetUtcNow(), options.QuietSeconds)));
     }
 
     // A session's recent events, from the real board, else test mode's; 404 for a session neither has heard from.

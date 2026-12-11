@@ -52,7 +52,8 @@ const feed: GlanceFeed = {
   ],
   earlierCut: false,
   usualSeconds: 120,
-  quietMinutes: 10,
+  quietSeconds: 600,
+  opening: null,
 };
 
 function stubFetch() {

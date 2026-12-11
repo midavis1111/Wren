@@ -204,7 +204,9 @@ test('a simulated session’s glance opens from its board card with the sample t
   await expect(glance).toBeVisible();
   await expect(glance.getByRole('button', { name: 'Close the glance' })).toBeFocused();
   const feed = glance.getByRole('list', { name: 'This turn' });
-  await expect(feed.getByRole('listitem').first()).toContainText('Add the low-stock report to the admin dashboard');
+  // The turn's prompt is in the header (walk item 11); the feed starts with what Claude did.
+  await expect(glance.locator('.ops-glance-turn')).toContainText('You: “Add the low-stock report to the admin dashboard');
+  await expect(feed.getByRole('listitem').first()).toContainText('start by reading how the dashboard builds');
   await expect(feed).toContainText('Found the report.');
   // Runs of tool rows are folded (#72): opening one shows its rows.
   await glance.getByRole('button', { name: /^Read 2 files, searched 1 pattern/ }).click();
@@ -251,6 +253,21 @@ for (const [layout, size, url] of [
     await expect(glance.getByRole('list', { name: 'This turn' })).toContainText('Found the report.');
     const box = (await glance.boundingBox())!;
     expect(box.width).toBeGreaterThan(1000);
+
+    // Walk item 18: the TEST DATA bar stays above the glance's dim, and the glance starts below it.
+    const marker = (await page.getByRole('status', { name: 'Test data' }).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(marker.y + marker.height);
+    const onTop = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.ops-test-marker') !== null, [marker.x + 20, marker.y + marker.height / 2]);
+    expect(onTop).toBe(true);
+    // Walk item 11: the title leads; repo, branch and the turn's prompt are on the line under it, never to its left.
+    const title = (await glance.locator('.ops-glance-title').boundingBox())!;
+    const where = (await glance.locator('.ops-glance-where').boundingBox())!;
+    expect(where.y).toBeGreaterThanOrEqual(title.y + title.height - 2);
+    await expect(glance.locator('.ops-glance-turn')).toContainText('You: “Add the low-stock report');
+    // Walk item 13: the running tool row runs the feed's full width, its spinner and clock at the right edge.
+    const feedBox = (await glance.getByRole('region', { name: 'Feed' }).boundingBox())!;
+    const running = (await glance.locator('.ops-glance-row[data-running]').first().boundingBox())!;
+    expect(running.x + running.width).toBeGreaterThan(feedBox.x + feedBox.width - 30);
     if (size.height === 720) {
       await expect(glance).toHaveAttribute('data-layout', 'strip');
       // Header, Now band and feed inside the window; the page itself doesn't scroll.

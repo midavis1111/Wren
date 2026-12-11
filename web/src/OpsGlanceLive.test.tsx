@@ -60,7 +60,8 @@ const feedOf = (items: GlanceItem[], fields: Partial<GlanceFeed> = {}): GlanceFe
   items,
   earlierCut: false,
   usualSeconds: null,
-  quietMinutes: 10,
+  quietSeconds: 600,
+  opening: null,
   ...fields,
 });
 
@@ -219,7 +220,7 @@ test('scrolled up, the position holds and a New activity pill scrolls down on a 
 });
 
 /** A command running `runFor` minutes, whose newest row was written `quietFor` minutes ago, usually 2 minutes. */
-function stuckCase(runFor: number, quietFor: number, quietMinutes = 10) {
+function stuckCase(runFor: number, quietFor: number, quietSeconds = 600) {
   const session = { ...working, doing: { tool: 'Bash', target: 'dotnet test tests/Inventory.Tests', since: ago(runFor) } };
   const feed = feedOf(
     [
@@ -227,7 +228,7 @@ function stuckCase(runFor: number, quietFor: number, quietMinutes = 10) {
       item('narration', { text: 'Running the report tests next.', at: ago(quietFor + 1) }),
       item('tool', { tool: 'Bash', label: 'Run the report tests', at: ago(quietFor), done: false }),
     ],
-    { usualSeconds: 120, quietMinutes },
+    { usualSeconds: 120, quietSeconds },
   );
   stubFetch({ [glanceUrl('s-1')]: [feed] });
   render(view(boardWith([session])));
@@ -251,7 +252,7 @@ test('past its usual time alone is not stuck', async () => {
   expect(band.getAttribute('data-stuck')).toBeNull();
 });
 
-test('no new rows for 10 minutes alone is not stuck', async () => {
+test('with a usual time, no new rows for 10 minutes alone is not stuck', async () => {
   const session = { ...working, doing: { tool: 'Bash', target: 'dotnet test', since: ago(1) } };
   stubFetch({
     [glanceUrl('s-1')]: [feedOf([item('narration', { text: 'Thinking it over.', at: ago(15) }), item('tool', { tool: 'Bash', label: 'Run it', at: ago(12), done: false })], { usualSeconds: 120 })],
@@ -264,8 +265,8 @@ test('no new rows for 10 minutes alone is not stuck', async () => {
   expect(band.getAttribute('data-stuck')).toBeNull();
 });
 
-test('the quiet-minutes setting changes the 10', async () => {
-  const glance = stuckCase(12, 11, 20);
+test('the quiet setting changes the 10 minutes', async () => {
+  const glance = stuckCase(12, 11, 20 * 60);
   const band = within(glance).getByRole('group', { name: 'Now' });
 
   await waitFor(() => expect(band.textContent).toContain('running · usually about 2 min'));

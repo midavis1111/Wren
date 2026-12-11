@@ -34,6 +34,7 @@ public static partial class SecretMask
     public static GlanceView Apply(GlanceView view) => view with
     {
         Items = [.. view.Items.Select(item => item with { Text = Apply(item.Text), Label = Apply(item.Label) })],
+        Opening = view.Opening is { } opening ? opening with { Text = Apply(opening.Text) } : null,
     };
 
     // ghp_, gho_, ghu_, ghs_, ghr_ and fine-grained github_pat_ tokens: the prefix and two characters kept.

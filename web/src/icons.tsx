@@ -207,6 +207,17 @@ export function BranchIcon({ size }: { size: number }) {
   );
 }
 
+/** A glance with no feed: the transcript couldn't be read (walk item 16). */
+export function EyeOffIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size} strokeWidth={1.8}>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-3 3.8" />
+      <path d="M6.6 6.6A17 17 0 0 0 2.5 12S6 19 12 19a9.6 9.6 0 0 0 5.4-1.6" />
+    </Icon>
+  );
+}
+
 /** AWS, in Settings: the cloud. */
 export function CloudIcon({ size }: { size: number }) {
   return (

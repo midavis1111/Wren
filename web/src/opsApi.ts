@@ -241,11 +241,16 @@ export interface GlanceFeed {
   earlierCut: boolean;
   /**
    * How long the tool still running usually takes, in seconds (#72): the median of the same command's earlier runs in
-   * the transcript, or 300 with fewer than 3. Null when no tool is running.
+   * the transcript. Null when no tool is running, and with fewer than 3 earlier runs (D1): no "usually" then.
    */
   usualSeconds: number | null;
-  /** How long with no new rows, past the usual time, before the glance shows the session stuck (a Wren setting). */
-  quietMinutes: number;
+  /**
+   * How long with no new rows, in seconds, while a tool runs (and is past its usual time, when it has one), before the
+   * glance shows the session stuck: 600 unless a Wren setting says otherwise.
+   */
+  quietSeconds: number;
+  /** The prompt that opened the turn, for the header (walk item 11), even when its rows were cut; null when unknown. */
+  opening: GlanceItem | null;
 }
 
 /** One row of the feed. A tool's result is never sent. */

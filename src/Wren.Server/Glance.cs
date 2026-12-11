@@ -68,10 +68,21 @@ public sealed record GlanceItem(
 /// <param name="EarlierCut">The turn has earlier rows than these that weren't read: past 100 rows, or past the byte bound.</param>
 /// <param name="UsualSeconds">
 /// How long the tool still running usually takes (#72): the median of the same command's earlier runs in the transcript
-/// (the tool and a command's first two words), or 5 minutes with fewer than 3. Null when no tool is running.
+/// (the tool and a command's first two words). Null when no tool is running, and with fewer than 3 earlier runs (D1): no
+/// "usually" is shown then, and stuck rests on <paramref name="QuietSeconds"/> alone.
 /// </param>
-/// <param name="QuietMinutes">
-/// How long with no new rows, while the running tool is past its usual time, before the glance shows it stuck
-/// (<c>Wren:Ops:GlanceQuietMinutes</c>, 10 by default).
+/// <param name="QuietSeconds">
+/// How long with no new rows, while a tool runs (and is past its usual time, when it has one), before the glance shows
+/// it stuck: 10 minutes by default (<see cref="GlanceOptions"/>).
 /// </param>
-public sealed record GlanceView(GlanceStatus Status, IReadOnlyList<GlanceItem> Items, bool EarlierCut, int? UsualSeconds = null, int QuietMinutes = 0);
+/// <param name="Opening">
+/// The prompt that opened the turn, for the glance's header (walk item 11): found even when the turn's rows were cut
+/// past 100; null when the turn began before the byte bound, and when unreadable.
+/// </param>
+public sealed record GlanceView(
+    GlanceStatus Status,
+    IReadOnlyList<GlanceItem> Items,
+    bool EarlierCut,
+    int? UsualSeconds = null,
+    int QuietSeconds = 0,
+    GlanceItem? Opening = null);

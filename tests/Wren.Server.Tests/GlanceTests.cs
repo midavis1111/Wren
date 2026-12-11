@@ -98,6 +98,40 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.Equal("tool Read: f51.cs", items[0]);
         Assert.Equal("tool Read: f150.cs", items[^1]);
         Assert.True(glance.GetProperty("earlierCut").GetBoolean());
+        // The turn's prompt is past the 100 rows, but the header still says what it was asked (walk item 11).
+        var opening = glance.GetProperty("opening");
+        Assert.Equal("Read every file.", opening.GetProperty("text").GetString());
+        Assert.False(opening.GetProperty("quiet").GetBoolean());
+    }
+
+    /// <summary>Walk item 11: a turn another session's message opened names it as one in its opening, past the cut too.</summary>
+    [Fact]
+    public async Task A_cut_turn_opened_by_another_session_s_message_has_a_quiet_opening()
+    {
+        var lines = new List<string> { userPrompt("An earlier turn."), assistantText("Done.", "end_turn"), userPrompt("<cross-session-message from=\"x\">Go on.</cross-session-message>") };
+        foreach (var index in Enumerable.Range(1, 120))
+        {
+            lines.Add(toolUse("Read", new { file_path = $@"{Cwd}\f{index}.cs" }));
+            lines.Add(toolResult($"{ToolResultMarker} {index}"));
+        }
+        await sessionAsync("s-1", transcriptOf(lines));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.True(glance.GetProperty("earlierCut").GetBoolean());
+        Assert.True(glance.GetProperty("opening").GetProperty("quiet").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, glance.GetProperty("opening").GetProperty("text").ValueKind);
+    }
+
+    /// <summary>A turn read whole has its prompt as its opening too; one whose prompt is past the byte bound has none.</summary>
+    [Fact]
+    public async Task A_whole_turn_s_opening_is_its_prompt()
+    {
+        await sessionAsync("s-1", transcriptOf([userPrompt("Fix the report."), assistantText("On it.")]));
+
+        var glance = await glanceAsync("s-1");
+
+        Assert.Equal("Fix the report.", glance.GetProperty("opening").GetProperty("text").GetString());
     }
 
     /// <summary>
@@ -149,6 +183,7 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.Equal("ok", glance.GetProperty("status").GetString());
         Assert.True(glance.GetProperty("earlierCut").GetBoolean());
         Assert.Equal(["narration: Still working."], describe(glance));
+        Assert.Equal(JsonValueKind.Null, glance.GetProperty("opening").ValueKind);
     }
 
     /// <summary>
@@ -360,8 +395,9 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.Equal(start.AddMinutes(50), running.GetProperty("at").GetDateTimeOffset());
     }
 
+    /// <summary>D1: with fewer than 3 earlier runs there is no usual time at all; stuck then rests on the quiet time alone.</summary>
     [Fact]
-    public async Task A_command_with_fewer_than_three_earlier_runs_is_usually_five_minutes()
+    public async Task A_command_with_fewer_than_three_earlier_runs_has_no_usual_time()
     {
         var start = DateTimeOffset.Parse("2026-12-10T12:00:00Z");
         var lines = new List<string> { userPrompt("Run them.") };
@@ -372,7 +408,8 @@ public sealed class GlanceTests : IAsyncLifetime
 
         var glance = await glanceAsync("s-1");
 
-        Assert.Equal(300, glance.GetProperty("usualSeconds").GetInt32());
+        Assert.Equal(JsonValueKind.Null, glance.GetProperty("usualSeconds").ValueKind);
+        Assert.False(glance.GetProperty("items").EnumerateArray().Last().GetProperty("done").GetBoolean());
     }
 
     /// <summary>A turn with no tool still running has no usual time: nothing can be stuck.</summary>
@@ -391,20 +428,28 @@ public sealed class GlanceTests : IAsyncLifetime
         Assert.True(glance.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("kind").GetString() == "tool").GetProperty("done").GetBoolean());
     }
 
-    /// <summary>How long with no new rows before a running tool past its usual time counts as stuck: 10 minutes, one setting.</summary>
-    [Fact]
-    public async Task The_quiet_minutes_are_ten_by_default_and_follow_the_setting()
+    /// <summary>
+    /// How long with no new rows before a running tool counts as stuck: 10 minutes by default, sent in seconds. The minutes
+    /// setting changes it; the seconds setting, for a walk that can't wait minutes (20 seconds), wins over both.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, 600)]
+    [InlineData("25", null, 1500)]
+    [InlineData(null, "20", 20)]
+    [InlineData("25", "20", 20)]
+    [InlineData("0", "-5", 600)]
+    public async Task The_quiet_time_is_ten_minutes_by_default_and_follows_the_settings(string? minutes, string? seconds, int expected)
     {
-        await sessionAsync("s-1", fixture("glance-midturn.jsonl"));
-        Assert.Equal(10, (await glanceAsync("s-1")).GetProperty("quietMinutes").GetInt32());
-
         var other = new RunningServer
         {
             DataFolder = RunningServer.NewDataFolder(),
             Configure = builder =>
             {
                 builder.Configuration["Wren:Ops:ProjectsFolder"] = _projects;
-                builder.Configuration["Wren:Ops:GlanceQuietMinutes"] = "25";
+                if (minutes is not null)
+                    builder.Configuration["Wren:Ops:GlanceQuietMinutes"] = minutes;
+                if (seconds is not null)
+                    builder.Configuration["Wren:Ops:GlanceQuietSeconds"] = seconds;
             },
         };
         await other.InitializeAsync();
@@ -413,7 +458,43 @@ public sealed class GlanceTests : IAsyncLifetime
             await sessionAsync(other, "s-1", fixture("glance-midturn.jsonl"));
             using var response = await other.GetAsync("/api/ops/glance?session=s-1", configure: request => request.Headers.Add("Sec-Fetch-Site", "same-origin"));
             var glance = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
-            Assert.Equal(25, glance.GetProperty("quietMinutes").GetInt32());
+            Assert.Equal(expected, glance.GetProperty("quietSeconds").GetInt32());
+            Assert.False(glance.TryGetProperty("quietMinutes", out _));
+        }
+        finally
+        {
+            await other.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The walk's stuck case (#77): a real transcript with a command running and no earlier runs of it has no usual time,
+    /// and the quiet seconds come through, so the glance turns amber on no new rows alone.
+    /// </summary>
+    [Fact]
+    public async Task A_walk_host_with_20_quiet_seconds_sends_them_with_no_usual_time_for_a_new_command()
+    {
+        var other = new RunningServer
+        {
+            DataFolder = RunningServer.NewDataFolder(),
+            Configure = builder =>
+            {
+                builder.Configuration["Wren:Ops:ProjectsFolder"] = _projects;
+                builder.Configuration["Wren:Ops:GlanceQuietSeconds"] = "20";
+            },
+        };
+        await other.InitializeAsync();
+        try
+        {
+            var start = DateTimeOffset.UtcNow.AddSeconds(-45);
+            await sessionAsync(other, "s-1", transcriptOf([userPrompt("Run the suite."), toolUse("Bash", new { command = "dotnet test Wren.slnx" }, "toolu_running", start)]));
+            using var response = await other.GetAsync("/api/ops/glance?session=s-1", configure: request => request.Headers.Add("Sec-Fetch-Site", "same-origin"));
+            var glance = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
+            Assert.Equal(20, glance.GetProperty("quietSeconds").GetInt32());
+            Assert.Equal(JsonValueKind.Null, glance.GetProperty("usualSeconds").ValueKind);
+            var running = glance.GetProperty("items").EnumerateArray().Last();
+            Assert.False(running.GetProperty("done").GetBoolean());
+            Assert.Equal(start, running.GetProperty("at").GetDateTimeOffset());
         }
         finally
         {
@@ -639,9 +720,10 @@ public sealed class GlanceTests : IAsyncLifetime
         var glance = await glanceAsync("sim-0001");
 
         Assert.Equal("ok", glance.GetProperty("status").GetString());
-        var sample = SimulatedGlance.At(DateTimeOffset.UtcNow, 10);
+        var sample = SimulatedGlance.At(DateTimeOffset.UtcNow, 600);
         Assert.Equal(sample.Items.Count, glance.GetProperty("items").GetArrayLength());
         Assert.Equal("prompt: " + sample.Items[0].Text, describe(glance)[0]);
+        Assert.Equal(sample.Items[0].Text, glance.GetProperty("opening").GetProperty("text").GetString());
         Assert.Equal(120, glance.GetProperty("usualSeconds").GetInt32());
     }
 

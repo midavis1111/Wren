@@ -1164,6 +1164,18 @@ kbd {
 .ops-test-body {
   flex: 1;
   min-height: 0;
+  /* The glance and the open card cover this, not the test-data bar above it (walk item 18): the body holds them, and
+     the screen scrolls inside it rather than with them. */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ops-test-body > .ops-overlaid {
+  display: block;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -3614,6 +3626,10 @@ kbd {
   box-shadow: 0 30px 80px rgb(0 0 0 / 70%);
 }
 
+.ops-glance[data-waiting] {
+  border-color: var(--waiting);
+}
+
 .ops-glance-head {
   display: flex;
   flex-direction: column;
@@ -3674,19 +3690,39 @@ kbd {
   display: flex;
   align-items: center;
   gap: 14px;
-  flex-wrap: wrap;
+  min-width: 0;
   font-size: 15px;
   color: var(--muted);
 }
 
 .ops-glance-repo {
+  flex-shrink: 0;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .ops-glance-branch {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 14px;
   color: var(--faint);
+  white-space: nowrap;
+}
+
+/* The turn's prompt (walk item 11): one line, cut with an ellipsis rather than wrapping the header taller. */
+.ops-glance-turn {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops-glance-turn-prompt {
+  color: var(--text);
 }
 
 .ops-glance-now {
@@ -3771,7 +3807,8 @@ kbd {
 }
 
 .ops-glance-now[data-stuck] .ops-glance-now-clock,
-.ops-glance-now[data-stuck] .ops-glance-now-usual {
+.ops-glance-now[data-stuck] .ops-glance-now-usual,
+.ops-glance-now[data-stuck] .ops-glance-said-label {
   color: var(--waiting);
 }
 
@@ -3970,8 +4007,17 @@ kbd {
 
 .ops-glance-tool-running {
   display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
   margin-top: 1px;
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.ops-glance-feed[data-stuck] .ops-glance-tool-running {
+  color: var(--waiting);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -4001,26 +4047,14 @@ kbd {
 .ops-glance-row {
   font-size: 16px;
   line-height: 1.45;
-  max-width: 1180px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.ops-glance-row[data-kind='prompt'] {
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1.5px solid var(--line);
-}
-
-.ops-glance-row[data-kind='prompt'][data-quiet] {
-  color: var(--muted);
-  font-style: italic;
-}
-
-.ops-glance-you {
-  font-weight: 700;
-  color: var(--muted);
+/* Rows and boxes run the feed's full width (walk item 13); only the words inside are capped, for reading. */
+.ops-glance-row-text {
+  display: block;
+  max-width: 1180px;
 }
 
 .ops-glance-row[data-kind='tool'] {
@@ -4060,15 +4094,82 @@ kbd {
   text-align: center;
 }
 
-.ops-glance-none,
-.ops-glance-cant {
+.ops-glance-none {
   margin: 0;
   font-size: 15px;
   color: var(--muted);
 }
 
-.ops-glance-cant {
-  color: var(--text);
+/* Can't read (walk item 16, board 5): a red dashed banner where the Now band goes. */
+.ops-glance-cant-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1.5px dashed var(--status-failed);
+  background: rgb(255 123 107 / 6%);
+}
+
+.ops-glance-cant-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--status-failed);
+}
+
+.ops-glance-cant-line .icon {
+  flex-shrink: 0;
+}
+
+.ops-glance-cant-what {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.ops-glance-cant-tried {
+  font-size: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.ops-glance-cant-note {
+  margin: 0;
+  padding-left: 36px;
+  font-size: 15px;
+  color: var(--muted);
+}
+
+/* No feed: a hatched, red-dashed panel in the feed's place, so it never reads as an empty turn. */
+.ops-glance-nofeed {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1.5px dashed rgb(255 123 107 / 50%);
+  background: repeating-linear-gradient(135deg, transparent 0 14px, rgb(255 123 107 / 4%) 14px 28px);
+  text-align: center;
+}
+
+.ops-glance-nofeed .icon {
+  color: var(--status-failed);
+}
+
+.ops-glance-nofeed-what {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.ops-glance-nofeed-note {
+  font-size: 15px;
+  color: var(--muted);
 }
 
 .ops-session[data-opens] {
@@ -4112,20 +4213,31 @@ kbd {
 }
 
 .ops-glance-ask-open {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-height: 48px;
   padding: 0 18px;
   border-radius: 12px;
-  border: 0;
+  /* Outlined in text color, never filled amber, so it can't be taken for Allow (walk item 14). */
+  border: 2px solid var(--text);
   font: inherit;
   font-size: 16px;
   font-weight: 800;
-  color: var(--bg);
-  background: var(--waiting);
+  color: var(--text);
+  background: transparent;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.ops-glance-ask-open:hover {
+  background: rgb(233 235 241 / 8%);
+}
+
+/* A Your turn band's button sits at the right, on the line with "Done, your turn" (walk item 15). */
+.ops-glance-now-line:has(.ops-glance-ask-open) {
+  align-items: center;
 }
 
 .ops-glance-ask-open:focus-visible {
@@ -4179,15 +4291,24 @@ kbd {
   gap: 6px;
 }
 
-.ops-glance-nested-row {
-  display: flex;
+/* The label on one line, its small text on the line under it ("2 · tap one for its glance"), never side by side. */
+.ops-glance-nested-head {
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 0;
+  white-space: nowrap;
+}
+
+/* Each row (walk item 17): a spinner or dot in its state's color, the title, state and age, a chevron. A long title
+   wraps to a second line rather than being cut; the icons, state and age stay on its first line. */
+.ops-glance-nested-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   width: 100%;
   min-height: 48px;
-  padding: 6px 12px;
-  border-radius: 10px;
+  padding: 13px 12px;
+  border-radius: 12px;
   font: inherit;
   text-align: left;
   color: var(--text);
@@ -4196,20 +4317,63 @@ kbd {
   cursor: pointer;
 }
 
+.ops-glance-nested-row .icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.ops-glance-nested-row > .icon:last-child {
+  color: var(--muted);
+}
+
+.ops-glance-nested-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  margin: 5px 3px 0;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.ops-glance-nested-row[data-state='needsYou'] {
+  border-color: var(--waiting);
+}
+
+.ops-glance-nested-row[data-state='needsYou'] .ops-glance-nested-dot {
+  background: var(--waiting);
+}
+
+.ops-glance-nested-row[data-state='ended'] .ops-glance-nested-dot {
+  background: var(--faint);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ops-glance-nested-row[data-state='working'] > .icon:first-child {
+    animation: ops-glance-spin 1.4s linear infinite;
+  }
+}
+
 .ops-glance-nested-row:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
 
 .ops-glance-nested-title {
+  flex: 1;
+  min-width: 0;
   font-size: 15px;
   font-weight: 700;
+  line-height: 20px;
   overflow-wrap: anywhere;
 }
 
 .ops-glance-nested-state {
+  flex-shrink: 0;
   font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .ops-glance-nested-row[data-state='needsYou'] .ops-glance-nested-state {
@@ -4264,24 +4428,19 @@ kbd {
 }
 
 .ops-glance[data-layout='strip'] .ops-glance-head {
-  flex-direction: row;
-  align-items: center;
-  gap: 18px;
-}
-
-.ops-glance[data-layout='strip'] .ops-glance-title-row {
-  flex: 1;
+  gap: 2px;
 }
 
 .ops-glance[data-layout='strip'] .ops-glance-title {
   font-size: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .ops-glance[data-layout='strip'] .ops-glance-where {
-  order: -1;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
+  font-size: 16px;
 }
 
 .ops-glance[data-layout='strip'] .ops-glance-now {
@@ -4315,6 +4474,12 @@ kbd {
 .ops-glance[data-compact='2'] .ops-glance-side {
   width: auto;
   max-width: 220px;
+}
+
+/* A coordinator's glance on the Edge (walk item 17, board 7): the side widens so nested titles read in full. */
+.ops-glance[data-layout='strip'] .ops-glance-side[data-nested] {
+  width: 560px;
+  max-width: none;
 }
 
 /* Empty until a glance closes itself: nothing shows, but the live region stays in place. */

@@ -28,11 +28,11 @@ public static class SimulatedGlance
 
     /// <summary>
     /// The sample turn as of <paramref name="now"/>: a prompt, then narration and tool rows in order, the last command still
-    /// running (no reply yet), usually 2 minutes.
+    /// running (no reply yet), usually 2 minutes. Its opening is the prompt.
     /// </summary>
-    public static GlanceView At(DateTimeOffset now, int quietMinutes) => new(GlanceStatus.Ok,
-        [.. Rows.Select(row => row.Item with { At = now.AddSeconds(-row.SecondsAgo) })],
-        false,
-        UsualSeconds: 120,
-        QuietMinutes: quietMinutes);
+    public static GlanceView At(DateTimeOffset now, int quietSeconds)
+    {
+        GlanceItem[] items = [.. Rows.Select(row => row.Item with { At = now.AddSeconds(-row.SecondsAgo) })];
+        return new(GlanceStatus.Ok, items, false, UsualSeconds: 120, QuietSeconds: quietSeconds, Opening: items[0]);
+    }
 }

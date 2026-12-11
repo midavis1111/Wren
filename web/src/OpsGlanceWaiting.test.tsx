@@ -70,7 +70,7 @@ const item = (kind: GlanceItem['kind'], fields: Partial<GlanceItem> = {}): Glanc
   ...fields,
 });
 
-const feedOf = (items: GlanceItem[]): GlanceFeed => ({ status: 'ok', items, earlierCut: false, usualSeconds: null, quietMinutes: 10 });
+const feedOf = (items: GlanceItem[]): GlanceFeed => ({ status: 'ok', items, earlierCut: false, usualSeconds: null, quietSeconds: 600, opening: null });
 
 function stubFetch(feeds: Record<string, GlanceFeed>) {
   vi.stubGlobal(

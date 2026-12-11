@@ -10,25 +10,30 @@ namespace Wren.Server;
 /// The only folder a glance reads a transcript from, with environment variables expanded; the user's
 /// <c>%USERPROFILE%\.claude\projects</c> by default.
 /// </param>
-/// <param name="QuietMinutes">
-/// From <c>Wren:Ops:GlanceQuietMinutes</c> (#72): how long with no new rows, while the running tool is past its usual
-/// time, before a glance shows the session stuck. 10 by default.
+/// <param name="QuietSeconds">
+/// How long with no new rows, while a tool runs (and is past its usual time, when it has one), before a glance shows the
+/// session stuck (#72, D1). 10 minutes by default; <c>Wren:Ops:GlanceQuietMinutes</c> sets it in minutes, and
+/// <c>Wren:Ops:GlanceQuietSeconds</c>, for a walk host that can't wait minutes, in seconds, winning over both.
 /// </param>
-public sealed record GlanceOptions(string ProjectsFolder, int QuietMinutes = GlanceOptions.DefaultQuietMinutes)
+public sealed record GlanceOptions(string ProjectsFolder, int QuietSeconds = GlanceOptions.DefaultQuietSeconds)
 {
-    /// <summary>The quiet minutes when the setting is missing or not a positive number.</summary>
-    public const int DefaultQuietMinutes = 10;
+    /// <summary>The quiet time when neither setting is a positive number: 10 minutes.</summary>
+    public const int DefaultQuietSeconds = 10 * 60;
 
-    /// <summary>Reads <c>Wren:Ops:ProjectsFolder</c> and <c>Wren:Ops:GlanceQuietMinutes</c>, filling in the defaults.</summary>
+    /// <summary>
+    /// Reads <c>Wren:Ops:ProjectsFolder</c>, <c>Wren:Ops:GlanceQuietSeconds</c> and <c>Wren:Ops:GlanceQuietMinutes</c>,
+    /// filling in the defaults.
+    /// </summary>
     public static GlanceOptions From(IConfiguration configuration)
     {
         var folder = configuration.GetValue<string?>("Wren:Ops:ProjectsFolder");
-        var quiet = configuration.GetValue<int?>("Wren:Ops:GlanceQuietMinutes");
+        var seconds = configuration.GetValue<int?>("Wren:Ops:GlanceQuietSeconds");
+        var minutes = configuration.GetValue<int?>("Wren:Ops:GlanceQuietMinutes");
         return new GlanceOptions(
             string.IsNullOrWhiteSpace(folder)
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects")
                 : Environment.ExpandEnvironmentVariables(folder),
-            quiet is > 0 ? quiet.Value : DefaultQuietMinutes);
+            seconds is > 0 ? seconds.Value : minutes is > 0 ? minutes.Value * 60 : DefaultQuietSeconds);
     }
 }
 
@@ -57,16 +62,16 @@ public sealed partial class TranscriptReader(GlanceOptions options)
     /// <summary>How long a prompt, narration or reply may be, with its "…".</summary>
     public const int TextLimit = 4000;
 
-    /// <summary>How long a running tool usually takes when it has fewer than <see cref="UsualRunsNeeded"/> earlier runs.</summary>
-    public const int FallbackUsualSeconds = 5 * 60;
-
-    /// <summary>The earlier runs of a command needed before their median is its usual time.</summary>
+    /// <summary>
+    /// The earlier runs of a command needed before their median is its usual time; with fewer it has none (D1), and stuck
+    /// rests on the quiet time alone.
+    /// </summary>
     public const int UsualRunsNeeded = 3;
 
     // The most earlier runs timed: enough for a steady median, and the read stops looking once it has them.
     private const int UsualRunsLimit = 15;
 
-    private GlanceView Unreadable => new(GlanceStatus.Unreadable, [], false, QuietMinutes: options.QuietMinutes);
+    private GlanceView Unreadable => new(GlanceStatus.Unreadable, [], false, QuietSeconds: options.QuietSeconds);
 
     /// <summary>
     /// The current turn in the transcript at <paramref name="path"/>, the path the session's own hook events sent;
@@ -81,7 +86,7 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         {
             // Claude Code is appending to it, and may move or delete it.
             using var handle = File.OpenHandle(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return readTurn(new BackwardLines(handle), folder) is { } view ? view with { QuietMinutes = options.QuietMinutes } : Unreadable;
+            return readTurn(new BackwardLines(handle), folder) is { } view ? view with { QuietSeconds = options.QuietSeconds } : Unreadable;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -110,7 +115,8 @@ public sealed partial class TranscriptReader(GlanceOptions options)
 
     // Walks the lines newest first, gathering rows until the turn's opening prompt, the row limit or the window's start;
     // null when no line in the window is one Wren understands. While a tool is running, the walk carries on past the
-    // turn's start to time that command's earlier runs, gathering no more rows.
+    // turn's start to time that command's earlier runs, gathering no more rows; past the row limit it carries on to find
+    // the turn's opening prompt, for the glance's header (walk item 11).
     private static GlanceView? readTurn(BackwardLines lines, string? folder)
     {
         var items = new List<GlanceItem>(); // newest first
@@ -124,6 +130,7 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         var timing = new RunTiming();
         DateTimeOffset? pendingQuietAt = null;
         var interrupted = false;
+        GlanceItem? opening = null;
 
         using var walk = lines.Read().GetEnumerator();
         while (walk.MoveNext())
@@ -144,7 +151,8 @@ public sealed partial class TranscriptReader(GlanceOptions options)
                 pendingQuiet = false;
                 if ((entry.Kind == EntryKind.Assistant && entry.EndTurn) || entry.Kind == EntryKind.Interrupt)
                 {
-                    opened = add(items, new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt), ref cut);
+                    opening = new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt);
+                    opened = add(items, opening, ref cut);
                     stopped = true;
                     break;
                 }
@@ -173,7 +181,8 @@ public sealed partial class TranscriptReader(GlanceOptions options)
                     pendingQuietAt = entry.At;
                     break;
                 case EntryKind.Prompt:
-                    opened = add(items, new GlanceItem(GlanceItemKind.Prompt, entry.Text, At: entry.At), ref cut);
+                    opening = new GlanceItem(GlanceItemKind.Prompt, entry.Text, At: entry.At);
+                    opened = add(items, opening, ref cut);
                     stopped = true;
                     break;
             }
@@ -187,19 +196,49 @@ public sealed partial class TranscriptReader(GlanceOptions options)
         {
             // Read to the window's start: a quiet prompt with nothing before it in the file opens the turn.
             if (pendingQuiet && lines.ReachedStart)
-                opened = add(items, new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt), ref cut);
+            {
+                opening = new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt);
+                opened = add(items, opening, ref cut);
+            }
             if (!opened && !lines.ReachedStart)
                 cut = true;
         }
 
-        // Past the turn's start, only the running command's earlier runs are wanted.
-        while (timing.WantsMore && walk.MoveNext())
+        // Past the turn's start, only the running command's earlier runs are wanted; past the row limit, the turn's
+        // opening prompt too, by the same rule as above.
+        var seeking = opening is null && cut && !stopped;
+        while ((timing.WantsMore || seeking) && walk.MoveNext())
         {
-            if (walk.Current is { } bytes && entryOf(bytes, folder) is { } entry)
-                timing.See(entry, false);
+            if (walk.Current is not { } bytes || entryOf(bytes, folder) is not { } entry)
+                continue;
+            timing.See(entry, false);
+            if (!seeking || entry.Kind == EntryKind.Ignored)
+                continue;
+            if (pendingQuiet)
+            {
+                pendingQuiet = false;
+                if ((entry.Kind == EntryKind.Assistant && entry.EndTurn) || entry.Kind == EntryKind.Interrupt)
+                {
+                    opening = new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt);
+                    seeking = false;
+                    continue;
+                }
+            }
+            if (entry.Kind == EntryKind.Prompt && entry.Quiet)
+            {
+                pendingQuiet = true;
+                pendingQuietAt = entry.At;
+            }
+            else if (entry.Kind == EntryKind.Prompt)
+            {
+                opening = new GlanceItem(GlanceItemKind.Prompt, entry.Text, At: entry.At);
+                seeking = false;
+            }
         }
+        if (seeking && pendingQuiet && lines.ReachedStart)
+            opening = new GlanceItem(GlanceItemKind.Prompt, Quiet: true, At: pendingQuietAt);
         items.Reverse();
-        return new GlanceView(GlanceStatus.Ok, items, cut, timing.UsualSeconds());
+        return new GlanceView(GlanceStatus.Ok, items, cut, timing.UsualSeconds(), Opening: opening);
     }
 
     /// <summary>
@@ -242,14 +281,14 @@ public sealed partial class TranscriptReader(GlanceOptions options)
             }
         }
 
-        /// <summary>The running command's median earlier run, or the fallback with too few; null when nothing runs.</summary>
+        /// <summary>The running command's median earlier run; null when nothing runs, or with too few earlier runs (D1).</summary>
         public int? UsualSeconds()
         {
             if (_runningKey is null)
                 return null;
             var sorted = runs.Order().ToList();
             if (sorted.Count < UsualRunsNeeded)
-                return FallbackUsualSeconds;
+                return null;
             var middle = sorted.Count / 2;
             var median = sorted.Count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
             return (int)Math.Round(median);

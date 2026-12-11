@@ -72,7 +72,7 @@ function boardWith(sessions: SessionView[], asks: AskView[] = []): Board {
 }
 
 const item = (kind: GlanceItem['kind'], fields: Partial<GlanceItem> = {}): GlanceItem => ({ kind, text: null, quiet: false, tool: null, label: null, at: null, done: true, ...fields });
-const timing = { usualSeconds: null, quietMinutes: 10 };
+const timing = { usualSeconds: null, quietSeconds: 600, opening: null };
 
 const workingFeed: GlanceFeed = {
   status: 'ok',
@@ -125,7 +125,7 @@ test('clicking a session row opens its glance, read by session id', async () => 
   expect(document.querySelector('.ops-overlaid')!.hasAttribute('inert')).toBe(true);
 });
 
-test('the feed shows the prompt, narration and labeled tool rows in order', async () => {
+test('the feed shows narration and labeled tool rows in order; the prompt is in the header, not the feed', async () => {
   stubFetch({ [glanceUrl('s-1')]: workingFeed });
   show(boardWith([working]));
 
@@ -135,7 +135,6 @@ test('the feed shows the prompt, narration and labeled tool rows in order', asyn
   // Each run of tool rows is one line; the newest is open while Working (#72).
   const rows = [...feed.children].map((row) => row.textContent);
   expect(rows).toEqual([
-    'You: /implement 142',
     'Starting with the report itself.',
     'Read 1 file, searched 1 pattern2 rows',
     'Moving the sort ahead of paging.',
@@ -209,14 +208,17 @@ test('a turn cut short says earlier rows are not shown', async () => {
   expect(await within(glance).findByText('Earlier rows not shown')).toBeTruthy();
 });
 
-test('a quiet prompt is named as a message from another session, never shown raw', async () => {
-  stubFetch({ [glanceUrl('s-1')]: { ...workingFeed, items: [item('prompt', { quiet: true }), ...workingFeed.items.slice(1)] } });
-  show(boardWith([working]));
+test('a quiet prompt is named in the header as a message from another session, never shown raw', async () => {
+  const opening = item('prompt', { quiet: true, at: ago(4) });
+  stubFetch({ [glanceUrl('s-1')]: { ...workingFeed, items: [opening, ...workingFeed.items.slice(1)], opening } });
+  show(boardWith([{ ...working, parent: { id: 'c-1', title: 'Wren Coordinator' } }]));
 
   const glance = openGlance('Low-stock report: fix paging order');
-  const feed = await within(glance).findByRole('list', { name: 'This turn' });
+  const where = glance.querySelector('.ops-glance-where')!;
 
-  expect(within(feed).getAllByRole('listitem')[0].textContent).toContain('Message from another session');
+  await waitFor(() => expect(where.textContent).toContain('Turn started 4 min ago by a message from another session (Wren Coordinator)'));
+  expect(within(where as HTMLElement).getByText('a message from another session').tagName).toBe('EM');
+  expect(within(glance).getByRole('list', { name: 'This turn' }).textContent).not.toContain('another session');
 });
 
 test('a transcript Wren can’t read says so, and the headline still shows', async () => {
@@ -225,7 +227,7 @@ test('a transcript Wren can’t read says so, and the headline still shows', asy
 
   const glance = openGlance('Low-stock report: fix paging order');
 
-  expect(await within(glance).findByText(/Can’t read this session’s transcript/)).toBeTruthy();
+  expect(await within(glance).findByText('No feed: the transcript couldn’t be read')).toBeTruthy();
   expect(within(glance).getByRole('list', { name: 'Tasks' })).toBeTruthy();
 });
 
