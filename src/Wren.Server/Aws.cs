@@ -96,6 +96,9 @@ public interface IAwsReader
 
     /// <summary>Elastic Beanstalk DescribeEvents, every page: one environment's events since a time, in the order AWS gives them.</summary>
     Task<IReadOnlyList<AwsBeanstalkEvent>> DescribeEventsAsync(string application, string environment, DateTimeOffset since, CancellationToken cancellationToken);
+
+    /// <summary>Elastic Beanstalk DescribeInstancesHealth, every page: one environment's instances, old and new (#67).</summary>
+    Task<IReadOnlyList<AwsInstanceHealth>> DescribeInstancesHealthAsync(string environment, CancellationToken cancellationToken);
 }
 
 /// <summary>One Elastic Beanstalk event, as DescribeEvents gives it.</summary>
@@ -103,6 +106,13 @@ public interface IAwsReader
 /// <param name="Severity">TRACE, DEBUG, INFO, WARN, ERROR or FATAL.</param>
 /// <param name="Message">What it says.</param>
 public sealed record AwsBeanstalkEvent(DateTimeOffset At, string Severity, string Message);
+
+/// <summary>One instance of a Beanstalk environment, as DescribeInstancesHealth gives it (#67).</summary>
+/// <param name="Id">Its instance id.</param>
+/// <param name="HealthStatus">Its enhanced health: Ok, Warning, Degraded, Severe, Info, Pending, Unknown or NoData.</param>
+/// <param name="LaunchedAt">When it launched; null when AWS doesn't say.</param>
+/// <param name="VersionLabel">The application version deployed on it; null when none is yet.</param>
+public sealed record AwsInstanceHealth(string Id, string HealthStatus, DateTimeOffset? LaunchedAt, string? VersionLabel);
 
 /// <summary>A pipeline's Elastic Beanstalk deploy action, from GetPipeline (#65).</summary>
 /// <param name="Stage">The stage it is in, "Deploy".</param>
@@ -328,6 +338,32 @@ public sealed class SdkAwsReader(AWSCredentials credentials, RegionEndpoint regi
             }
             while (!string.IsNullOrEmpty(next));
             return events;
+        }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<AwsInstanceHealth>> DescribeInstancesHealthAsync(string environment, CancellationToken cancellationToken) =>
+        readAsync<IReadOnlyList<AwsInstanceHealth>>("elasticbeanstalk:DescribeInstancesHealth", async () =>
+        {
+            using var beanstalk = new AmazonElasticBeanstalkClient(credentials, configure(new AmazonElasticBeanstalkConfig()));
+            var instances = new List<AwsInstanceHealth>();
+            string? next = null;
+            do
+            {
+                var page = await beanstalk.DescribeInstancesHealthAsync(new Beanstalk.DescribeInstancesHealthRequest
+                {
+                    EnvironmentName = environment,
+                    AttributeNames = ["HealthStatus", "LaunchedAt", "Deployment"],
+                    NextToken = next,
+                }, cancellationToken);
+                instances.AddRange((page.InstanceHealthList ?? []).Select(item => new AwsInstanceHealth(
+                    item.InstanceId ?? "",
+                    item.HealthStatus ?? "",
+                    item.LaunchedAt is { } launched ? new DateTimeOffset(DateTime.SpecifyKind(launched, DateTimeKind.Utc)) : null,
+                    string.IsNullOrEmpty(item.Deployment?.VersionLabel) ? null : item.Deployment.VersionLabel)));
+                next = page.NextToken;
+            }
+            while (!string.IsNullOrEmpty(next));
+            return instances;
         }, cancellationToken);
 
     // A deploy action whose provider is Elastic Beanstalk names its application and environment in its configuration.

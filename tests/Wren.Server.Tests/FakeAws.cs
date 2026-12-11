@@ -68,6 +68,12 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
     /// <summary>Each Beanstalk environment's events, in any order, by environment name.</summary>
     public ConcurrentDictionary<string, AwsBeanstalkEvent[]> BeanstalkEvents { get; } = new();
 
+    /// <summary>Each Beanstalk environment's instances, as DescribeInstancesHealth gives them, by environment name (#67).</summary>
+    public ConcurrentDictionary<string, AwsInstanceHealth[]> BeanstalkInstances { get; } = new();
+
+    /// <summary>Every DescribeEvents call's environment and start time, in order: a history read reaches weeks back (#69).</summary>
+    public ConcurrentQueue<(string Environment, DateTimeOffset Since)> BeanstalkEventReads { get; } = new();
+
     /// <summary>Every call made to AWS: "profile region action", with the pipeline or build it names after that.</summary>
     public ConcurrentQueue<string> Calls { get; } = new();
 
@@ -130,9 +136,16 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
         public Task<IReadOnlyList<AwsBeanstalkEvent>> DescribeEventsAsync(string application, string environment, DateTimeOffset since, CancellationToken cancellationToken)
         {
             answer("elasticbeanstalk:DescribeEvents", environment);
+            aws.BeanstalkEventReads.Enqueue((environment, since));
             var found = aws.BeanstalkEvents.TryGetValue(environment, out var events) ? events : [];
             // Newest first, as DescribeEvents answers.
             return Task.FromResult<IReadOnlyList<AwsBeanstalkEvent>>([.. found.Where(item => item.At >= since).OrderByDescending(item => item.At)]);
+        }
+
+        public Task<IReadOnlyList<AwsInstanceHealth>> DescribeInstancesHealthAsync(string environment, CancellationToken cancellationToken)
+        {
+            answer("elasticbeanstalk:DescribeInstancesHealth", environment);
+            return Task.FromResult<IReadOnlyList<AwsInstanceHealth>>(aws.BeanstalkInstances.TryGetValue(environment, out var instances) ? instances : []);
         }
 
         private IReadOnlyList<FakePipeline> definitions() => aws.Pipelines.TryGetValue(profile, out var found) ? found : [];

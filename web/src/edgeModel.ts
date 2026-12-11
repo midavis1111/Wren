@@ -1,7 +1,18 @@
 import type { AskView, WalkView } from './opsApi';
-import { COLUMN_GAP, MORE_WIDTH, deployProgress, nestedOrder, planOps, shownSessions, type ActionsRun, type OpsFeeds, type PipelineRun, type ShownSession } from './opsModel';
+import {
+  COLUMN_GAP,
+  MORE_WIDTH,
+  nestedOrder,
+  planOps,
+  shownSessions,
+  type ActionsRun,
+  type BeanstalkDeploy,
+  type OpsFeeds,
+  type PipelineRun,
+  type ShownSession,
+} from './opsModel';
 import { STATE_LABELS, type Board, type SessionView } from './sessionBoard';
-import { formatAge } from './time';
+import { formatAge, formatTime } from './time';
 
 /**
  * The Edge board's view of Ops (#48, Design's "Ops · Edge, all states"): a column per repo with something going on,
@@ -35,8 +46,11 @@ export interface RunLine {
   finishedAt: string | null;
   /** When it started (a walk: when it last changed), so lines within a state go oldest first. */
   since?: string;
-  /** A pipeline's Beanstalk deploy progress, shown under the line: "Step 2 of 5 · Remaining servers" (#65). */
-  detail?: string;
+  /**
+   * A pipeline's Beanstalk deploy (spec #62): the line is two lines, the run then its progress. The first has no state
+   * word, since the second says where it is, and a failed run's Open moves to the end of the second.
+   */
+  deploy?: BeanstalkDeploy;
 }
 
 /** A passed or deployed line shows this long after it finished. */
@@ -78,8 +92,8 @@ function pipelineLine(run: PipelineRun, now: Date): RunLine | null {
     name: run.name,
     url: run.url ?? null,
     since: run.startedAt,
-    ...(run.deploy ? { detail: deployProgress(run.deploy) } : {}),
   };
+  if (run.deploy) return deployLine(base, run, run.deploy, now);
   switch (run.status) {
     case 'running': {
       const stage = run.stageNumber ? run.stages[run.stageNumber - 1]?.name : undefined;
@@ -97,6 +111,25 @@ function pipelineLine(run: PipelineRun, now: Date): RunLine | null {
       return run.finishedAt ? { ...base, state: 'passed', word: 'Deployed', time: `${formatAge(elapsedMs(run.finishedAt, now))} ago`, finishedAt: run.finishedAt } : null;
     default:
       // Stopped and superseded runs are history, not news.
+      return null;
+  }
+}
+
+/**
+ * A Beanstalk deploy's run (Design's boards 1 to 3): its name alone (the stage is the progress line's to say), no state
+ * word, and its time: how long it has run, "after 20 min" once failed, the clock time it finished once done.
+ */
+function deployLine(base: Pick<RunLine, 'kind' | 'key' | 'name' | 'url' | 'since'>, run: PipelineRun, deploy: BeanstalkDeploy, now: Date): RunLine | null {
+  const line = { ...base, word: '', deploy };
+  const ran = (run.finishedAt ? new Date(run.finishedAt).getTime() : now.getTime()) - new Date(run.startedAt).getTime();
+  switch (run.status) {
+    case 'running':
+      return { ...line, state: 'running', time: formatAge(ran), finishedAt: null };
+    case 'failed':
+      return { ...line, state: 'failed', time: `after ${formatAge(ran)}`, finishedAt: run.finishedAt ?? null };
+    case 'succeeded':
+      return run.finishedAt ? { ...line, state: 'passed', time: formatTime(new Date(run.finishedAt)), finishedAt: run.finishedAt } : null;
+    default:
       return null;
   }
 }

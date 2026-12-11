@@ -58,7 +58,8 @@ public sealed record AwsSource(IReadOnlyDictionary<string, AwsRepo> Repos, IRead
 /// Reads the pipelines bound to every watched repo's deploy branches every <see cref="OpsOptions.AwsInterval"/>, signed in
 /// as its AWS account's profile, and reports to <see cref="OpsSources"/>. A running pipeline's state is read every time; a
 /// finished one's state, and a failed build's log, are read once. A pipeline whose Deploy action is Elastic Beanstalk has
-/// its environment's events read too, only while that action runs, and once more for the finished run (#65). A profile AWS turns away marks only its own repos broken,
+/// its environment's events and instance health read too, only while that action runs, and once more for the finished run
+/// (#65, #67); its past events once per deploy, for the finish time (#69). A profile AWS turns away marks only its own repos broken,
 /// and its health in Settings.
 /// </summary>
 public sealed class AwsPipelineReader(
@@ -79,6 +80,7 @@ public sealed class AwsPipelineReader(
     private readonly ConcurrentDictionary<string, byte> _healthSet = new();
     private readonly ConcurrentDictionary<string, AwsRepo> _repos = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _brokenSince = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DeployMemo> _deploys = new(StringComparer.Ordinal);
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -261,7 +263,25 @@ public sealed class AwsPipelineReader(
         try
         {
             var events = await reader.DescribeEventsAsync(target.Application, target.Environment, after.Value - BeanstalkSteps.Grace, cancellationToken);
-            return BeanstalkSteps.Read(target.Environment, events, after.Value, null);
+            if (BeanstalkSteps.Read(target.Environment, events, after.Value, null) is not { StartedAt: { } startedAt })
+                return null;
+            var instances = await reader.DescribeInstancesHealthAsync(target.Environment, cancellationToken);
+
+            // What this deploy has learned so far: the servers it started with, then its history, both read once.
+            var memo = _deploys.TryGetValue(target.Environment, out var known) && known.StartedAt == startedAt ? known : new DeployMemo(startedAt, null, null);
+            var deploy = BeanstalkSteps.Read(target.Environment, events, after.Value, memo.Target, instances)!;
+            memo = memo with { Target = memo.Target ?? deploy.Target };
+            if (running && !deploy.Failed && deploy.FinishedAt is null)
+            {
+                if (memo.History is null)
+                {
+                    var past = await reader.DescribeEventsAsync(target.Application, target.Environment, startedAt - BeanstalkHistory.Window, cancellationToken);
+                    memo = memo with { History = BeanstalkHistory.From(past, startedAt) };
+                }
+                deploy = BeanstalkSteps.Read(target.Environment, events, after.Value, memo.Target, instances, memo.History, clock.GetUtcNow())!;
+            }
+            _deploys[target.Environment] = memo;
+            return deploy;
         }
         catch (AwsReadException exception) when (exception.Kind == "accessDenied")
         {
@@ -269,6 +289,12 @@ public sealed class AwsPipelineReader(
             return null;
         }
     }
+
+    /// <summary>What one Beanstalk deploy has read that doesn't change while it runs, kept per environment.</summary>
+    /// <param name="StartedAt">When its update started: a new one replaces this.</param>
+    /// <param name="Target">The servers serving when it started, from its first instance read (#67).</param>
+    /// <param name="History">Its environment's past deploys, read once (#69).</param>
+    private sealed record DeployMemo(DateTimeOffset StartedAt, int? Target, BeanstalkHistory? History);
 
     // A log Wren may not read (no CloudWatch Logs permission) shows nothing; the pipeline still shows.
     private async Task<IReadOnlyList<string>?> logTailAsync(IAwsReader reader, string buildId, CancellationToken cancellationToken)

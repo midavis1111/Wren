@@ -94,7 +94,7 @@ Every Lauren's Hope CodeBuild project logs to its default group, `/aws/codebuild
 statement covers all of them. Who-am-I (STS GetCallerIdentity) needs no permission.
 
 `ReadBeanstalkDeploys` lets Ops show where a pipeline's Beanstalk deploy stands (spec #62): its events, and how many
-servers are up. Not all of Beanstalk's describe actions can be limited to one environment, so it is `*`; the four
+servers are up (`DescribeEvents`, `DescribeInstancesHealth`; the past six weeks of events give its finish time). Not all of Beanstalk's describe actions can be limited to one environment, so it is `*`; the four
 actions only read. Without it, pipelines show as before, with no deploy progress.
 
 ### Adding Beanstalk to a policy made before Dec 11, 2026

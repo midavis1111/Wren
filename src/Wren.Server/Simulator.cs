@@ -11,7 +11,13 @@ public sealed record SimulatedAccount(string Id, string Name);
 /// <param name="Name">The pipeline's name.</param>
 /// <param name="Branch">The deploy branch it is bound to.</param>
 /// <param name="Approval">True when it holds for a manual approval before it deploys.</param>
-public sealed record SimulatedPipeline(string Name, string Branch, bool Approval = false);
+/// <param name="Beanstalk">The Elastic Beanstalk environment its Deploy stage deploys to (#62); null when it deploys another way.</param>
+public sealed record SimulatedPipeline(string Name, string Branch, bool Approval = false, SimulatedBeanstalk? Beanstalk = null);
+
+/// <summary>A simulated Elastic Beanstalk environment a pipeline deploys to.</summary>
+/// <param name="Environment">Its name, "LaurensHope-Production-2025".</param>
+/// <param name="Servers">How many servers it serves with: 1 deploys in four steps, more in five.</param>
+public sealed record SimulatedBeanstalk(string Environment, int Servers);
 
 /// <summary>
 /// A simulated watched repo, carrying everything Ops would take from Settings for a real one, so test mode takes
@@ -118,6 +124,9 @@ public sealed class Simulator
     /// <summary>The group for a simulated walk from Workbench (#49), one event per stage.</summary>
     public const string WalksGroup = "Walks";
 
+    /// <summary>The group for simulated Beanstalk deploys inside a pipeline's Deploy stage (#62): every state Design drew.</summary>
+    public const string BeanstalkGroup = "Beanstalk deploys";
+
     /// <summary>The simulated GitHub account whose token expires.</summary>
     public const string BreakingGitHubAccount = "sim-gh-work";
 
@@ -140,10 +149,16 @@ public sealed class Simulator
     public static IReadOnlyList<SimulatedRepo> Repos { get; } =
     [
         new("laurens-hope/laurens-hope-site", "sim-gh-work", "sim-aws-work", ["master", "production"],
-            [new("laurens-hope-site-deploy-master", "master"), new("laurens-hope-site-deploy-production", "production", Approval: true)],
+            [
+                new("laurens-hope-site-deploy-master", "master", Beanstalk: new("Laurenshope-Staging-2025", 1)),
+                new("laurens-hope-site-deploy-production", "production", Approval: true, Beanstalk: new("LaurensHope-Production-2025", 3)),
+            ],
             @"C:\Users\mike\source\repos\laurens-hope-site"),
         new("laurens-hope/laurens-hope-inventory", "sim-gh-work", "sim-aws-work", ["master", "staging", "production"],
-            [new("laurens-hope-inventory-admin-deploy-staging", "staging"), new(FirstPipeline, "production", Approval: true)],
+            [
+                new("laurens-hope-inventory-admin-deploy-staging", "staging", Beanstalk: new("LaurensHope-Inventory-Core-Staging", 1)),
+                new(FirstPipeline, "production", Approval: true, Beanstalk: new("LaurensHope-Production-Admin-2025", 3)),
+            ],
             @"C:\Users\mike\source\repos\laurens-hope-inventory"),
         new("midavis1111/MorningWord", "sim-gh-personal", "sim-aws-personal", ["main"], [new("morningword-deploy-main", "main")],
             @"C:\Users\mike\source\repos\MorningWord"),
@@ -320,6 +335,9 @@ public sealed class Simulator
     private int _pipelinesStarted;
     private int _pipelinesUsed;
 
+    // True while Wren may not read Beanstalk: the deploys' progress is dropped, and nothing else changes (#71).
+    private bool _beanstalkDenied;
+
     // Every simulated folder: each repo's main clone first, then worktrees in the order they came (a session's when it
     // starts, or one added by its own event).
     private readonly List<StartedFolder> _folders = [.. mainClones()];
@@ -423,9 +441,9 @@ public sealed class Simulator
                 Status = PipelineStatus.Failed,
                 FinishedAt = _clock.GetUtcNow(),
                 Error = pipeline.Status == PipelineStatus.Waiting ? "Approval rejected" : "Action execution failed",
+                Deploy = pipeline.Deploy is { } deploy ? deploy with { Failed = true, FinishedAt = _clock.GetUtcNow() } : null,
             });
-        registerPipeline("pipeline-succeeds", "A pipeline succeeds", NonePipelineRunning, live,
-            pipeline => pipeline with { Status = PipelineStatus.Succeeded, FinishedAt = _clock.GetUtcNow() });
+        registerPipeline("pipeline-succeeds", "A pipeline succeeds", NonePipelineRunning, live, succeed);
         registerPipeline("build-fails", "A CodeBuild fails, with its last log lines", "No simulated pipeline is running a build",
             pipeline => pipeline.Status == PipelineStatus.Running,
             pipeline => pipeline with
@@ -437,6 +455,39 @@ public sealed class Simulator
                 Error = "Build terminated with state: FAILED",
                 LogLines = BuildLog,
             });
+
+        // Beanstalk deploys (#62, #73): one event per state on Design's board 3, each setting the site's deploy there
+        // outright, so a walk can shoot it; then a playback a step at a time, and the reads that change the line.
+        registerDeploy("deploy-test-server", "A Beanstalk deploy launches its test server (step 1, 0 of 3)", SiteProduction,
+            ran: 12, deployed: 2, since: 2, new SimDeploy(1, 0, 0));
+        registerDeploy("deploy-remaining-servers", "A Beanstalk deploy launches the remaining servers (step 2, 1 of 3 healthy)", SiteProduction,
+            ran: 27, deployed: 25, since: 6, new SimDeploy(2, 1, 0));
+        registerDeploy("deploy-switching-over", "A Beanstalk deploy switches over (step 3)", SiteProduction,
+            ran: 39, deployed: 37, since: 1, new SimDeploy(3, 3, 0));
+        registerDeploy("deploy-live", "A Beanstalk deploy is live and cleaning up (step 4, 2 of 3 old shut down)", SiteProduction,
+            ran: 43, deployed: 41, since: 2, new SimDeploy(4, 3, 2));
+        register("deploy-completes", "A Beanstalk deploy completes (took 46 min)", OpsArea, BeanstalkGroup, () => null,
+            () => completedDeploy(SiteProduction, ran: 55, took: 46));
+        register("deploy-fails", "A Beanstalk deploy fails on its test server (old servers still live)", OpsArea, BeanstalkGroup, () => null,
+            () => failedDeploy(SiteProduction, ran: 20, deployed: 18));
+        registerDeploy("deploy-single-server", "A single-server Beanstalk deploy, staging (step 1 of 4, 1 of 1)", SiteStaging,
+            ran: 24, deployed: 22, since: 22, new SimDeploy(1, 1, 0));
+        register("deploy-next-step", "A Beanstalk deploy moves on (a server, or its next step)", OpsArea, BeanstalkGroup,
+            () => _pipelines.Any(deploying) ? null : "No simulated Beanstalk deploy is running", () =>
+            {
+                var index = _pipelines.FindLastIndex(deploying);
+                _pipelines[index] = nextDeployStep(_pipelines[index]);
+            });
+        register("deploy-no-finish-time", "Beanstalk deploys have too few past deploys (no finish time)", OpsArea, BeanstalkGroup,
+            () => _pipelines.Any(run => run.Deploy is { NoHistory: false }) ? null : "No simulated Beanstalk deploy shows a finish time",
+            () => everyDeploy(deploy => deploy with { NoHistory = true }));
+        register("deploy-finish-time", "Beanstalk deploys have enough past deploys (finish time back)", OpsArea, BeanstalkGroup,
+            () => _pipelines.Any(run => run.Deploy is { NoHistory: true }) ? null : "Every simulated Beanstalk deploy shows its finish time",
+            () => everyDeploy(deploy => deploy with { NoHistory = false }));
+        register("beanstalk-denied", "Wren may not read Beanstalk (no progress line, nothing else changes)", OpsArea, BeanstalkGroup,
+            () => _beanstalkDenied ? "Beanstalk is already denied" : null, () => _beanstalkDenied = true);
+        register("beanstalk-allowed", "Wren may read Beanstalk again", OpsArea, BeanstalkGroup,
+            () => _beanstalkDenied ? null : "Beanstalk can be read", () => _beanstalkDenied = false);
 
         registerFolder("git-uncommitted", "A folder gets uncommitted files",
             folder => folder with { Uncommitted = folder.Uncommitted + UncommittedFiles });
@@ -553,6 +604,137 @@ public sealed class Simulator
             "Shots, Design’s review, your decisions and Code’s fixes, then a second round to sign-off, over 24 seconds.",
             step(0, "walk-walking"), step(3, "walk-walking"), step(6, "walk-walking"), step(9, "walk-review"), step(12, "walk-decide"),
             step(15, "walk-fixing"), step(18, "walk-walking"), step(21, "walk-review"), step(24, "walk-signed-off"));
+        registerScenario("beanstalk-deploy", "A Beanstalk deploy, start to finish",
+            "The site’s production deploy: its test server, the other two, the switch, the old servers shut down, complete, over half a minute.",
+            [step(0, "deploy-test-server"), .. Enumerable.Range(1, 10).Select(press => step(press * 3, "deploy-next-step"))]);
+        registerScenario("deploys-busy", "Deploys: a busy afternoon",
+            "Production at step 2 with 1 of 3 up, staging on its one new server, and the admin deploy failed on its test server, loaded at once.",
+            new ScenarioStep(TimeSpan.Zero, deploysBusy));
+        registerScenario("deploys-later", "Deploys: later on",
+            "Production live and cleaning up, staging finished, and the admin deploy with no finish time, loaded at once.",
+            new ScenarioStep(TimeSpan.Zero, deploysLater));
+        registerScenario("deploys-every-state", "Deploys: the other states",
+            "Production’s test server, staging switching over, the inventory’s staging with no finish time, and the admin deploy complete, loaded at once.",
+            new ScenarioStep(TimeSpan.Zero, deploysEveryState));
+    }
+
+    // The site's production and staging pipelines, and the inventory's: the deploys Design drew.
+    private static SimulatedPipeline SiteProduction => Repos[0].Pipelines[1];
+    private static SimulatedPipeline SiteStaging => Repos[0].Pipelines[0];
+    private static SimulatedPipeline InventoryStaging => Repos[1].Pipelines[0];
+    private static SimulatedPipeline InventoryProduction => Repos[1].Pipelines[1];
+
+    // Deploys: a busy afternoon (Design's boards 1 and 4).
+    private void deploysBusy()
+    {
+        deployAt(SiteStaging, ran: 24, deployed: 22, since: 22, new SimDeploy(1, 1, 0));
+        deployAt(SiteProduction, ran: 27, deployed: 25, since: 6, new SimDeploy(2, 1, 0));
+        failedDeploy(InventoryProduction, ran: 20, deployed: 18);
+    }
+
+    // Deploys: later on (boards 2 and 5).
+    private void deploysLater()
+    {
+        completedDeploy(SiteStaging, ran: 33, took: 29);
+        deployAt(SiteProduction, ran: 43, deployed: 41, since: 2, new SimDeploy(4, 3, 2));
+        deployAt(InventoryProduction, ran: 31, deployed: 28, since: 8, new SimDeploy(2, 1, 0, NoHistory: true));
+    }
+
+    // Deploys: the states the afternoons leave out (boards 3 and 6).
+    private void deploysEveryState()
+    {
+        deployAt(SiteStaging, ran: 28, deployed: 26, since: 1, new SimDeploy(3, 1, 0));
+        deployAt(SiteProduction, ran: 12, deployed: 2, since: 2, new SimDeploy(1, 0, 0));
+        deployAt(InventoryStaging, ran: 9, deployed: 7, since: 7, new SimDeploy(1, 0, 0, NoHistory: true));
+        completedDeploy(InventoryProduction, ran: 55, took: 46);
+    }
+
+    // A deploy event that sets one pipeline's deploy outright.
+    private void registerDeploy(string id, string label, SimulatedPipeline pipeline, int ran, int deployed, int since, SimDeploy deploy) =>
+        register(id, label, OpsArea, BeanstalkGroup, () => null, () => deployAt(pipeline, ran, deployed, since, deploy));
+
+    // A new run of the pipeline, on its Beanstalk Deploy stage: it has run `ran` minutes, its deploy `deployed`, the step
+    // it is on `since`. Its earlier run goes, as AWS shows only the latest.
+    private void deployAt(SimulatedPipeline pipeline, int ran, int deployed, int since, SimDeploy deploy, DateTimeOffset? at = null)
+    {
+        var now = at ?? _clock.GetUtcNow();
+        runPipeline(pipeline);
+        var run = _pipelines[^1];
+        _pipelines[^1] = run with
+        {
+            Stage = stagesOf(run).Count - 1,
+            StartedAt = now - TimeSpan.FromMinutes(ran),
+            StageSince = now - TimeSpan.FromMinutes(deployed),
+            Deploy = deploy with { StartedAt = now - TimeSpan.FromMinutes(deployed), StepSince = now - TimeSpan.FromMinutes(since) },
+        };
+    }
+
+    // The pipeline's deploy, failed on its test server with Beanstalk's own error, as the admin deploy did on 2026-11-24.
+    private void failedDeploy(SimulatedPipeline pipeline, int ran, int deployed)
+    {
+        var now = _clock.GetUtcNow();
+        deployAt(pipeline, ran, deployed, deployed, new SimDeploy(1, 0, 0), now);
+        _pipelines[^1] = _pipelines[^1] with
+        {
+            Status = PipelineStatus.Failed,
+            FinishedAt = now,
+            Error = "Deployment failed. Terminating new instances and temporary Auto Scaling group.",
+            Deploy = _pipelines[^1].Deploy! with { Failed = true, FinishedAt = now },
+        };
+    }
+
+    // The pipeline's deploy, complete after `took` minutes, its run after `ran`.
+    private void completedDeploy(SimulatedPipeline pipeline, int ran, int took)
+    {
+        var now = _clock.GetUtcNow();
+        deployAt(pipeline, ran, took, 0, new SimDeploy(4, pipeline.Beanstalk!.Servers, pipeline.Beanstalk.Servers), now);
+        _pipelines[^1] = succeed(_pipelines[^1], now);
+    }
+
+    // A pipeline succeeds; its Beanstalk deploy, if it has one, completes with it.
+    private StartedPipeline succeed(StartedPipeline pipeline) => succeed(pipeline, _clock.GetUtcNow());
+
+    private StartedPipeline succeed(StartedPipeline pipeline, DateTimeOffset now)
+    {
+        var servers = pipeline.Pipeline.Beanstalk?.Servers ?? 0;
+        return pipeline with
+        {
+            Status = PipelineStatus.Succeeded,
+            FinishedAt = now,
+            Deploy = pipeline.Deploy is { } deploy ? deploy with { Step = 5, Healthy = servers, ShutDown = servers, StepSince = now, FinishedAt = now } : null,
+        };
+    }
+
+    private static bool deploying(StartedPipeline pipeline) => live(pipeline) && pipeline.Deploy is { Failed: false, Step: < 5 };
+
+    // A deploy moves on by one server or one step: the test server comes up, then the rest one at a time (a single server
+    // has no rest), the switch, the old servers shut down one at a time, and complete, the pipeline with it.
+    private StartedPipeline nextDeployStep(StartedPipeline pipeline)
+    {
+        var deploy = pipeline.Deploy!;
+        var servers = pipeline.Pipeline.Beanstalk!.Servers;
+        var moved = deploy with { StepSince = _clock.GetUtcNow() };
+        var next = deploy switch
+        {
+            { Step: 1, Healthy: < 1 } => deploy with { Healthy = 1 },
+            { Step: 1 } => moved with { Step = servers == 1 ? 3 : 2 },
+            { Step: 2 } when deploy.Healthy < servers => deploy with { Healthy = deploy.Healthy + 1 },
+            { Step: 2 } => moved with { Step = 3 },
+            { Step: 3 } => moved with { Step = 4, ShutDown = 0 },
+            { Step: 4 } when deploy.ShutDown < servers => deploy with { ShutDown = deploy.ShutDown + 1 },
+            _ => null,
+        };
+        return next is null ? succeed(pipeline) : pipeline with { Deploy = next };
+    }
+
+    // Every simulated deploy changed alike: their history, for the finish time.
+    private void everyDeploy(Func<SimDeploy, SimDeploy> change)
+    {
+        for (var index = 0; index < _pipelines.Count; index++)
+        {
+            if (_pipelines[index].Deploy is { } deploy)
+                _pipelines[index] = _pipelines[index] with { Deploy = change(deploy) };
+        }
     }
 
     // A new ask while two wait, its first step: Morning Word asks to run Bash, and Wren asks to commit.
@@ -717,6 +899,7 @@ public sealed class Simulator
         _pipelines.Clear();
         _pipelinesStarted = 0;
         _pipelinesUsed = 0;
+        _beanstalkDenied = false;
         _folders.Clear();
         _folders.AddRange(mainClones());
         _fetchedAt.Clear();
@@ -1384,13 +1567,50 @@ public sealed class Simulator
     // The index of the pipeline's approval stage, or -1 when it has none.
     private static int approvalOf(StartedPipeline pipeline) => stagesOf(pipeline).ToList().IndexOf(Approve);
 
-    // The pipeline on another of its stages, from now: an approval stage holds it waiting, as AWS does.
-    private StartedPipeline onStage(StartedPipeline pipeline, int stage) => pipeline with
+    // The pipeline on another of its stages, from now: an approval stage holds it waiting, as AWS does. Reaching its
+    // Deploy stage starts its Beanstalk deploy, if it has one.
+    private StartedPipeline onStage(StartedPipeline pipeline, int stage)
     {
-        Stage = stage,
-        Status = stagesOf(pipeline)[stage].Kind == StageKind.Approval ? PipelineStatus.Waiting : PipelineStatus.Running,
-        StageSince = _clock.GetUtcNow(),
-    };
+        var now = _clock.GetUtcNow();
+        var deploys = pipeline.Pipeline.Beanstalk is not null && stage == stagesOf(pipeline).Count - 1;
+        return pipeline with
+        {
+            Stage = stage,
+            Status = stagesOf(pipeline)[stage].Kind == StageKind.Approval ? PipelineStatus.Waiting : PipelineStatus.Running,
+            StageSince = now,
+            Deploy = deploys ? pipeline.Deploy ?? new SimDeploy(1, 0, 0, StartedAt: now, StepSince: now) : pipeline.Deploy,
+        };
+    }
+
+    // Each step's typical length in minutes, as a five-step deploy counts them (production's, 2026-12-10), and a single
+    // server's (staging's, 2026-12-11), which has no step 2: the simulated finish time comes from them.
+    private static readonly double[] StepMinutes = [19, 17, 2, 8];
+    private static readonly double[] SingleStepMinutes = [25, 0, 2, 2];
+    private static readonly string[] StepNames = ["Test server", "Remaining servers", "Switching over", "Live and cleaning up", "Complete"];
+    private static readonly string[] SingleStepNames = ["New server", "Switching over", "Live and cleaning up", "Complete"];
+
+    // Beanstalk's own words when the admin deploy failed on its test server, 2026-11-24.
+    private const string DeployError = "[Instance: i-07eb6135f243f75e5] Command failed on instance. An unexpected error has occurred [ErrorCode: 0000000001].";
+
+    // A simulated deploy as the real reader reports it; none while Beanstalk is denied, as a denied read drops it.
+    private BeanstalkDeployView? deployView(StartedPipeline run, DateTimeOffset now)
+    {
+        if (_beanstalkDenied || run.Pipeline.Beanstalk is not { } environment || run.Deploy is not { } deploy)
+            return null;
+        var single = environment.Servers == 1;
+        var step = single && deploy.Step > 1 ? deploy.Step - 1 : deploy.Step;
+        DateTimeOffset? finishAt = null;
+        if (!deploy.Failed && deploy.Step < 5 && !deploy.NoHistory)
+        {
+            var minutes = single ? SingleStepMinutes : StepMinutes;
+            var left = Math.Max(0, minutes[deploy.Step - 1] - (now - deploy.StepSince).TotalMinutes) + minutes.Skip(deploy.Step).Sum();
+            finishAt = now + TimeSpan.FromMinutes(left);
+        }
+        return new BeanstalkDeployView(
+            environment.Environment, step, (single ? SingleStepNames : StepNames)[step - 1], single ? 4 : 5,
+            deploy.Healthy, environment.Servers, deploy.Step >= 4 ? deploy.ShutDown : null, finishAt,
+            deploy.Failed, deploy.Failed ? DeployError : null, deploy.StartedAt, deploy.FinishedAt);
+    }
 
     // The index, in the order pipelines start, of the next one that isn't already running; null when every one is.
     private int? nextPipeline()
@@ -1430,7 +1650,7 @@ public sealed class Simulator
 
     // One pipeline run as the real reader reports it: how long only for the stage it is running or waiting on, no
     // stage number once it has succeeded, and a message and a stage only when it failed.
-    private static PipelineRunView shown(StartedPipeline run, DateTimeOffset now)
+    private PipelineRunView shown(StartedPipeline run, DateTimeOffset now)
     {
         var failed = run.Status == PipelineStatus.Failed;
         var succeeded = run.Status == PipelineStatus.Succeeded;
@@ -1449,7 +1669,7 @@ public sealed class Simulator
             PipelineTitles[run.Number % PipelineTitles.Count],
             Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(BitConverter.GetBytes(run.Number)))[..7],
             run.StartedAt, run.FinishedAt, succeeded ? null : run.Stage + 1, stages, failed ? stages[run.Stage].Name : null, run.Error, run.LogLines,
-            PipelineRunView.PageOf(run.Pipeline.Name, Region));
+            PipelineRunView.PageOf(run.Pipeline.Name, Region), deployView(run, now));
     }
 
     // Every simulated source's read, reported through the entry points the real readers use. Called under the lock.
@@ -1737,9 +1957,23 @@ public sealed class Simulator
     /// <param name="FinishedAt">When it finished; null until then.</param>
     /// <param name="Error">The failed action's message; null unless it failed.</param>
     /// <param name="LogLines">The failed build's last log lines; null unless a build failed.</param>
+    /// <param name="Deploy">Its Beanstalk deploy, from when its Deploy stage started; null before, or with no Beanstalk.</param>
     private sealed record StartedPipeline(
         int Number, SimulatedPipeline Pipeline, PipelineStatus Status, int Stage, DateTimeOffset StartedAt, DateTimeOffset StageSince,
-        DateTimeOffset? FinishedAt, string? Error, IReadOnlyList<string>? LogLines);
+        DateTimeOffset? FinishedAt, string? Error, IReadOnlyList<string>? LogLines, SimDeploy? Deploy = null);
+
+    /// <summary>A simulated Beanstalk deploy (#62).</summary>
+    /// <param name="Step">Its step as a five-step deploy counts them, 1 to 5; a single server skips 2.</param>
+    /// <param name="Healthy">New servers up.</param>
+    /// <param name="ShutDown">Old servers shut down, from step 4.</param>
+    /// <param name="NoHistory">True when its environment has too few past deploys for a finish time.</param>
+    /// <param name="Failed">True when it failed, at <paramref name="Step"/>.</param>
+    /// <param name="StartedAt">When the update started.</param>
+    /// <param name="StepSince">When it reached its step.</param>
+    /// <param name="FinishedAt">When it completed or failed.</param>
+    private sealed record SimDeploy(
+        int Step, int Healthy, int ShutDown, bool NoHistory = false, bool Failed = false,
+        DateTimeOffset StartedAt = default, DateTimeOffset StepSince = default, DateTimeOffset? FinishedAt = null);
 }
 
 /// <summary>

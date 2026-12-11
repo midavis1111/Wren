@@ -2009,6 +2009,14 @@ kbd {
   border-color: var(--faint);
   color: var(--text);
   font-weight: 600;
+  /* "Running · 25 min" never wraps (walk #62, 11): a box too narrow for it drops "Running" and keeps the time. */
+  white-space: nowrap;
+}
+
+.ops-stage { container-type: inline-size; }
+
+@container (max-width: 128px) {
+  .ops-stage-word { display: none; }
 }
 
 .ops-stage-box[data-state='waiting'] {
@@ -3473,15 +3481,196 @@ kbd {
   color: var(--muted);
 }
 
-/* A Beanstalk deploy's step (#65), on its own row under the line. Plain until Design's pick (#66). */
-.edge-line:has(.edge-line-detail) {
-  flex-wrap: wrap;
+/* A Beanstalk deploy's run (spec #62, Design's boards 1 to 3): exactly two lines. The first is the run on one line, its
+   name cut rather than wrapped; the second is the progress, its left edge under the name. */
+.edge-line-deploying {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0 8px 4px 18px;
 }
 
-.edge-line-detail {
-  flex-basis: 100%;
-  font-size: 15px;
+.edge-line-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+}
+
+.edge-line-deploying .edge-line-icon {
+  align-self: center;
+  margin-top: 0;
+}
+
+.edge-line-deploying .edge-line-name {
+  flex: 0 1 auto;
+  padding: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.edge-line-deploying .edge-line-time {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.edge-line-progress {
+  padding-left: 32px;
+}
+
+/* A failed run's Open, at the end of the progress line: 38px drawn, as on board 3, with a 48px touch target. */
+.edge-line-progress .edge-open {
+  position: relative;
+  min-height: 38px;
+  padding: 0 14px;
+  margin-left: auto;
+  border-width: 2px;
+  background: transparent;
+  font-weight: 700;
+}
+
+.edge-line-progress .edge-open::before {
+  content: '';
+  position: absolute;
+  inset: -5px 0;
+}
+
+/* The progress line itself, on the Edge and on the normal page (boards 3 and 6). One line high: what doesn't fit wraps
+   out of sight, so the finish time, last and pushed right, is the first thing to go. */
+.deploy-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.deploy-line-row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 40px;
+  height: 26px;
+  overflow: hidden;
+  font-size: 17px;
+  line-height: 26px;
+}
+
+.deploy-line[data-size='normal'] .deploy-line-row {
+  column-gap: 7px;
+  height: 19px;
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.deploy-line-row > * {
+  white-space: nowrap;
+}
+
+.deploy-step {
+  font-weight: 800;
   color: var(--muted);
+}
+
+.deploy-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.deploy-live {
+  font-weight: 800;
+  color: var(--status-ok);
+}
+
+.deploy-cleaning,
+.deploy-took,
+.deploy-finish {
+  color: var(--muted);
+}
+
+.deploy-count {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.deploy-finish {
+  margin-left: auto;
+}
+
+.deploy-stopped,
+.deploy-complete {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+
+.deploy-stopped {
+  color: var(--status-failed);
+}
+
+.deploy-complete {
+  font-weight: 800;
+  color: var(--status-ok);
+}
+
+.deploy-still-live {
+  font-weight: 700;
+  color: var(--status-ok);
+}
+
+/* Beanstalk's first sentence, normal page only; the whole message on hover. It gives way before the rest. */
+.deploy-line-row > .deploy-error {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* A server: filled when it's up (new, green; old, grey), dashed while it's coming (the next one bright) or gone. */
+.deploy-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.deploy-mark {
+  display: inline-block;
+  width: 13px;
+  height: 18px;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+
+.deploy-line[data-size='normal'] .deploy-mark {
+  width: 9px;
+  height: 12px;
+}
+
+.deploy-mark[data-mark='up'] {
+  background: var(--status-ok);
+}
+
+.deploy-mark[data-mark='next'] {
+  border: 2px dashed var(--text);
+}
+
+.deploy-mark[data-mark='waiting'] {
+  border: 2px dashed var(--faint);
+}
+
+.deploy-mark[data-mark='gone'] {
+  border: 2px dashed var(--faint);
+  opacity: 0.7;
+}
+
+.deploy-mark[data-mark='old'] {
+  background: var(--muted);
 }
 
 .edge-line[data-state='slow'] .edge-line-time {

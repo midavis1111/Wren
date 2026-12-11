@@ -8,6 +8,11 @@ export function formatClock(date: Date): string {
   return `${clock.format(date)} CT`;
 }
 
+/** A clock time in Central, without the zone, where the line is short: "8:15 AM". */
+export function formatTime(date: Date): string {
+  return clock.format(date);
+}
+
 /** How long ago, "12 sec", "5 min" or "2 h 7 min". Negative ages read as zero. */
 export function formatAge(milliseconds: number): string {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));

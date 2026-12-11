@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react';
+import { DeployLine } from './DeployLine';
 import { CheckIcon, ChevronIcon, CrossIcon, ExternalIcon, InfoIcon, RunningIcon, StaleIcon } from './icons';
 import {
   SHOWN_LABELS,
-  deployProgress,
   isStale,
   issueUrl,
   sessionTitle,
@@ -482,7 +482,20 @@ const STAGE_WORDS: Record<PipelineStage['state'], string> = {
 
 function StageCell({ stage }: { stage: PipelineStage }) {
   const time = stage.seconds !== null ? formatAge(stage.seconds * 1000) : null;
-  const words = stage.state === 'done' ? (time ?? 'Done') : time && ['running', 'waiting', 'failed'].includes(stage.state) ? `${STAGE_WORDS[stage.state]}, ${time}` : STAGE_WORDS[stage.state];
+  // Running reads "Running · 25 min" on one line; a box too narrow for it drops "Running" and keeps the time (walk #62, 11).
+  const words =
+    stage.state === 'running' && time ? (
+      <>
+        <span className="ops-stage-word">Running · </span>
+        {time}
+      </>
+    ) : stage.state === 'done' ? (
+      (time ?? 'Done')
+    ) : time && ['waiting', 'failed'].includes(stage.state) ? (
+      `${STAGE_WORDS[stage.state]}, ${time}`
+    ) : (
+      STAGE_WORDS[stage.state]
+    );
   return (
     <div className="ops-stage">
       <span className="ops-stage-name">{stage.name}</span>
@@ -503,6 +516,8 @@ function runStatus(run: PipelineRun, now: Date): string | null {
   const total = run.stages.length;
   switch (run.status) {
     case 'running':
+      // A run with the deploy progress line says Deploying: "Stage 5 of 5" above "Step 2 of 5" would be two counts (walk #62, 10).
+      if (run.deploy) return 'Deploying';
       return run.stageNumber ? `Stage ${run.stageNumber} of ${total}` : 'Running';
     case 'waiting':
       return 'Waiting on approval';
@@ -541,8 +556,9 @@ export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
           <StageCell key={stage.name} stage={stage} />
         ))}
       </div>
-      {run.deploy && <div className="ops-deploy-progress">{deployProgress(run.deploy)}</div>}
-      {run.status === 'failed' && run.error && <div className="ops-run-failure">{run.error}</div>}
+      {run.deploy && <DeployLine deploy={run.deploy} size="normal" />}
+      {/* A failed Beanstalk deploy says what failed on its own line, Beanstalk's words in place of the action's. */}
+      {run.status === 'failed' && run.error && !run.deploy?.failed && <div className="ops-run-failure">{run.error}</div>}
       {run.logLines && run.logLines.length > 0 && (
         <details className="ops-log" onToggle={(event) => openAtEnd(event.currentTarget)}>
           <summary>Last {run.logLines.length} lines of the build log</summary>
