@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { CheckIcon, ChevronIcon, CrossIcon, ExternalIcon, InfoIcon, RunningIcon, StaleIcon } from './icons';
 import {
   SHOWN_LABELS,
+  deployProgress,
   isStale,
   issueUrl,
   sessionTitle,
@@ -540,6 +541,7 @@ export function PipelineRunView({ run, now }: { run: PipelineRun; now: Date }) {
           <StageCell key={stage.name} stage={stage} />
         ))}
       </div>
+      {run.deploy && <div className="ops-deploy-progress">{deployProgress(run.deploy)}</div>}
       {run.status === 'failed' && run.error && <div className="ops-run-failure">{run.error}</div>}
       {run.logLines && run.logLines.length > 0 && (
         <details className="ops-log" onToggle={(event) => openAtEnd(event.currentTarget)}>

@@ -3473,6 +3473,17 @@ kbd {
   color: var(--muted);
 }
 
+/* A Beanstalk deploy's step (#65), on its own row under the line. Plain until Design's pick (#66). */
+.edge-line:has(.edge-line-detail) {
+  flex-wrap: wrap;
+}
+
+.edge-line-detail {
+  flex-basis: 100%;
+  font-size: 15px;
+  color: var(--muted);
+}
+
 .edge-line[data-state='slow'] .edge-line-time {
   color: var(--waiting);
 }

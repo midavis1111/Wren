@@ -66,6 +66,7 @@ export function EdgeLine({ line }: { line: RunLine }) {
           <ExternalIcon size={16} />
         </a>
       )}
+      {line.detail && <span className="edge-line-detail">{line.detail}</span>}
     </li>
   );
 }

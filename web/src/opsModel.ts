@@ -384,7 +384,24 @@ export interface PipelineRun {
   logLines?: string[] | null;
   /** The pipeline's page in the AWS console. */
   url?: string;
+  /** Where its Elastic Beanstalk deploy stands; absent or null for a pipeline that deploys another way, or before it starts. */
+  deploy?: BeanstalkDeploy | null;
 }
+
+/** Where a pipeline's Elastic Beanstalk deploy stands (#65). */
+export interface BeanstalkDeploy {
+  /** The Beanstalk environment, "LaurensHope-Production-2025". */
+  environment: string;
+  /** The step it is on, counted from 1. */
+  step: number;
+  /** "Test server", "Remaining servers", "Switching over", "Live and cleaning up", "Complete"; "New server" on a single server. */
+  stepName: string;
+  /** 5, or 4 for a single-server environment. */
+  steps: number;
+}
+
+/** A Beanstalk deploy's progress in words, "Step 2 of 5 · Remaining servers". Unstyled until Design's pick (#66). */
+export const deployProgress = (deploy: BeanstalkDeploy) => `Step ${deploy.step} of ${deploy.steps} · ${deploy.stepName}`;
 
 /** A watched repo's bound pipelines, as the AWS source read them. */
 export interface PipelineData {

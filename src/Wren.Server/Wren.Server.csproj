@@ -7,10 +7,11 @@
   <ItemGroup>
     <!-- DPAPI, for GitHub tokens in accounts.json. -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
-    <!-- AWS accounts: who a profile signs in as, and its pipelines. Read-only calls. -->
+    <!-- AWS accounts: who a profile signs in as, its pipelines and their Beanstalk deploys. Read-only calls. -->
     <PackageReference Include="AWSSDK.CloudWatchLogs" />
     <PackageReference Include="AWSSDK.CodeBuild" />
     <PackageReference Include="AWSSDK.CodePipeline" />
+    <PackageReference Include="AWSSDK.ElasticBeanstalk" />
     <PackageReference Include="AWSSDK.SecurityToken" />
     <!-- Loaded by the SDK itself when a profile signs in with SSO. -->
     <PackageReference Include="AWSSDK.SSO" />

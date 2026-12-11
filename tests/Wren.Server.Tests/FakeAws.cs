@@ -16,7 +16,8 @@ public sealed record FakeAwsAccount(string Account, string Arn, int Pipelines, s
 /// <param name="Branch">The branch it builds.</param>
 /// <param name="Stages">How many stages it has.</param>
 /// <param name="Approval">One stage waits for approval.</param>
-public sealed record FakePipeline(string Name, string Repo, string Branch, int Stages = 3, bool Approval = false);
+/// <param name="Beanstalk">Its Elastic Beanstalk deploy action; null when it deploys another way.</param>
+public sealed record FakePipeline(string Name, string Repo, string Branch, int Stages = 3, bool Approval = false, AwsBeanstalkTarget? Beanstalk = null);
 
 /// <summary>One execution of a fake pipeline, as ListPipelineExecutions lists it.</summary>
 /// <param name="Id">Its execution id.</param>
@@ -64,6 +65,9 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
     /// <summary>Each CodeBuild build's CloudWatch log, oldest line first, by build id.</summary>
     public ConcurrentDictionary<string, string[]> BuildLogs { get; } = new();
 
+    /// <summary>Each Beanstalk environment's events, in any order, by environment name.</summary>
+    public ConcurrentDictionary<string, AwsBeanstalkEvent[]> BeanstalkEvents { get; } = new();
+
     /// <summary>Every call made to AWS: "profile region action", with the pipeline or build it names after that.</summary>
     public ConcurrentQueue<string> Calls { get; } = new();
 
@@ -95,7 +99,7 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
         {
             answer("codepipeline:GetPipeline");
             var pipeline = definitions().Single(candidate => candidate.Name == name);
-            return Task.FromResult(new AwsPipeline(pipeline.Name, pipeline.Stages, pipeline.Approval, [new AwsPipelineSource(pipeline.Repo, pipeline.Branch)]));
+            return Task.FromResult(new AwsPipeline(pipeline.Name, pipeline.Stages, pipeline.Approval, [new AwsPipelineSource(pipeline.Repo, pipeline.Branch)], pipeline.Beanstalk));
         }
 
         public Task<IReadOnlyList<AwsExecution>> ListPipelineExecutionsAsync(string pipeline, int max, CancellationToken cancellationToken)
@@ -121,6 +125,14 @@ public sealed class FakeAws(string credentialsFile) : IAwsCredentials
             answer("logs:GetLogEvents", buildId);
             var found = aws.BuildLogs.TryGetValue(buildId, out var log) ? log : [];
             return Task.FromResult<IReadOnlyList<string>>([.. found.TakeLast(lines)]);
+        }
+
+        public Task<IReadOnlyList<AwsBeanstalkEvent>> DescribeEventsAsync(string application, string environment, DateTimeOffset since, CancellationToken cancellationToken)
+        {
+            answer("elasticbeanstalk:DescribeEvents", environment);
+            var found = aws.BeanstalkEvents.TryGetValue(environment, out var events) ? events : [];
+            // Newest first, as DescribeEvents answers.
+            return Task.FromResult<IReadOnlyList<AwsBeanstalkEvent>>([.. found.Where(item => item.At >= since).OrderByDescending(item => item.At)]);
         }
 
         private IReadOnlyList<FakePipeline> definitions() => aws.Pipelines.TryGetValue(profile, out var found) ? found : [];

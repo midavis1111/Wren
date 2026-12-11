@@ -1,5 +1,5 @@
 import type { AskView, WalkView } from './opsApi';
-import { COLUMN_GAP, MORE_WIDTH, nestedOrder, planOps, shownSessions, type ActionsRun, type OpsFeeds, type PipelineRun, type ShownSession } from './opsModel';
+import { COLUMN_GAP, MORE_WIDTH, deployProgress, nestedOrder, planOps, shownSessions, type ActionsRun, type OpsFeeds, type PipelineRun, type ShownSession } from './opsModel';
 import { STATE_LABELS, type Board, type SessionView } from './sessionBoard';
 import { formatAge } from './time';
 
@@ -35,6 +35,8 @@ export interface RunLine {
   finishedAt: string | null;
   /** When it started (a walk: when it last changed), so lines within a state go oldest first. */
   since?: string;
+  /** A pipeline's Beanstalk deploy progress, shown under the line: "Step 2 of 5 · Remaining servers" (#65). */
+  detail?: string;
 }
 
 /** A passed or deployed line shows this long after it finished. */
@@ -70,7 +72,14 @@ function actionLine(run: ActionsRun, now: Date): RunLine {
 }
 
 function pipelineLine(run: PipelineRun, now: Date): RunLine | null {
-  const base = { kind: 'pipeline' as const, key: `pipeline:${run.name}`, name: run.name, url: run.url ?? null, since: run.startedAt };
+  const base = {
+    kind: 'pipeline' as const,
+    key: `pipeline:${run.name}`,
+    name: run.name,
+    url: run.url ?? null,
+    since: run.startedAt,
+    ...(run.deploy ? { detail: deployProgress(run.deploy) } : {}),
+  };
   switch (run.status) {
     case 'running': {
       const stage = run.stageNumber ? run.stages[run.stageNumber - 1]?.name : undefined;
