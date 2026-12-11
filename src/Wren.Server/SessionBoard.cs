@@ -64,6 +64,7 @@ public enum SourceStatus
 /// <param name="Cwd">The hook payload's <c>cwd</c>: the folder the session works in.</param>
 /// <param name="StopHookActive">Stop's <c>stop_hook_active</c>: true when Claude is carrying on after a Stop hook blocked.</param>
 /// <param name="AgentType">The subagent's kind, such as Explore, when the hook fired inside one.</param>
+/// <param name="TranscriptPath">The hook payload's <c>transcript_path</c>: the session's own transcript, read for its glance (#70).</param>
 public sealed record SessionEvent(
     string? SessionId,
     string? HookEventName,
@@ -81,7 +82,8 @@ public sealed record SessionEvent(
     string? AgentId = null,
     string? Cwd = null,
     bool? StopHookActive = null,
-    string? AgentType = null);
+    string? AgentType = null,
+    string? TranscriptPath = null);
 
 /// <summary>The whole board as a page gets it.</summary>
 /// <param name="Repos">One row per repo, sorted by repo name.</param>
@@ -238,6 +240,9 @@ public sealed partial class SessionBoard
 
     // The folder each session's hook events last reported from: where its diff is read (#47).
     private readonly Dictionary<string, string> _folderOf = new(StringComparer.Ordinal);
+
+    // The transcript each session's hook events last named: where its glance is read (#70), never a path a page sends.
+    private readonly Dictionary<string, string> _transcriptOf = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FailureView> _failures = new(StringComparer.Ordinal);
     private readonly List<Channel<BoardView>> _subscribers = [];
     private readonly Dictionary<string, HeldAsk> _openAsks = new(StringComparer.Ordinal);
@@ -339,6 +344,7 @@ public sealed partial class SessionBoard
             _sessions.Clear();
             _repoOf.Clear();
             _folderOf.Clear();
+            _transcriptOf.Clear();
             _failures.Clear();
             _walks.Clear();
             _signedOff.Clear();
@@ -677,6 +683,20 @@ public sealed partial class SessionBoard
     }
 
     /// <summary>
+    /// Whether a session is on this board, the transcript its own hook events last named (null when none did) and the
+    /// folder they last reported from. Its glance is read from that transcript; a page never names a path (#70).
+    /// </summary>
+    public (bool Known, string? Path, string? Folder) TranscriptOf(string sessionId)
+    {
+        lock (_lock)
+        {
+            return _sessions.ContainsKey(sessionId)
+                ? (true, _transcriptOf.GetValueOrDefault(sessionId), _folderOf.GetValueOrDefault(sessionId))
+                : (false, null, null);
+        }
+    }
+
+    /// <summary>
     /// A session's last hook events, newest first, at most <see cref="RecentEventsLimit"/> (#51); null when Wren has had
     /// none from it, or has forgotten them.
     /// </summary>
@@ -720,6 +740,8 @@ public sealed partial class SessionBoard
         _repoOf[saved.Session.Id] = saved.Repo;
         if (!string.IsNullOrWhiteSpace(saved.Folder))
             _folderOf[saved.Session.Id] = saved.Folder;
+        if (!string.IsNullOrWhiteSpace(saved.Transcript))
+            _transcriptOf[saved.Session.Id] = saved.Transcript;
     }
 
     // Applies one event under the lock: whether the board changed, and whether the change is one to save.
@@ -756,6 +778,7 @@ public sealed partial class SessionBoard
             _sessions.Remove(id);
             _repoOf.Remove(id);
             _folderOf.Remove(id);
+            _transcriptOf.Remove(id);
             _parentOf.Remove(id);
             _titleOf.Remove(id);
             return (true, true);
@@ -783,6 +806,8 @@ public sealed partial class SessionBoard
 
             if (!string.IsNullOrWhiteSpace(sessionEvent.Cwd))
                 _folderOf[id] = sessionEvent.Cwd;
+            if (!string.IsNullOrWhiteSpace(sessionEvent.TranscriptPath))
+                _transcriptOf[id] = sessionEvent.TranscriptPath;
 
             if (sessionEvent.HookEventName == "StopFailure")
                 _failures[id] = new FailureView(id, sessionEvent.Repo!, next.Branch, clip(sessionEvent.Error) ?? "unknown", next.LastMessage, now);
@@ -813,6 +838,7 @@ public sealed partial class SessionBoard
         _sessions.Remove(id);
         _repoOf.Remove(id);
         _folderOf.Remove(id);
+        _transcriptOf.Remove(id);
         _failures.Remove(id);
         _wrapUpAsks.Remove(id);
         _quiet.Remove(id);
@@ -1148,13 +1174,17 @@ public sealed partial class SessionBoard
                 return line.Length <= DoingLimit ? line : string.Concat(line.AsSpan(0, DoingLimit - 1), "…");
             case "Edit" or "Write" or "MultiEdit" or "Read" or "NotebookEdit":
                 var file = field("file_path") ?? field("notebook_path");
-                return string.IsNullOrWhiteSpace(file) ? null : relativeFile(file, folder);
+                return string.IsNullOrWhiteSpace(file) ? null : RelativeFile(file, folder);
             default:
                 return null;
         }
     }
 
-    private static string relativeFile(string file, string? folder)
+    /// <summary>
+    /// A file as a card or a glance names it: relative to the session's folder, with forward slashes, or just its name
+    /// when it is elsewhere.
+    /// </summary>
+    internal static string RelativeFile(string file, string? folder)
     {
         var normal = file.Replace('\\', '/');
         if (!string.IsNullOrWhiteSpace(folder))
@@ -1192,7 +1222,7 @@ public sealed partial class SessionBoard
         if (save)
         {
             _store?.Save(new SavedBoard(
-                _sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session, _folderOf.GetValueOrDefault(session.Id))).ToList(),
+                _sessions.Values.Select(session => new SavedSession(_repoOf[session.Id], session, _folderOf.GetValueOrDefault(session.Id), _transcriptOf.GetValueOrDefault(session.Id))).ToList(),
                 _walks.Values.Select(entry => new SavedWalk(entry.Repo, entry.Walk)).ToList(),
                 _signedOff.Select(entry => new SavedSignOff(entry.Key.Repo, entry.Key.Issue, entry.Key.Phase, entry.Value)).ToList()));
         }

@@ -276,7 +276,7 @@ public sealed partial class TestModeTests : IAsyncLifetime
             "session-start", "session-start-same-branch", "session-working", "session-your-turn", "session-needs-you", "session-asks", "session-asks-short",
             "session-asks-question", "session-question-commit", "session-question-merge", "session-question-push", "session-question-other", "session-question-released",
             "session-question-times-out", "session-fails",
-            "session-tasks", "session-task-advance", "subagent-start", "subagent-stop", "session-tool", "session-ends", "session-last-known",
+            "session-tasks", "session-task-advance", "subagent-start", "subagent-stop", "session-tool", "session-glance-unreadable", "session-ends", "session-last-known",
         ];
         Assert.Equal(expected, sessions.GetProperty("events").EnumerateArray().Select(entry => entry.GetProperty("id").GetString()));
         Assert.All(sessions.GetProperty("events").EnumerateArray(), entry => Assert.False(string.IsNullOrEmpty(entry.GetProperty("label").GetString())));

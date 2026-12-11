@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { EdgeLine } from './EdgeLine';
-import { AskStack, usePopupRepo } from './OpsAsks';
+import { AskStack, useOpenGlance, usePopupRepo } from './OpsAsks';
 import { RequestBlock, SourceNotices, sessionAnchor } from './OpsParts';
 import { EDGE_MIN, columnNames, doingWords, edgeColumns, lastFinished, planEdge, watchedCount, type EdgeColumn } from './edgeModel';
 import { BackIcon, BranchIcon, CheckIcon, ChevronIcon, PencilIcon, RunningIcon, SearchIcon, TerminalIcon } from './icons';
@@ -220,6 +220,7 @@ function EdgeColumns({ columns, board, now }: { columns: EdgeColumn[]; board: Bo
 function Column({ column, name, board, now, width }: { column: EdgeColumn; name: string; board: Board; now: Date; width?: number }) {
   const { repo, sessions, lines } = column;
   const popup = usePopupRepo() === repo;
+  const openGlance = useOpenGlance();
   // The repo's whole row, for its Asks: the column's own list may be empty while the row isn't.
   const asks = board.repos.find((row) => row.repo === repo)?.asks ?? column.asks;
   return (
@@ -243,7 +244,13 @@ function Column({ column, name, board, now, width }: { column: EdgeColumn; name:
           <ul className="edge-sessions">
             {sessions.map((item) => (
               // The purple bar only when its parent is in this column, so it never points at nothing.
-              <SessionBox key={item.session.id} item={item} now={now} nested={sessions.some((other) => other !== item && other.session.id === item.session.parent?.id)} />
+              <SessionBox
+                key={item.session.id}
+                item={item}
+                now={now}
+                nested={sessions.some((other) => other !== item && other.session.id === item.session.parent?.id)}
+                onOpen={openGlance ? () => openGlance(item.session.id, repo) : undefined}
+              />
             ))}
           </ul>
         )}
@@ -301,8 +308,11 @@ function LastPrompt({ session }: { session: SessionView }) {
   );
 }
 
-/** One session: its title, its branch, what it is doing now with how long or how far along it is, then the last prompt. */
-function SessionBox({ item, now, nested }: { item: ShownSession; now: Date; nested: boolean }) {
+/**
+ * One session: its title, its branch, what it is doing now with how long or how far along it is, then the last prompt.
+ * With `onOpen`, a tap anywhere on it (or Enter or Space) opens its glance (#76).
+ */
+function SessionBox({ item, now, nested, onOpen }: { item: ShownSession; now: Date; nested: boolean; onOpen?: () => void }) {
   const { session, shown } = item;
   const progress = taskProgress(session.tasks);
   const title = sessionTitle(session);
@@ -312,24 +322,57 @@ function SessionBox({ item, now, nested }: { item: ShownSession; now: Date; nest
     ? `step ${Math.min(progress.done + 1, progress.total)} of ${progress.total}${session.subagents > 0 ? ` · ${session.subagents} ${session.subagents === 1 ? 'subagent' : 'subagents'}` : ''}`
     : formatAge(now.getTime() - new Date(since).getTime());
   return (
-    <li id={sessionAnchor(session.id)} className="edge-session" data-state={shown} data-last-known={session.lastKnown || undefined} data-nested={nested || undefined} tabIndex={-1}>
-      <span className="edge-task" title={title}>
-        {title}
-      </span>
-      <span className="edge-branch">
-        <BranchIcon size={15} />
-        {session.branch || 'detached'}
-      </span>
-      <span className="edge-doing">
-        <span className="edge-doing-icon">
-          <DoingIcon item={item} />
+    <li
+      id={sessionAnchor(session.id)}
+      className="edge-session"
+      data-state={shown}
+      data-last-known={session.lastKnown || undefined}
+      data-nested={nested || undefined}
+      data-opens={onOpen ? true : undefined}
+      tabIndex={-1}
+      onClick={
+        onOpen &&
+        ((event) => {
+          // A link or button of its own does its own thing.
+          if ((event.target as HTMLElement).closest('a, button, input, textarea')) return;
+          onOpen();
+        })
+      }
+    >
+      <div
+        className="edge-session-open"
+        data-glance-opener={onOpen ? true : undefined}
+        role={onOpen ? 'button' : undefined}
+        tabIndex={onOpen ? 0 : undefined}
+        aria-label={onOpen ? `Glance at ${title}` : undefined}
+        onKeyDown={
+          onOpen &&
+          ((event) => {
+            if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault();
+              onOpen();
+            }
+          })
+        }
+      >
+        <span className="edge-task" title={title}>
+          {title}
         </span>
-        <span className="edge-doing-words" title={doing}>
-          {doing}
-          {session.lastKnown && ', last known'}
+        <span className="edge-branch">
+          <BranchIcon size={15} />
+          {session.branch || 'detached'}
         </span>
-        <span className="edge-doing-time">{along}</span>
-      </span>
+        <span className="edge-doing">
+          <span className="edge-doing-icon">
+            <DoingIcon item={item} />
+          </span>
+          <span className="edge-doing-words" title={doing}>
+            {doing}
+            {session.lastKnown && ', last known'}
+          </span>
+          <span className="edge-doing-time">{along}</span>
+        </span>
+      </div>
       <LastPrompt session={session} />
       <RequestBlock item={item} />
     </li>

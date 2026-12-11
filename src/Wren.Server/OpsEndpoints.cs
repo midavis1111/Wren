@@ -48,6 +48,12 @@ public static class OpsEndpoints
     /// </summary>
     public const string RecentPath = "/api/ops/recent";
 
+    /// <summary>
+    /// Where a page reads a session's glance (#70), by session id only (<c>?session=</c>), never a path: its current turn,
+    /// from the transcript its own hook events named. A data API under the same-origin guard.
+    /// </summary>
+    public const string GlancePath = "/api/ops/glance";
+
     /// <summary>Maps the Ops API.</summary>
     public static void MapOps(this IEndpointRouteBuilder app)
     {
@@ -59,6 +65,25 @@ public static class OpsEndpoints
         app.MapGet(DiffPath, diffAsync);
         app.MapGet(DiffFilePath, diffFileAsync);
         app.MapGet(RecentPath, recentEvents);
+        app.MapGet(GlancePath, glance);
+    }
+
+    // A session's glance, read from the transcript its own hook events named: the page names the session, never a path.
+    // A session on the real board has its transcript read; one on test mode's board gets the sample turn. Unknown: 404.
+    // Every string it sends is masked for known secret shapes first (#74). A simulated session the Test page made
+    // can't-read gets the can't-read answer.
+    private static IResult glance(string? session, HttpContext context, TestMode mode, TranscriptReader transcripts, GlanceOptions options, TimeProvider clock, Simulator simulator)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (string.IsNullOrEmpty(session))
+            return Results.NotFound();
+        if (mode.BoardFor(false).TranscriptOf(session) is { Known: true } real)
+            return Results.Ok(SecretMask.Apply(transcripts.Read(real.Path, real.Folder)));
+        if (!mode.SimulatedBoard.FolderOf(session).Known)
+            return Results.NotFound();
+        return Results.Ok(simulator.GlanceUnreadable(session)
+            ? new GlanceView(GlanceStatus.Unreadable, [], false, QuietSeconds: options.QuietSeconds)
+            : SecretMask.Apply(SimulatedGlance.At(clock.GetUtcNow(), options.QuietSeconds)));
     }
 
     // A session's recent events, from the real board, else test mode's; 404 for a session neither has heard from.

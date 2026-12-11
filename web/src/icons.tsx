@@ -75,6 +75,27 @@ export function SearchIcon({ size }: { size: number }) {
   );
 }
 
+/** A file read or written: a glance's tool row. */
+export function FileIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+      <path d="M14 3v6h6" />
+    </Icon>
+  );
+}
+
+/** A web page: a glance's tool row for a fetch or a browser step. */
+export function GlobeIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18" />
+      <path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18" />
+    </Icon>
+  );
+}
+
 /** Failed. */
 export function CrossIcon({ size }: { size: number }) {
   return (
@@ -182,6 +203,17 @@ export function BranchIcon({ size }: { size: number }) {
       <circle cx="18" cy="8" r="2.5" />
       <path d="M6 8.5v7" />
       <path d="M18 10.5c0 4-6 3.5-11 6" />
+    </Icon>
+  );
+}
+
+/** A glance with no feed: the transcript couldn't be read (walk item 16). */
+export function EyeOffIcon({ size }: { size: number }) {
+  return (
+    <Icon size={size} strokeWidth={1.8}>
+      <path d="M3 3l18 18" />
+      <path d="M10.6 5.1A10 10 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-3 3.8" />
+      <path d="M6.6 6.6A17 17 0 0 0 2.5 12S6 19 12 19a9.6 9.6 0 0 0 5.4-1.6" />
     </Icon>
   );
 }

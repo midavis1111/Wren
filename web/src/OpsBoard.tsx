@@ -31,7 +31,7 @@ import {
   WorkLinks,
   sessionAnchor,
 } from './OpsParts';
-import { AskOverlays, AskStack, usePopupRepo } from './OpsAsks';
+import { AskOverlays, AskStack, useOpenGlance, usePopupRepo } from './OpsAsks';
 import { EdgeDashboard } from './OpsEdge';
 import { RepoPage } from './OpsRepo';
 import { planWatched } from './opsPath';
@@ -120,7 +120,7 @@ export interface OpsViewProps {
  */
 export function OpsView({ testMode = false, onLeaveTestMode, armAfterMs, ...screen }: OpsViewProps) {
   const overlays = (body: ReactNode) => (
-    <AskOverlays board={screen.board} feeds={screen.feeds} now={screen.now} armAfterMs={armAfterMs}>
+    <AskOverlays board={screen.board} feeds={screen.feeds} now={screen.now} layout={screen.layout} armAfterMs={armAfterMs}>
       {body}
     </AskOverlays>
   );
@@ -276,6 +276,7 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
   const cantRead = pointer?.repos.get(repo);
   // The pop-up's Ask is in this repo: its column is amber while it shows.
   const popup = usePopupRepo() === repo;
+  const openGlance = useOpenGlance();
   return (
     <section
       className="ops-repo"
@@ -307,7 +308,7 @@ function RepoCard({ activity, board, now, lostSince, feeds, pointer, wide = fals
           </SectionHead>
           <ul className="ops-sessions">
             {nestedOrder(activity.sessions).map((item) => (
-              <SessionRow key={item.session.id} item={item} now={now}>
+              <SessionRow key={item.session.id} item={item} now={now} onOpen={openGlance ? () => openGlance(item.session.id, repo) : undefined}>
                 <RequestBlock item={item} />
               </SessionRow>
             ))}

@@ -313,6 +313,9 @@ public sealed class Simulator
     // The repos a run has been simulated on: they have workflows from then on, whatever became of the run.
     private readonly HashSet<string> _withWorkflows = new(StringComparer.Ordinal);
     private int _started;
+
+    // Simulated sessions whose glance the Test page made can't-read (#74).
+    private readonly HashSet<string> _unreadableGlances = new(StringComparer.Ordinal);
     private int _samplesUsed;
     private int _runsStarted;
     private int _workflowsUsed;
@@ -386,6 +389,8 @@ public sealed class Simulator
             _toolsUsed++;
             startTool(session, tool, input(session), TimeSpan.Zero);
         });
+        registerSession("session-glance-unreadable", "A session’s glance can’t read its transcript", "No simulated session to break",
+            view => !_unreadableGlances.Contains(view.Id), session => _unreadableGlances.Add(session.Id));
         registerSession("session-ends", "A session ends", "No simulated session is still going",
             view => view.State != SessionState.Ended,
             session => apply(session, "SessionEnd"));
@@ -674,6 +679,13 @@ public sealed class Simulator
         }
     }
 
+    /// <summary>Whether the Test page made this simulated session's glance can't-read (#74).</summary>
+    public bool GlanceUnreadable(string sessionId)
+    {
+        lock (_lock)
+            return _unreadableGlances.Contains(sessionId);
+    }
+
     /// <summary>
     /// Clears the simulated board and sources to empty, as when test mode was first turned on, and stops a playing
     /// scenario.
@@ -708,6 +720,7 @@ public sealed class Simulator
     private void clear()
     {
         _sessions.Clear();
+        _unreadableGlances.Clear();
         _runs.Clear();
         _withWorkflows.Clear();
         _started = 0;

@@ -444,7 +444,8 @@ test('on the strip, a session box shows its title, branch, what it is doing now 
   );
 
   const box = (id: string) => document.getElementById(`session-${id}`)!;
-  const lines = (id: string) => [...box(id).children].map((child) => child.className);
+  // The lines that open the glance (#76) sit in one wrapper: read through it.
+  const lines = (id: string) => [...box(id).children].flatMap((child) => (child.classList.contains('edge-session-open') ? [...child.children] : [child])).map((child) => child.className);
   expect(lines('d')).toEqual(['edge-task', 'edge-branch', 'edge-doing', 'edge-you']);
   expect(box('d').querySelector('.edge-task')?.textContent).toBe('Report fixes');
   expect(box('d').querySelector('.edge-branch')?.textContent).toBe('issue-7-report');

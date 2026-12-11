@@ -6,7 +6,8 @@ namespace Wren.Server;
 /// <param name="Repo">The repo as owner/name.</param>
 /// <param name="Session">The session.</param>
 /// <param name="Folder">The folder its hook events last reported from, where its diff is read; null when none said.</param>
-public sealed record SavedSession(string Repo, SessionView Session, string? Folder = null);
+/// <param name="Transcript">The transcript its hook events last named, where its glance is read (#70); null when none did.</param>
+public sealed record SavedSession(string Repo, SessionView Session, string? Folder = null, string? Transcript = null);
 
 /// <summary>The board as saved: its sessions, its walks (#49), and the signed-off walks it still remembers.</summary>
 /// <param name="Sessions">Every session.</param>

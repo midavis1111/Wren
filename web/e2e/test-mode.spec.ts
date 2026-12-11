@@ -179,3 +179,108 @@ test('no other website can turn test mode on or fire an event', async ({ request
   const state = await request.get('/api/test', { headers: SAME_ORIGIN });
   expect((await state.json()).testMode).toBe(false);
 });
+
+// #70: a simulated session's glance opens from its board card over the whole window, shows the sample turn, and
+// closes on Esc. Nothing loads from outside Wren.
+test('a simulated session’s glance opens from its board card with the sample turn, and closes on Esc', async ({ page, request }) => {
+  const repo = 'laurens-hope/laurens-hope-inventory';
+  const fire = async (id: string) => expect((await request.post('/api/test/events', { headers: SAME_ORIGIN, data: { id } })).status()).toBe(204);
+  await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } });
+  await fire('session-start');
+  await fire('session-working');
+  const outside: string[] = [];
+  page.on('request', (sent) => {
+    const url = new URL(sent.url());
+    if (url.protocol !== 'data:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') outside.push(sent.url());
+  });
+
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/ops');
+  const row = page.getByRole('region', { name: repo }).getByRole('button', { name: /^Glance at / });
+  await expect(row).toBeVisible();
+  await row.click();
+
+  const glance = page.getByRole('dialog', { name: /^Glance: / });
+  await expect(glance).toBeVisible();
+  await expect(glance.getByRole('button', { name: 'Close the glance' })).toBeFocused();
+  const feed = glance.getByRole('list', { name: 'This turn' });
+  // The turn's prompt is in the header (walk item 11); the feed starts with what Claude did.
+  await expect(glance.locator('.ops-glance-turn')).toContainText('You: “Add the low-stock report to the admin dashboard');
+  await expect(feed.getByRole('listitem').first()).toContainText('start by reading how the dashboard builds');
+  await expect(feed).toContainText('Found the report.');
+  // Runs of tool rows are folded (#72): opening one shows its rows.
+  await glance.getByRole('button', { name: /^Read 2 files, searched 1 pattern/ }).click();
+  await expect(feed).toContainText('src/Reports/LowStockReport.cs');
+  // Over the whole window, not one repo's column.
+  const box = (await glance.boundingBox())!;
+  expect(box.width).toBeGreaterThan(1000);
+
+  await page.keyboard.press('Escape');
+  await expect(glance).toHaveCount(0);
+  expect(outside).toEqual([]);
+});
+
+// #76: the glance opens from the board, the Edge strip and the drill-down, in both layouts. On the 2560×720 strip the
+// header, the Now band and the feed fit without the page scrolling, the feed scrolls in its own box, and every tap
+// target in it is at least 48px. Nothing loads from outside Wren.
+for (const [layout, size, url] of [
+  ['the board', { width: 1600, height: 1000 }, '/ops'],
+  ['the Edge strip', { width: 2560, height: 720 }, '/ops'],
+  ['the drill-down, normal', { width: 1600, height: 1000 }, `/ops?repo=${encodeURIComponent('laurens-hope/laurens-hope-inventory')}`],
+  ['the drill-down, strip', { width: 2560, height: 720 }, `/ops?repo=${encodeURIComponent('laurens-hope/laurens-hope-inventory')}`],
+] as const) {
+  test(`a glance opens from ${layout}`, async ({ page, request }) => {
+    const fire = async (id: string) => expect((await request.post('/api/test/events', { headers: SAME_ORIGIN, data: { id } })).status()).toBe(204);
+    await request.put('/api/test/mode', { headers: SAME_ORIGIN, data: { on: true } });
+    await request.post('/api/test/reset', { headers: SAME_ORIGIN });
+    await fire('session-start');
+    await fire('session-working');
+    await fire('session-tasks');
+    const outside: string[] = [];
+    page.on('request', (sent) => {
+      const address = new URL(sent.url());
+      if (address.protocol !== 'data:' && address.hostname !== 'localhost' && address.hostname !== '127.0.0.1') outside.push(sent.url());
+    });
+
+    await page.setViewportSize(size);
+    await page.goto(url);
+    const opener = page.getByRole('button', { name: /^Glance at / }).first();
+    await expect(opener).toBeVisible();
+    await opener.click();
+
+    const glance = page.getByRole('dialog', { name: /^Glance: / });
+    await expect(glance).toBeVisible();
+    await expect(glance.getByRole('list', { name: 'This turn' })).toContainText('Found the report.');
+    const box = (await glance.boundingBox())!;
+    expect(box.width).toBeGreaterThan(1000);
+
+    // Walk item 18: the TEST DATA bar stays above the glance's dim, and the glance starts below it.
+    const marker = (await page.getByRole('status', { name: 'Test data' }).boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(marker.y + marker.height);
+    const onTop = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.ops-test-marker') !== null, [marker.x + 20, marker.y + marker.height / 2]);
+    expect(onTop).toBe(true);
+    // Walk item 11: the title leads; repo, branch and the turn's prompt are on the line under it, never to its left.
+    const title = (await glance.locator('.ops-glance-title').boundingBox())!;
+    const where = (await glance.locator('.ops-glance-where').boundingBox())!;
+    expect(where.y).toBeGreaterThanOrEqual(title.y + title.height - 2);
+    await expect(glance.locator('.ops-glance-turn')).toContainText('You: “Add the low-stock report');
+    // Walk item 13: the running tool row runs the feed's full width, its spinner and clock at the right edge.
+    const feedBox = (await glance.getByRole('region', { name: 'Feed' }).boundingBox())!;
+    const running = (await glance.locator('.ops-glance-row[data-running]').first().boundingBox())!;
+    expect(running.x + running.width).toBeGreaterThan(feedBox.x + feedBox.width - 30);
+    if (size.height === 720) {
+      await expect(glance).toHaveAttribute('data-layout', 'strip');
+      // Header, Now band and feed inside the window; the page itself doesn't scroll.
+      expect(box.y + box.height).toBeLessThanOrEqual(720);
+      expect(await page.evaluate(() => document.scrollingElement!.scrollHeight <= window.innerHeight)).toBe(true);
+      const feed = glance.getByRole('region', { name: 'Feed' });
+      expect(await feed.evaluate((element) => getComputedStyle(element).overflowY)).toBe('auto');
+      for (const target of await glance.locator('button').all()) {
+        if (await target.isVisible()) expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(48);
+      }
+    }
+    await page.keyboard.press('Escape');
+    await expect(glance).toHaveCount(0);
+    expect(outside).toEqual([]);
+  });
+}
